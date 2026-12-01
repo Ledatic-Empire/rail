@@ -3,7 +3,7 @@
 --
 --   sin_fixed 0.5235987755982988        0.5 (exactly: fx_sin returns 8388608 = 0.5 * 2^24)
 --   fx_sin_any (fx_quant theta)         sin(theta) * 2^24, an integer, any theta in (-4096, 4096)
---   fx_exp (fx_quant (0.0 - 1.0))       6171830 (= 0.36787942... * 2^24)
+--   fx_exp (fx_quant (0.0 - 1.0))       6171993 (= 0.36787942... * 2^24)
 --
 -- Representation: fixed point with F = 24 fractional bits, S = 2^24 = 16777216. A real x is
 -- the integer X = round(x * S); fx_quant and fx_back convert. Every fx_ function is integer
