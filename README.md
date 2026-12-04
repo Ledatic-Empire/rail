@@ -5,6 +5,12 @@
   <sub>No C in the runtime. The collector in ARM64 assembly. HTTPS in pure Rail. Every number under a contract with a test.</sub>
 </p>
 
+**In plain terms.** Rail is a programming language whose compiler is written in Rail and compiles
+itself to a byte-identical copy, so anyone can rebuild the published binary from source and
+confirm it is the same file. That matters because a result you cannot reproduce has to be taken
+on trust, while one a stranger can recompute to the same bits can be checked. One command does
+it: `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self`.
+
 <p align="center">
   <a href="#releases"><img src="https://img.shields.io/badge/v5.6.0-The%20numerics%20contract%2C%20the%20runtime%20as%20source%2C%20and%20every%20claim%20gated-ff5500?style=for-the-badge" alt="v5.6.0"></a>
 </p>
