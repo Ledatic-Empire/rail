@@ -5,6 +5,18 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **Attestation witness format version 2: Ed25519 plus ML-DSA, both required** (2026-12-04).
+  `tools/attest/pq_sign.rail` is the witness's post-quantum signer in pure Rail (its PEM, key
+  fingerprint and signatures are accepted by or equal to OpenSSL 4.1.1's at all three levels);
+  `tools/attest/sign_attestation_v2.sh` signs "attest|v2|..." with both keys and prints nothing
+  if either fails. `tools/attest/verify.rail` and `verify.sh` take a fourth argument, the pinned
+  ML-DSA public key, read the level from that key and never from the attestation, and require
+  both signatures for version 2. Version 1 still verifies; `RAIL_ATTEST_REQUIRE_PQ=1` refuses it
+  (exit 7). `verify_selftest.sh` grows from 12 to 29 checks: a version 2 attestation built end
+  to end with throwaway keys, and ten broken variants (either signature changed, the ML-DSA one
+  removed, the block cut down to version 1, another key, another level, a missing or wrong
+  pubkey). Three planted verifier defects each fail it. Nothing signs version 2 yet: no ML-DSA
+  witness key exists and the Pi's signer is unchanged.
 - **`stdlib/mldsa.rail`: ML-DSA key generation and signing (FIPS 204), levels 44, 65 and 87**
   (2026-12-04). The private key is the 32-byte seed; `mldsa_keygen` expands it, `mldsa_sign`,
   `mldsa_sign_internal` and `mldsa_sign_mu` sign, deterministic or hedged by the caller's 32

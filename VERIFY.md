@@ -115,6 +115,16 @@ prints `ok`, and the file's digest equals the digest inside the signed witness; 
 field in the sidecar must agree with both (until 2026-09-06 the shell verifier
 compared only the unsigned field, see `verify_selftest.sh`).
 
+**Post-quantum witness (format version 2, not yet in use).** A version 2 witness block carries two
+signatures over one message: Ed25519, and ML-DSA (FIPS 204) made by a Rail program
+(`tools/attest/pq_sign.rail`, `stdlib/mldsa.rail`). The verifiers require both; a block cut down to
+version 1 fails because the Ed25519 signature covers the version label. Every release to date is
+version 1 (Ed25519 only), which a signature-forging quantum computer would break; setting
+`RAIL_ATTEST_REQUIRE_PQ=1` makes both verifiers refuse version 1. No ML-DSA witness key is
+published yet. `verify_selftest.sh` builds a version 2 attestation with throwaway keys and holds
+both verifiers to it; the ML-DSA code itself is held to NIST and OpenSSL answers by
+`tools/verify/mldsa_kat.rail` and `tools/verify/mldsa_sign_kat.rail`.
+
 ---
 
 ## What these checks prove, and what they don't

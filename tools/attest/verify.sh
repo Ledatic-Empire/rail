@@ -13,11 +13,12 @@
 
 set -euo pipefail
 
-[ "$#" -ge 2 ] || { echo "usage: $0 <input_path> <attestation_path> [pubkey_pem]" >&2; exit 2; }
+[ "$#" -ge 2 ] || { echo "usage: $0 <input_path> <attestation_path> [pubkey_pem] [pq_pubkey_pem]" >&2; exit 2; }
 
 input=$1
 att=$2
 pub=${3:-$HOME/.ledatic/witness/fleet0.pub.pem}
+pq_pub=${4:-$HOME/.ledatic/witness/fleet0.mldsa.pub.pem}
 
 [ -f "$input" ] || { echo "no input: $input" >&2; exit 3; }
 [ -f "$att" ]   || { echo "no attestation: $att" >&2; exit 3; }
@@ -61,13 +62,40 @@ python3 - "$att" > /tmp/attest_msg.bin <<'PY'
 import json, sys
 a = json.load(open(sys.argv[1]))
 w = a["witness"]
-msg = f'attest|v1|{w["digest_sha256"]}|{w["pulse_id"]}|{w["value_hex"]}|{w["witnessed_at"]}'
+ver = 2 if w.get("version") == 2 else 1
+msg = f'attest|v{ver}|{w["digest_sha256"]}|{w["pulse_id"]}|{w["value_hex"]}|{w["witnessed_at"]}'
 sys.stdout.buffer.write(msg.encode())
 PY
 
 python3 -c "import json,base64,sys;a=json.load(open('$att'));sys.stdout.buffer.write(base64.b64decode(a['witness']['sig']))" > /tmp/attest_sig.bin
 
-if openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in /tmp/attest_msg.bin -sigfile /tmp/attest_sig.bin >/dev/null 2>&1; then
+# A version 2 witness carries a second, post-quantum signature (ML-DSA, context
+# "ledatic.attest") over the same message, and both must verify. That needs an
+# openssl with ML-DSA (3.5 or later); without one a version 2 attestation is
+# refused here, never passed on Ed25519 alone. tools/attest/verify.rail checks
+# both with no openssl at all.
+ver=$(python3 -c "import json;print(2 if json.load(open('$att'))['witness'].get('version')==2 else 1)")
+if [ "$ver" = 1 ] && [ "${RAIL_ATTEST_REQUIRE_PQ:-0}" = 1 ]; then
+  echo "BAD version 1 witness: no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)" >&2
+  rm -f /tmp/attest_msg.bin /tmp/attest_sig.bin
+  exit 7
+fi
+pq_ok=1
+pq_note=""
+if [ "$ver" = 2 ]; then
+  pq_ok=0
+  [ -f "$pq_pub" ] || { echo "no post-quantum pubkey: $pq_pub" >&2; rm -f /tmp/attest_msg.bin /tmp/attest_sig.bin; exit 4; }
+  pq_tmp=$(mktemp)
+  python3 -c "import json,base64,sys;a=json.load(open('$att'));sys.stdout.buffer.write(base64.b64decode(a['witness'].get('pq_sig','')))" > "$pq_tmp"
+  for o in "${OPENSSL_PQ:-openssl}" /opt/homebrew/bin/openssl; do
+    command -v "$o" >/dev/null 2>&1 || continue
+    if "$o" pkeyutl -verify -pubin -inkey "$pq_pub" -in /tmp/attest_msg.bin -sigfile "$pq_tmp" -pkeyopt context-string:ledatic.attest >/dev/null 2>&1; then pq_ok=1; break; fi
+  done
+  rm -f "$pq_tmp"
+  pq_alg=$(python3 -c "import json;print(json.load(open('$att'))['witness'].get('pq_alg','?'))")
+  pq_note="  pq=$pq_alg"
+fi
+if openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in /tmp/attest_msg.bin -sigfile /tmp/attest_sig.bin >/dev/null 2>&1 && [ "$pq_ok" = 1 ]; then
   name=$(python3 -c "
 import json
 a = json.load(open('$att'))
@@ -75,7 +103,7 @@ art = a.get('artifact') or a.get('frame') or {}
 print(art.get('name') or art.get('url','?'))
 ")
   pulse=$(python3 -c "import json;print(json.load(open('$att'))['witness']['pulse_id'])")
-  echo "ok  artifact=$name  pulse_id=$pulse  pk_fp=$got_fp"
+  echo "ok  artifact=$name  pulse_id=$pulse  pk_fp=$got_fp$pq_note"
   rm -f /tmp/attest_msg.bin /tmp/attest_sig.bin
   exit 0
 else
