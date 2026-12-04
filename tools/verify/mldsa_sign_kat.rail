@@ -1,0 +1,67 @@
+-- tools/verify/mldsa_sign_kat.rail: ML-DSA key generation and signing (stdlib/mldsa.rail)
+-- against known answers. Reads tools/verify/mldsa_sign_kat.vectors, one case a line:
+--   kg name level seed pk                    the public key a 32-byte seed must expand to
+--   sg name level seed msg ctx rnd sig       the signature that seed must produce
+-- All hex, "-" when empty; rnd is 32 zero bytes for deterministic signing. The kg cases are
+-- NIST's ACVP keyGen vectors for FIPS 204 (usnistgov/ACVP-Server, ML-DSA-keyGen-FIPS204,
+-- fetched 2026-12-04). The sg cases were signed by OpenSSL 4.1.1 from the same seed
+-- (deterministic, or with its test-entropy option for the hedged ones), so the Rail signature
+-- must equal OpenSSL's byte for byte; each is then also put through mldsa_verify.
+-- 9 kg and 27 sg cases, 9 a level: four deterministic and two hedged over varied message and
+-- context lengths, two more deterministic, and one whose signing passes through the rare
+-- too-many-hints retry (found by search with a reference signer). The retry for a c*t0 past
+-- gamma2 was not reached in 18,954 searched messages and no case here exercises it.
+-- The last line is PASS or FAIL and the exit status is the number of failing checks.
+-- Run from the repo root:  ./rail_native --out-prefix /tmp/mldsa_sign_kat run tools/verify/mldsa_sign_kat.rail
+
+import "stdlib/bytes.rail"
+import "stdlib/mldsa.rail"
+
+ms_bytes s = if s == "-" then hex_to_bytes "" else hex_to_bytes s
+ms_len s = if s == "-" then 0 else (length (chars s)) / 2
+ms_level s = if s == "44" then 44 else if s == "65" then 65 else if s == "87" then 87 else 0
+
+ms_report name what ok =
+  if ok == 1 then 0
+  else
+    let _ = print (join "" ["FAIL ", name, " ", what])
+    1
+
+ms_kg name f =
+  let lv = ms_level (head f)
+  let kc = mldsa_keygen lv (ms_bytes (head (tail f)))
+  let got = bytes_to_hex (mldsa_public_key lv kc) (mldsa_pk_len lv)
+  ms_report name "public key differs" (if got == head (tail (tail f)) then 1 else 0)
+
+ms_sg name f =
+  let lv = ms_level (head f)
+  let f1 = tail f
+  let kc = mldsa_keygen lv (ms_bytes (head f1))
+  let f2 = tail f1
+  let msg = ms_bytes (head f2)
+  let msgn = ms_len (head f2)
+  let f3 = tail f2
+  let ctx = ms_bytes (head f3)
+  let ctxn = ms_len (head f3)
+  let f4 = tail f3
+  let sig = mldsa_sign lv kc msg msgn ctx ctxn (ms_bytes (head f4))
+  let n = mldsa_sig_len lv
+  let a = ms_report name "signature differs" (if bytes_to_hex sig n == head (tail f4) then 1 else 0)
+  let b = ms_report name "own signature does not verify" (mldsa_verify lv (mldsa_public_key lv kc) (mldsa_pk_len lv) msg msgn ctx ctxn sig n)
+  a + b
+
+ms_case f =
+  if head f == "kg" then ms_kg (head (tail f)) (tail (tail f))
+  else ms_sg (head (tail f)) (tail (tail f))
+
+ms_go lines bad n =
+  if lines == [] then
+    let _ = print (join "" [show n, " cases, ", show bad, " failing checks"])
+    bad
+  else if head lines == "" then ms_go (tail lines) bad n
+  else ms_go (tail lines) (bad + ms_case (split " " (head lines))) (n + 1)
+
+main =
+  let bad = ms_go (split "\n" (read_file "tools/verify/mldsa_sign_kat.vectors")) 0 0
+  let _ = print (if bad == 0 then "PASS" else "FAIL")
+  bad
