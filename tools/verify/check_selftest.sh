@@ -32,13 +32,13 @@ commit=$(git -C "$fx" rev-parse HEAD)
 printf '{"tag":"v0.0.1","git":{"commit":"%s"}}\n' "$commit" > "$fx/releases/v0.0.1/index.json"
 git -C "$fx" -c user.name=fx -c user.email=fx@fx add -A && git -C "$fx" -c user.name=fx -c user.email=fx@fx commit -q -m index
 
-# stub <test_exit> <test_output> <verifier_exit> <verifier_output>
+# stub <test_exit> <test_output> <verifier_exit> <verifier_output> [kat_exit] [kat_last_line]
 stub() {
   cat > "$fx/rail_native" <<STUB
 #!/bin/bash
 case "\$1" in
   quick|test) printf '%s\n' '$2'; exit $1;;
-  --out-prefix) shift 2; [ "\$1" = run ] && case "\$2" in *verify.rail) printf '%s\n' '$4'; exit $3;; esac; exit 0;;
+  --out-prefix) shift 2; [ "\$1" = run ] && case "\$2" in *verify.rail) printf '%s\n' '$4'; exit $3;; *_kat.rail) printf '%s\n' '${6:-PASS}'; exit ${5:-0};; esac; exit 0;;
 esac
 exit 0
 STUB
@@ -62,4 +62,11 @@ printf '%s\n' "$out" | grep -q 'quick suite: exit 139' || { echo "  NO  A. secti
 stub 0 "15/15 quick tests passed" 139 "ok  artifact=compile.rail  pulse_id=1  pk_fp=stub"
 out=$(run); rc=$?; expect "B. verifier prints ok then exits 139: umbrella fails" nonzero $rc
 printf '%s\n' "$out" | grep -q "compile.rail: exit 139" || { echo "  NO  B. section 5 did not name exit 139"; fail=1; }
+
+stub 0 "15/15 quick tests passed" 0 "ok  artifact=compile.rail  pulse_id=1  pk_fp=stub" 139 PASS
+out=$(run); rc=$?; expect "D. a known-answer test prints PASS then exits 139: umbrella fails" nonzero $rc
+printf '%s\n' "$out" | grep -q "keccak_kat (exit 139)" || { echo "  NO  D. section 9 did not name exit 139"; fail=1; }
+
+stub 0 "15/15 quick tests passed" 0 "ok  artifact=compile.rail  pulse_id=1  pk_fp=stub" 0 FAIL
+out=$(run); rc=$?; expect "E. a known-answer test exits 0 without PASS: umbrella fails" nonzero $rc
 exit $fail

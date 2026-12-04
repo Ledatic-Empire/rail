@@ -5,6 +5,11 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **`tools/verify/check.sh` step 9: the post-quantum known answers** (2026-12-04). The umbrella
+  runs `keccak_kat`, `mldsa_kat` and `mldsa_sign_kat` and passes each only on exit 0 and a last
+  line of PASS. `check_selftest.sh` gains controls D and E: a known-answer test that prints PASS
+  then dies, and one that exits 0 without PASS, each fail the umbrella. Measured: 11 passed,
+  0 failed, suite 323/323, seed reproducible.
 - **Attestation witness format version 2: Ed25519 plus ML-DSA, both required** (2026-12-04).
   `tools/attest/pq_sign.rail` is the witness's post-quantum signer in pure Rail (its PEM, key
   fingerprint and signatures are accepted by or equal to OpenSSL 4.1.1's at all three levels);

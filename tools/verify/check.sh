@@ -97,6 +97,13 @@ echo "== 8. Known-miscompile corpus (fixed cases pass, live cases still fail, to
 if python3 tools/fuzz/known_cases.py >"$tmp/known.log" 2>&1; then ok "$(tail -1 "$tmp/known.log")"
 else no "known corpus: $(tail -1 "$tmp/known.log")"; grep -E '^\s+(NO|PROMOTE)' "$tmp/known.log" | sed 's/^/     /'; fi
 
+echo "== 9. Post-quantum crypto known answers (SHAKE, ML-DSA verify, ML-DSA keygen and sign) =="
+for kat in keccak_kat mldsa_kat mldsa_sign_kat; do
+  ./rail_native --out-prefix "$tmp/$kat" run "tools/verify/$kat.rail" </dev/null >"$tmp/$kat.log" 2>&1; krc=$?
+  if [ "$krc" = 0 ] && [ "$(tail -1 "$tmp/$kat.log")" = PASS ]; then ok "$kat: $(tail -2 "$tmp/$kat.log" | head -1 | grep -E 'cases' || echo PASS)"
+  else no "$kat (exit $krc): $(grep -E '^FAIL' "$tmp/$kat.log" | head -3 | cut -c1-120)"; fi
+done
+
 echo
 echo "passed: $pass   failed: $fail"
 [ "$fail" = 0 ]
