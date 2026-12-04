@@ -1,4 +1,5 @@
--- stdlib/mldsa.rail: ML-DSA signature verification (FIPS 204), all three parameter sets.
+-- stdlib/mldsa.rail: ML-DSA (FIPS 204) verification, key generation and signing, all three
+-- parameter sets. Verification first; key generation and signing are documented further down.
 --
 -- `level` is 44, 65 or 87. Byte buffers are int arrays, one byte per slot. Every verify
 -- returns 1 for a valid signature and 0 for anything else (wrong lengths included).
@@ -16,7 +17,8 @@
 -- 2^46, so Rail's 63-bit ints hold it and reduction is a plain `%`. Coefficients are
 -- kept in [0, q). Polynomials are 256 slots at an offset in a flat array.
 --
--- Verification handles only public values, so nothing here is constant time.
+-- Verification handles only public values, so it need not be constant time. Signing is not
+-- constant time either: see the note above mldsa_keygen.
 
 import "stdlib/keccak.rail"
 
@@ -119,13 +121,13 @@ md_intt w o zt =
   let _ = md_intt_levels w o zt 1 256
   md_scale w o 0 8347681
 
--- acc[i] += a[ao+i] * b[bo+i]
-md_mul_add acc a ao b bo i =
+-- acc[co+i] += a[ao+i] * b[bo+i]
+md_mul_add acc co a ao b bo i =
   if i >= 256 then 0
   else
     let p = ((arr_get a (ao + i)) * (arr_get b (bo + i))) % md_q
-    let _ = arr_set acc i (((arr_get acc i) + p) % md_q)
-    md_mul_add acc a ao b bo (i + 1)
+    let _ = arr_set acc (co + i) (((arr_get acc (co + i)) + p) % md_q)
+    md_mul_add acc co a ao b bo (i + 1)
 
 -- acc[i] -= a[i] * b[i]
 md_mul_sub acc a b i =
@@ -143,28 +145,28 @@ md_zero a i n =
 
 -- ── sampling ────────────────────────────────────────────────────────
 
--- Algorithm 30 (RejNTTPoly): fill a[0..255] from a SHAKE128 stream, three bytes per
+-- Algorithm 30 (RejNTTPoly): fill a[ao .. ao+255] from a SHAKE128 stream, three bytes per
 -- candidate, 23 bits kept, rejected when not below q. One 168-byte block is 56 candidates.
-md_rej_fill sp a buf i pos =
+md_rej_fill sp a ao buf i pos =
   if i >= 256 then 0
   else if pos >= 168 then
     let _ = keccak_squeeze sp buf 0 168
-    md_rej_fill sp a buf i 0
+    md_rej_fill sp a ao buf i 0
   else
     let z = (arr_get buf pos) + 256 * (arr_get buf (pos + 1)) + 65536 * (bit_and (arr_get buf (pos + 2)) 127)
     if z < md_q then
-      let _ = arr_set a i z
-      md_rej_fill sp a buf (i + 1) (pos + 3)
-    else md_rej_fill sp a buf i (pos + 3)
+      let _ = arr_set a (ao + i) z
+      md_rej_fill sp a ao buf (i + 1) (pos + 3)
+    else md_rej_fill sp a ao buf i (pos + 3)
 
 -- entry (r, s) of the matrix A-hat (Algorithm 32): seed is rho || s || r
-md_expand_a_entry pk a buf seed r s =
+md_expand_a_entry pk a ao buf seed r s =
   let _ = arr_set seed 0 s
   let _ = arr_set seed 1 r
   let sp = shake128_new 0
   let _ = keccak_absorb sp pk 0 32
   let _ = keccak_absorb sp seed 0 2
-  md_rej_fill sp a buf 0 168
+  md_rej_fill sp a ao buf 0 168
 
 -- next stream byte that is <= i
 md_ball_pick sp one i =
@@ -285,8 +287,8 @@ md_w1_row w h row g2 wb out ob i =
 md_row_sum pk zh acc a buf seed row j l =
   if j >= l then 0
   else
-    let _ = md_expand_a_entry pk a buf seed row j
-    let _ = md_mul_add acc a 0 zh (256 * j) 0
+    let _ = md_expand_a_entry pk a 0 buf seed row j
+    let _ = md_mul_add acc 0 a 0 zh (256 * j) 0
     md_row_sum pk zh acc a buf seed row (j + 1) l
 
 md_ntt_all zh zt j l =
@@ -349,10 +351,11 @@ mldsa_verify_mu lv pk pklen mu sig siglen =
 
 -- mu = H(H(pk, 64) || head || body, 64): head is the 2-byte context prefix plus the
 -- context for the external interface, empty for the internal one
-md_mu pk pklen head headlen body bodylen =
-  let tr = shake256_bytes pk pklen 64
+md_mu pk pklen head headlen body bodylen = md_mu_tr (shake256_bytes pk pklen 64) 0 head headlen body bodylen
+
+md_mu_tr tr troff head headlen body bodylen =
   let sp = shake256_new 0
-  let _ = keccak_absorb sp tr 0 64
+  let _ = keccak_absorb sp tr troff 64
   let _ = keccak_absorb sp head 0 headlen
   let _ = keccak_absorb sp body 0 bodylen
   let mu = arr_new 64 0
@@ -377,3 +380,356 @@ mldsa_verify lv pk pklen msg msglen ctx ctxlen sig siglen =
     let _ = arr_set head 1 ctxlen
     let _ = md_copy head 2 ctx 0 ctxlen
     md_verify_core lv pk pklen (md_mu pk pklen head (2 + ctxlen) msg msglen) sig siglen
+
+-- ── key generation and signing ──────────────────────────────────────
+--
+-- The private key is the 32-byte seed (FIPS 204 Algorithm 6's xi). mldsa_keygen expands
+-- it into a key context, one int array:
+--   kc[0..31] rho   kc[32..95] rho'   kc[96..127] K   kc[128..191] tr = H(pk, 64)
+--   kc[192 ..]      the public key bytes
+--   then A-hat (k*l polynomials), s1-hat (l), s2-hat (k), t0-hat (k), 256 slots each
+--
+--   mldsa_keygen level seed                               -> key context
+--   mldsa_public_key level kc                             -> public key bytes
+--   mldsa_sign level kc msg msglen ctx ctxlen rnd         -> signature bytes (Algorithm 2)
+--   mldsa_sign_internal level kc mp mplen rnd             -> signature bytes (Algorithm 7)
+--   mldsa_sign_mu level kc mu rnd                         -> signature bytes
+-- rnd is 32 bytes: all zero for the deterministic variant, fresh randomness for the hedged
+-- one. A context longer than 255 bytes yields an all-zero signature, which never verifies.
+--
+-- Signing reads the secret key through `%`, data-dependent branches and early exits. It is
+-- not constant time: sign only where an attacker cannot time the signer.
+
+md_eta lv = if lv == 65 then 4 else 2
+md_o_a lv = 192 + mldsa_pk_len lv
+md_o_s1 lv = (md_o_a lv) + 256 * (md_k lv) * (md_l lv)
+md_o_s2 lv = (md_o_s1 lv) + 256 * (md_l lv)
+md_o_t0 lv = (md_o_s2 lv) + 256 * (md_k lv)
+md_kc_len lv = (md_o_t0 lv) + 256 * (md_k lv)
+
+md_or_at out n p b = if b == 0 then 0 else if p < n then arr_set out p (bit_or (arr_get out p) b) else 0
+
+-- or v (under 2^24) into out at bit offset bitoff
+md_or_bits out n bitoff v =
+  let p = bitoff / 8
+  let vv = shl v (bitoff % 8)
+  let _ = md_or_at out n p (bit_and vv 255)
+  let _ = md_or_at out n (p + 1) (bit_and (shr vv 8) 255)
+  let _ = md_or_at out n (p + 2) (bit_and (shr vv 16) 255)
+  md_or_at out n (p + 3) (shr vv 24)
+
+-- Algorithm 15 (CoeffFromHalfByte); 99 marks a rejected half byte
+md_half eta hb =
+  if eta == 2 then (if hb < 15 then 2 - (hb % 5) else 99)
+  else if hb < 9 then 4 - hb
+  else 99
+
+-- Algorithm 31 (RejBoundedPoly): coefficients in [-eta, eta] from a SHAKE256 stream
+md_rejb_fill sp out oo buf eta i pos half =
+  if i >= 256 then 0
+  else if pos >= 136 then
+    let _ = keccak_squeeze sp buf 0 136
+    md_rejb_fill sp out oo buf eta i 0 0
+  else
+    let b = arr_get buf pos
+    let v = md_half eta (if half == 0 then bit_and b 15 else shr b 4)
+    let npos = if half == 0 then pos else pos + 1
+    let nhalf = 1 - half
+    if v == 99 then md_rejb_fill sp out oo buf eta i npos nhalf
+    else
+      let _ = arr_set out (oo + i) ((v + md_q) % md_q)
+      md_rejb_fill sp out oo buf eta (i + 1) npos nhalf
+
+-- polynomial number idx of the secret vectors, seeded by rho' (kc[32..95]) || idx as 2 bytes
+md_secret_poly kc oo eta idx buf two =
+  let _ = arr_set two 0 idx
+  let _ = arr_set two 1 0
+  let sp = shake256_new 0
+  let _ = keccak_absorb sp kc 32 64
+  let _ = keccak_absorb sp two 0 2
+  md_rejb_fill sp kc oo buf eta 0 136 0
+
+md_secret_all kc o eta first n r buf two =
+  if r >= n then 0
+  else
+    let _ = md_secret_poly kc (o + 256 * r) eta (first + r) buf two
+    md_secret_all kc o eta first n (r + 1) buf two
+
+md_a_all lv kc buf two r s =
+  if r >= md_k lv then 0
+  else if s >= md_l lv then md_a_all lv kc buf two (r + 1) 0
+  else
+    let _ = md_expand_a_entry kc kc ((md_o_a lv) + 256 * (r * (md_l lv) + s)) buf two r s
+    md_a_all lv kc buf two r (s + 1)
+
+md_ntt_n w o zt j n =
+  if j >= n then 0
+  else
+    let _ = md_ntt w (o + 256 * j) zt
+    md_ntt_n w o zt (j + 1) n
+
+-- acc[co..] = sum over j of A[row][j] * v[vo + 256 j]
+md_a_row lv kc acc co v vo row j =
+  if j >= md_l lv then 0
+  else
+    let _ = md_mul_add acc co kc ((md_o_a lv) + 256 * (row * (md_l lv) + j)) v (vo + 256 * j) 0
+    md_a_row lv kc acc co v vo row (j + 1)
+
+-- t = acc + s2 row; Power2Round (Algorithm 35): t1 packed into the public key, t0 kept
+md_p2r lv kc acc row i =
+  if i >= 256 then 0
+  else
+    let t = ((arr_get acc i) + (arr_get kc ((md_o_s2 lv) + 256 * row + i))) % md_q
+    let r0a = t % 8192
+    let r0 = if r0a > 4096 then r0a - 8192 else r0a
+    let _ = md_or_bits kc (md_kc_len lv) (8 * (224 + 320 * row) + 10 * i) ((t - r0) / 8192)
+    let _ = arr_set kc ((md_o_t0 lv) + 256 * row + i) ((r0 + md_q) % md_q)
+    md_p2r lv kc acc row (i + 1)
+
+md_kg_rows lv kc zt acc row =
+  if row >= md_k lv then 0
+  else
+    let _ = md_zero acc 0 256
+    let _ = md_a_row lv kc acc 0 kc (md_o_s1 lv) row 0
+    let _ = md_intt acc 0 zt
+    let _ = md_p2r lv kc acc row 0
+    md_kg_rows lv kc zt acc (row + 1)
+
+-- Algorithm 6 (ML-DSA.KeyGen_internal)
+mldsa_keygen lv seed =
+  let k = md_k lv
+  let l = md_l lv
+  let kc = arr_new (md_kc_len lv) 0
+  let two = arr_new 2 0
+  let _ = arr_set two 0 k
+  let _ = arr_set two 1 l
+  let sp = shake256_new 0
+  let _ = keccak_absorb sp seed 0 32
+  let _ = keccak_absorb sp two 0 2
+  let _ = keccak_squeeze sp kc 0 128
+  let buf = arr_new 168 0
+  let _ = md_copy kc 192 kc 0 32
+  let _ = md_a_all lv kc buf two 0 0
+  let _ = md_secret_all kc (md_o_s1 lv) (md_eta lv) 0 l 0 buf two
+  let _ = md_secret_all kc (md_o_s2 lv) (md_eta lv) l k 0 buf two
+  let zt = md_zetas 0
+  let _ = md_ntt_n kc (md_o_s1 lv) zt 0 l
+  let _ = md_kg_rows lv kc zt (arr_new 256 0) 0
+  let _ = md_ntt_n kc (md_o_s2 lv) zt 0 k
+  let _ = md_ntt_n kc (md_o_t0 lv) zt 0 k
+  let sp2 = shake256_new 0
+  let _ = keccak_absorb sp2 kc 192 (mldsa_pk_len lv)
+  let _ = keccak_squeeze sp2 kc 128 64
+  kc
+
+md_slice src off n =
+  let out = arr_new n 0
+  let _ = md_slice_go out src off 0 n
+  out
+
+md_slice_go out src off i n =
+  if i >= n then 0
+  else
+    let _ = arr_set out i (arr_get src (off + i))
+    md_slice_go out src off (i + 1) n
+
+mldsa_public_key lv kc = md_slice kc 192 (mldsa_pk_len lv)
+
+-- work array offsets for one signing attempt
+md_w_yh lv = 256 * (md_l lv)
+md_w_w lv = 512 * (md_l lv)
+md_w_r lv = (md_w_w lv) + 256 * (md_k lv)
+md_w_c0 lv = (md_w_w lv) + 512 * (md_k lv)
+md_w_h lv = (md_w_w lv) + 768 * (md_k lv)
+md_w_t lv = (md_w_w lv) + 1024 * (md_k lv)
+
+md_cabs x = if x > 4190208 then md_q - x else x
+
+-- Algorithm 36's low part, centered
+md_low r g2 =
+  let two = 2 * g2
+  let r0a = r % two
+  let r0 = if r0a > g2 then r0a - two else r0a
+  if r - r0 == md_q - 1 then r0 - 1 else r0
+
+md_mask_unpack buf n zb g1 ws o i =
+  if i >= 256 then 0
+  else
+    let v = g1 - (md_bits buf n 0 (zb * i) zb)
+    let _ = arr_set ws (o + i) ((v + md_q) % md_q)
+    md_mask_unpack buf n zb g1 ws o (i + 1)
+
+-- Algorithm 34 (ExpandMask): y[r] from rho'' || (kappa + r) as 2 bytes
+md_mask lv rpp ws kappa r two =
+  if r >= md_l lv then 0
+  else
+    let n = 32 * (md_zbits lv)
+    let _ = arr_set two 0 (bit_and (kappa + r) 255)
+    let _ = arr_set two 1 (shr (kappa + r) 8)
+    let sp = shake256_new 0
+    let _ = keccak_absorb sp rpp 0 64
+    let _ = keccak_absorb sp two 0 2
+    let buf = arr_new n 0
+    let _ = keccak_squeeze sp buf 0 n
+    let _ = md_mask_unpack buf n (md_zbits lv) (md_gamma1 lv) ws (256 * r) 0
+    md_mask lv rpp ws kappa (r + 1) two
+
+md_w_rows lv kc zt ws row =
+  if row >= md_k lv then 0
+  else
+    let o = (md_w_w lv) + 256 * row
+    let _ = md_zero ws o (o + 256)
+    let _ = md_a_row lv kc ws o ws (md_w_yh lv) row 0
+    let _ = md_intt ws o zt
+    md_w_rows lv kc zt ws (row + 1)
+
+md_w1_hi ws o g2 wb out ob i =
+  if i >= 256 then 0
+  else
+    let _ = md_put_bits out (ob * 8 + wb * i) (md_use_hint (arr_get ws (o + i)) 0 g2)
+    md_w1_hi ws o g2 wb out ob (i + 1)
+
+md_w1_all lv ws w1 row =
+  if row >= md_k lv then 0
+  else
+    let _ = md_w1_hi ws ((md_w_w lv) + 256 * row) (md_gamma2 lv) (md_w1bits lv) w1 (32 * (md_w1bits lv) * row) 0
+    md_w1_all lv ws w1 (row + 1)
+
+-- dst[do + i] = a[i] * b[bo + i]
+md_mul_to dst do a b bo i =
+  if i >= 256 then 0
+  else
+    let _ = arr_set dst (do + i) (((arr_get a i) * (arr_get b (bo + i))) % md_q)
+    md_mul_to dst do a b bo (i + 1)
+
+-- ws[yh..] = z = y + c s1, one polynomial; returns bad plus the count at or past lim
+md_z_poly ws yo zo to lim i bad =
+  if i >= 256 then bad
+  else
+    let z = ((arr_get ws (yo + i)) + (arr_get ws (to + i))) % md_q
+    let _ = arr_set ws (zo + i) z
+    md_z_poly ws yo zo to lim (i + 1) (if md_cabs z >= lim then bad + 1 else bad)
+
+md_z_all lv kc zt ws ch lim j bad =
+  if j >= md_l lv then bad
+  else
+    let to = md_w_t lv
+    let _ = md_mul_to ws to ch kc ((md_o_s1 lv) + 256 * j) 0
+    let _ = md_intt ws to zt
+    let b2 = md_z_poly ws (256 * j) ((md_w_yh lv) + 256 * j) to lim 0 bad
+    md_z_all lv kc zt ws ch lim (j + 1) b2
+
+-- r = w - c s2, one polynomial; counts low parts at or past lim
+md_r_poly ws wo ro to g2 lim i bad =
+  if i >= 256 then bad
+  else
+    let r = ((arr_get ws (wo + i)) + md_q - (arr_get ws (to + i))) % md_q
+    let _ = arr_set ws (ro + i) r
+    let lo = md_low r g2
+    let alo = if lo < 0 then 0 - lo else lo
+    md_r_poly ws wo ro to g2 lim (i + 1) (if alo >= lim then bad + 1 else bad)
+
+md_r_all lv kc zt ws ch lim row bad =
+  if row >= md_k lv then bad
+  else
+    let to = md_w_t lv
+    let _ = md_mul_to ws to ch kc ((md_o_s2 lv) + 256 * row) 0
+    let _ = md_intt ws to zt
+    let b2 = md_r_poly ws ((md_w_w lv) + 256 * row) ((md_w_r lv) + 256 * row) to (md_gamma2 lv) lim 0 bad
+    md_r_all lv kc zt ws ch lim (row + 1) b2
+
+md_count_ge ws o lim i bad =
+  if i >= 256 then bad
+  else md_count_ge ws o lim (i + 1) (if md_cabs (arr_get ws (o + i)) >= lim then bad + 1 else bad)
+
+md_c0_all lv kc zt ws ch row bad =
+  if row >= md_k lv then bad
+  else
+    let o = (md_w_c0 lv) + 256 * row
+    let _ = md_mul_to ws o ch kc ((md_o_t0 lv) + 256 * row) 0
+    let _ = md_intt ws o zt
+    md_c0_all lv kc zt ws ch (row + 1) (md_count_ge ws o (md_gamma2 lv) 0 bad)
+
+-- Algorithm 39 (MakeHint) over all k*256 coefficients: h = [HighBits(r) != HighBits(r + ct0)];
+-- returns the number of ones
+md_hints ws ro co ho g2 i n cnt =
+  if i >= n then cnt
+  else
+    let r = arr_get ws (ro + i)
+    let hb = if md_use_hint r 0 g2 == md_use_hint ((r + (arr_get ws (co + i))) % md_q) 0 g2 then 0 else 1
+    let _ = arr_set ws (ho + i) hb
+    md_hints ws ro co ho g2 (i + 1) n (cnt + hb)
+
+md_pack_z ws zo sig siglen bit0 zb g1 i n =
+  if i >= n then 0
+  else
+    let z = arr_get ws (zo + i)
+    let c = if z > 4190208 then z - md_q else z
+    let _ = md_or_bits sig siglen (bit0 + zb * i) (g1 - c)
+    md_pack_z ws zo sig siglen bit0 zb g1 (i + 1) n
+
+-- Algorithm 20 (HintBitPack)
+md_pack_h ws ho sig yb omega k row j idx =
+  if row >= k then 0
+  else if j >= 256 then
+    let _ = arr_set sig (yb + omega + row) idx
+    md_pack_h ws ho sig yb omega k (row + 1) 0 idx
+  else if arr_get ws (ho + 256 * row + j) == 1 then
+    let _ = arr_set sig (yb + idx) j
+    md_pack_h ws ho sig yb omega k row (j + 1) (idx + 1)
+  else md_pack_h ws ho sig yb omega k row (j + 1) idx
+
+-- the rejection loop of Algorithm 7
+md_sign_try lv kc zt mu rpp sig ws w1 ch two kappa =
+  let k = md_k lv
+  let l = md_l lv
+  let ctlen = md_ctlen lv
+  let g1 = md_gamma1 lv
+  let g2 = md_gamma2 lv
+  let beta = md_beta lv
+  let w1len = 32 * (md_w1bits lv) * k
+  let _ = md_mask lv rpp ws kappa 0 two
+  let _ = md_copy ws (md_w_yh lv) ws 0 (256 * l)
+  let _ = md_ntt_n ws (md_w_yh lv) zt 0 l
+  let _ = md_w_rows lv kc zt ws 0
+  let _ = md_zero w1 0 w1len
+  let _ = md_w1_all lv ws w1 0
+  let sp = shake256_new 0
+  let _ = keccak_absorb sp mu 0 64
+  let _ = keccak_absorb sp w1 0 w1len
+  let _ = keccak_squeeze sp sig 0 ctlen
+  let _ = md_sample_in_ball ch sig ctlen (md_tau lv)
+  let _ = md_ntt ch 0 zt
+  if md_z_all lv kc zt ws ch (g1 - beta) 0 0 > 0 then md_sign_try lv kc zt mu rpp sig ws w1 ch two (kappa + l)
+  else if md_r_all lv kc zt ws ch (g2 - beta) 0 0 > 0 then md_sign_try lv kc zt mu rpp sig ws w1 ch two (kappa + l)
+  else if md_c0_all lv kc zt ws ch 0 0 > 0 then md_sign_try lv kc zt mu rpp sig ws w1 ch two (kappa + l)
+  else if md_hints ws (md_w_r lv) (md_w_c0 lv) (md_w_h lv) g2 0 (256 * k) 0 > md_omega lv then md_sign_try lv kc zt mu rpp sig ws w1 ch two (kappa + l)
+  else
+    let siglen = mldsa_sig_len lv
+    let zb = md_zbits lv
+    let _ = md_zero sig ctlen siglen
+    let _ = md_pack_z ws (md_w_yh lv) sig siglen (8 * ctlen) zb g1 0 (256 * l)
+    let _ = md_pack_h ws (md_w_h lv) sig (ctlen + l * 32 * zb) (md_omega lv) k 0 0 0
+    sig
+
+mldsa_sign_mu lv kc mu rnd =
+  let sp = shake256_new 0
+  let _ = keccak_absorb sp kc 96 32
+  let _ = keccak_absorb sp rnd 0 32
+  let _ = keccak_absorb sp mu 0 64
+  let rpp = arr_new 64 0
+  let _ = keccak_squeeze sp rpp 0 64
+  let ws = arr_new ((md_w_t lv) + 256) 0
+  let w1 = arr_new (32 * (md_w1bits lv) * (md_k lv)) 0
+  md_sign_try lv kc (md_zetas 0) mu rpp (arr_new (mldsa_sig_len lv) 0) ws w1 (arr_new 256 0) (arr_new 2 0) 0
+
+mldsa_sign_internal lv kc mp mplen rnd =
+  mldsa_sign_mu lv kc (md_mu_tr kc 128 (arr_new 1 0) 0 mp mplen) rnd
+
+mldsa_sign lv kc msg msglen ctx ctxlen rnd =
+  if ctxlen > 255 then arr_new (mldsa_sig_len lv) 0
+  else
+    let head = arr_new (2 + ctxlen) 0
+    let _ = arr_set head 1 ctxlen
+    let _ = md_copy head 2 ctx 0 ctxlen
+    mldsa_sign_mu lv kc (md_mu_tr kc 128 head (2 + ctxlen) msg msglen) rnd

@@ -5,6 +5,16 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **`stdlib/mldsa.rail`: ML-DSA key generation and signing (FIPS 204), levels 44, 65 and 87**
+  (2026-12-04). The private key is the 32-byte seed; `mldsa_keygen` expands it, `mldsa_sign`,
+  `mldsa_sign_internal` and `mldsa_sign_mu` sign, deterministic or hedged by the caller's 32
+  random bytes. `tools/verify/mldsa_sign_kat.rail` holds it to 36 cases: 9 NIST ACVP keyGen
+  vectors (all 75 pass; the file keeps 9) and 27 signatures that must equal OpenSSL 4.1.1's byte
+  for byte from the same seed, each then verified. Planted defects that each fail it: the z limit
+  loosened, the r0 check skipped, the hint count unchecked, rnd ignored, the eta sampling, the
+  Power2Round edge, the kappa step. Not exercised: the retry for c*t0 past gamma2 (not reached in
+  18,954 searched messages). Not constant time. Measured on an M4 Pro: 50 signatures plus one
+  key generation in 0.85 s at level 65 and 1.36 s at level 87.
 - **`stdlib/mldsa.rail`: ML-DSA signature verification (FIPS 204) at all three levels, 44, 65 and
   87** (2026-12-04). `mldsa_verify` is the external interface (message plus a context string),
   `mldsa_verify_internal` and `mldsa_verify_mu` the internal ones. One code path over a table of

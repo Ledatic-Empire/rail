@@ -3712,9 +3712,9 @@ import "stdlib/<name>.rail"
 
 > Algorithm 42, in place; 8347681 = 256^-1 mod q
 
-### `md_mul_add acc a ao b bo i`
+### `md_mul_add acc co a ao b bo i`
 
-> acc[i] += a[ao+i] * b[bo+i]
+> acc[co+i] += a[ao+i] * b[bo+i]
 
 ### `md_mul_sub acc a b i`
 
@@ -3723,12 +3723,12 @@ import "stdlib/<name>.rail"
 ### `md_zero a i n`
 
 
-### `md_rej_fill sp a buf i pos`
+### `md_rej_fill sp a ao buf i pos`
 
-> Algorithm 30 (RejNTTPoly): fill a[0..255] from a SHAKE128 stream, three bytes per
+> Algorithm 30 (RejNTTPoly): fill a[ao .. ao+255] from a SHAKE128 stream, three bytes per
 > candidate, 23 bits kept, rejected when not below q. One 168-byte block is 56 candidates.
 
-### `md_expand_a_entry pk a buf seed r s`
+### `md_expand_a_entry pk a ao buf seed r s`
 
 > entry (r, s) of the matrix A-hat (Algorithm 32): seed is rho || s || r
 
@@ -3812,6 +3812,9 @@ import "stdlib/<name>.rail"
 > mu = H(H(pk, 64) || head || body, 64): head is the 2-byte context prefix plus the
 > context for the external interface, empty for the internal one
 
+### `md_mu_tr tr troff head headlen body bodylen`
+
+
 ### `mldsa_verify_internal lv pk pklen mp mplen sig siglen`
 
 
@@ -3819,6 +3822,167 @@ import "stdlib/<name>.rail"
 
 
 ### `mldsa_verify lv pk pklen msg msglen ctx ctxlen sig siglen`
+
+
+### `md_eta lv`
+
+
+### `md_o_a lv`
+
+
+### `md_o_s1 lv`
+
+
+### `md_o_s2 lv`
+
+
+### `md_o_t0 lv`
+
+
+### `md_kc_len lv`
+
+
+### `md_or_at out n p b`
+
+
+### `md_or_bits out n bitoff v`
+
+> or v (under 2^24) into out at bit offset bitoff
+
+### `md_half eta hb`
+
+> Algorithm 15 (CoeffFromHalfByte); 99 marks a rejected half byte
+
+### `md_rejb_fill sp out oo buf eta i pos half`
+
+> Algorithm 31 (RejBoundedPoly): coefficients in [-eta, eta] from a SHAKE256 stream
+
+### `md_secret_poly kc oo eta idx buf two`
+
+> polynomial number idx of the secret vectors, seeded by rho' (kc[32..95]) || idx as 2 bytes
+
+### `md_secret_all kc o eta first n r buf two`
+
+
+### `md_a_all lv kc buf two r s`
+
+
+### `md_ntt_n w o zt j n`
+
+
+### `md_a_row lv kc acc co v vo row j`
+
+> acc[co..] = sum over j of A[row][j] * v[vo + 256 j]
+
+### `md_p2r lv kc acc row i`
+
+> t = acc + s2 row; Power2Round (Algorithm 35): t1 packed into the public key, t0 kept
+
+### `md_kg_rows lv kc zt acc row`
+
+
+### `mldsa_keygen lv seed`
+
+> Algorithm 6 (ML-DSA.KeyGen_internal)
+
+### `md_slice src off n`
+
+
+### `md_slice_go out src off i n`
+
+
+### `mldsa_public_key lv kc`
+
+
+### `md_w_yh lv`
+
+> work array offsets for one signing attempt
+
+### `md_w_w lv`
+
+
+### `md_w_r lv`
+
+
+### `md_w_c0 lv`
+
+
+### `md_w_h lv`
+
+
+### `md_w_t lv`
+
+
+### `md_cabs x`
+
+
+### `md_low r g2`
+
+> Algorithm 36's low part, centered
+
+### `md_mask_unpack buf n zb g1 ws o i`
+
+
+### `md_mask lv rpp ws kappa r two`
+
+> Algorithm 34 (ExpandMask): y[r] from rho'' || (kappa + r) as 2 bytes
+
+### `md_w_rows lv kc zt ws row`
+
+
+### `md_w1_hi ws o g2 wb out ob i`
+
+
+### `md_w1_all lv ws w1 row`
+
+
+### `md_mul_to dst do a b bo i`
+
+> dst[do + i] = a[i] * b[bo + i]
+
+### `md_z_poly ws yo zo to lim i bad`
+
+> ws[yh..] = z = y + c s1, one polynomial; returns bad plus the count at or past lim
+
+### `md_z_all lv kc zt ws ch lim j bad`
+
+
+### `md_r_poly ws wo ro to g2 lim i bad`
+
+> r = w - c s2, one polynomial; counts low parts at or past lim
+
+### `md_r_all lv kc zt ws ch lim row bad`
+
+
+### `md_count_ge ws o lim i bad`
+
+
+### `md_c0_all lv kc zt ws ch row bad`
+
+
+### `md_hints ws ro co ho g2 i n cnt`
+
+> Algorithm 39 (MakeHint) over all k*256 coefficients: h = [HighBits(r) != HighBits(r + ct0)];
+> returns the number of ones
+
+### `md_pack_z ws zo sig siglen bit0 zb g1 i n`
+
+
+### `md_pack_h ws ho sig yb omega k row j idx`
+
+> Algorithm 20 (HintBitPack)
+
+### `md_sign_try lv kc zt mu rpp sig ws w1 ch two kappa`
+
+> the rejection loop of Algorithm 7
+
+### `mldsa_sign_mu lv kc mu rnd`
+
+
+### `mldsa_sign_internal lv kc mp mplen rnd`
+
+
+### `mldsa_sign lv kc msg msglen ctx ctxlen rnd`
 
 
 
