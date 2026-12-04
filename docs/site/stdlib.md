@@ -3625,6 +3625,203 @@ import "stdlib/<name>.rail"
 
 
 
+## `stdlib/mldsa.rail`
+
+### `md_q`
+
+
+### `md_k lv`
+
+
+### `md_l lv`
+
+
+### `md_tau lv`
+
+
+### `md_beta lv`
+
+
+### `md_gamma1 lv`
+
+
+### `md_gamma2 lv`
+
+
+### `md_omega lv`
+
+
+### `md_ctlen lv`
+
+
+### `md_zbits lv`
+
+
+### `md_w1bits lv`
+
+
+### `md_level_ok lv`
+
+
+### `mldsa_pk_len lv`
+
+
+### `mldsa_sig_len lv`
+
+
+### `md_brv8 x i acc`
+
+> zetas[i] = 1753^bitrev8(i) mod q (FIPS 204 section 7.5)
+
+### `md_pow_fill pw i`
+
+
+### `md_zeta_fill zt pw i`
+
+
+### `md_zetas _`
+
+
+### `md_ntt_inner w j end len z`
+
+
+### `md_ntt_blocks w o zt start len m`
+
+> one layer; returns the zeta index reached
+
+### `md_ntt_levels w o zt len m`
+
+
+### `md_ntt w o zt`
+
+> Algorithm 41, in place on w[o .. o+255]
+
+### `md_intt_inner w j end len z`
+
+
+### `md_intt_blocks w o zt start len m`
+
+
+### `md_intt_levels w o zt len m`
+
+
+### `md_scale w o i f`
+
+
+### `md_intt w o zt`
+
+> Algorithm 42, in place; 8347681 = 256^-1 mod q
+
+### `md_mul_add acc a ao b bo i`
+
+> acc[i] += a[ao+i] * b[bo+i]
+
+### `md_mul_sub acc a b i`
+
+> acc[i] -= a[i] * b[i]
+
+### `md_zero a i n`
+
+
+### `md_rej_fill sp a buf i pos`
+
+> Algorithm 30 (RejNTTPoly): fill a[0..255] from a SHAKE128 stream, three bytes per
+> candidate, 23 bits kept, rejected when not below q. One 168-byte block is 56 candidates.
+
+### `md_expand_a_entry pk a buf seed r s`
+
+> entry (r, s) of the matrix A-hat (Algorithm 32): seed is rho || s || r
+
+### `md_ball_pick sp one i`
+
+> next stream byte that is <= i
+
+### `md_ball_go sp c signs one i tau`
+
+
+### `md_sample_in_ball c sig ctlen tau`
+
+> Algorithm 29 (SampleInBall): c gets tau coefficients of +-1 from the challenge hash
+> held in sig[0 .. ctlen)
+
+### `md_gb buf i n`
+
+
+### `md_bits buf n base bitoff nbits`
+
+> nbits (at most 24) starting bitoff bits after byte `base`, little-endian bit order
+
+### `md_unpack_t1 pk n base out i`
+
+> t1 polynomial (10 bits a coefficient) times 2^13
+
+### `md_unpack_z sig n base zb g1 lim out o i bad`
+
+> one z polynomial into out[o..]; returns bad plus the count of coefficients whose
+> absolute value is not below lim (= gamma1 - beta)
+
+### `md_unpack_z_all sig n base zb g1 lim out j l bad`
+
+
+### `md_hint_poly sig yb h row idx first lim`
+
+> Algorithm 21 (HintBitUnpack). y is sig[yb .. yb+omega+k). Returns 1 when well formed.
+
+### `md_hint_tail sig yb idx omega`
+
+
+### `md_hint_rows sig yb h i k idx omega`
+
+
+### `md_use_hint r hb g2`
+
+> Algorithms 36 and 40 (Decompose, UseHint): the high bits of r, corrected by the hint
+
+### `md_put_bits out bitoff v`
+
+> or the low nbits of v into out at bit offset bitoff (v under 64)
+
+### `md_w1_row w h row g2 wb out ob i`
+
+> w1 for one row: UseHint on every coefficient, packed wb bits each
+
+### `md_row_sum pk zh acc a buf seed row j l`
+
+
+### `md_ntt_all zh zt j l`
+
+
+### `md_rows lv pk pklen zh ch h zt w1 acc a t buf seed row`
+
+> rows of w'_approx = A z - c t1 2^d, each turned into its w1 bytes
+
+### `md_same a b i n`
+
+
+### `md_verify_core lv pk pklen mu sig siglen`
+
+
+### `md_sizes_ok lv pklen siglen`
+
+
+### `mldsa_verify_mu lv pk pklen mu sig siglen`
+
+
+### `md_mu pk pklen head headlen body bodylen`
+
+> mu = H(H(pk, 64) || head || body, 64): head is the 2-byte context prefix plus the
+> context for the external interface, empty for the internal one
+
+### `mldsa_verify_internal lv pk pklen mp mplen sig siglen`
+
+
+### `md_copy dst doff src i n`
+
+
+### `mldsa_verify lv pk pklen msg msglen ctx ctxlen sig siglen`
+
+
+
 ## `stdlib/mmap.rail`
 
 ### `prot_none`

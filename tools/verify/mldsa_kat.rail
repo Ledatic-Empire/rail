@@ -1,0 +1,103 @@
+-- tools/verify/mldsa_kat.rail: ML-DSA verification (stdlib/mldsa.rail) against known answers.
+-- Reads tools/verify/mldsa_kat.vectors, one case a line:
+--   name level kind expect pk body ctx sig
+-- level is 44, 65 or 87; kind is ext (message plus context), int (formatted message M')
+-- or mu (64-byte message representative); expect is 1 or 0; the rest is hex, "-" when empty.
+-- 54 cases, 18 a level: 12 from NIST's ACVP sigVer vectors for FIPS 204 (usnistgov/ACVP-Server,
+-- ML-DSA-sigVer-FIPS204, fetched 2026-12-04; one that verifies and three that do not from each of
+-- the external, internal and external-mu groups), one signed by OpenSSL 4.1.1, and five from a
+-- reference signer whose keys equal OpenSSL's for the same seed and whose signatures OpenSSL
+-- accepts: one valid, and four whose single defect is a z past its limit, a nonzero byte after
+-- the hints, two hint indices out of order, and a hint index listed twice. OpenSSL rejects those.
+-- Every case that expects 1 is also run three more times with one bit flipped in the
+-- body, in the public key and in the signature, and each of those must come back 0.
+-- The last line is PASS or FAIL and the exit status is the number of failing checks.
+-- Run from the repo root:  ./rail_native --out-prefix /tmp/mldsa_kat run tools/verify/mldsa_kat.rail
+
+import "stdlib/bytes.rail"
+import "stdlib/mldsa.rail"
+
+mk_bytes s = if s == "-" then hex_to_bytes "" else hex_to_bytes s
+mk_len s = if s == "-" then 0 else (length (chars s)) / 2
+mk_level s = if s == "44" then 44 else if s == "65" then 65 else if s == "87" then 87 else 0
+
+mk_verify lv kind pk pkn body bodyn ctx ctxn sig sign =
+  if kind == "ext" then mldsa_verify lv pk pkn body bodyn ctx ctxn sig sign
+  else if kind == "int" then mldsa_verify_internal lv pk pkn body bodyn sig sign
+  else mldsa_verify_mu lv pk pkn body sig sign
+
+mk_flip a i = arr_set a i (bit_xor (arr_get a i) 1)
+
+mk_report name what got want =
+  if got == want then 0
+  else
+    let _ = print (join "" ["FAIL ", name, " ", what])
+    1
+
+-- the three one-bit mutations of a case that verifies
+mk_mutants name lv kind pk pkn body bodyn ctx ctxn sig sign =
+  let _ = mk_flip body 0
+  let a = mk_report name "accepts a changed body" (mk_verify lv kind pk pkn body bodyn ctx ctxn sig sign) 0
+  let _ = mk_flip body 0
+  let _ = mk_flip pk 40
+  let b = mk_report name "accepts a changed public key" (mk_verify lv kind pk pkn body bodyn ctx ctxn sig sign) 0
+  let _ = mk_flip pk 40
+  let _ = mk_flip sig 100
+  let c = mk_report name "accepts a changed signature" (mk_verify lv kind pk pkn body bodyn ctx ctxn sig sign) 0
+  a + b + c
+
+mk_case f =
+  let name = head f
+  let f1 = tail f
+  let lv = mk_level (head f1)
+  let f2 = tail f1
+  let kind = head f2
+  let f3 = tail f2
+  let want = if head f3 == "1" then 1 else 0
+  let f4 = tail f3
+  let pk = mk_bytes (head f4)
+  let pkn = mk_len (head f4)
+  let f5 = tail f4
+  let body = mk_bytes (head f5)
+  let bodyn = mk_len (head f5)
+  let f6 = tail f5
+  let ctx = mk_bytes (head f6)
+  let ctxn = mk_len (head f6)
+  let sig = mk_bytes (head (tail f6))
+  let sign = mk_len (head (tail f6))
+  let r = mk_report name (if want == 1 then "rejected, should verify" else "verified, should be rejected") (mk_verify lv kind pk pkn body bodyn ctx ctxn sig sign) want
+  if want == 1 then
+    if bodyn > 0 then r + mk_mutants name lv kind pk pkn body bodyn ctx ctxn sig sign else r
+  else r
+
+mk_go lines bad n =
+  if lines == [] then
+    let _ = print (join "" [show n, " cases, ", show bad, " failing checks"])
+    bad
+  else if head lines == "" then mk_go (tail lines) bad n
+  else mk_go (tail lines) (bad + mk_case (split " " (head lines))) (n + 1)
+
+-- md_use_hint held to FIPS 204 Algorithms 36 and 40 at the edges no honest signature reaches
+-- (r0 of 1, the wrap at q - 1): quadruples of r, hint, gamma2, expected high bits.
+mk_uh_cases _ = [0, 0, 95232, 0, 0, 1, 95232, 43, 1, 0, 95232, 0, 1, 1, 95232, 1, 2, 0, 95232, 0, 2, 1, 95232, 1, 95232, 0, 95232, 0, 95232, 1, 95232, 1, 95233, 0, 95232, 1, 95233, 1, 95232, 0, 190464, 0, 95232, 1, 190464, 1, 95232, 0, 190465, 0, 95232, 1, 190465, 1, 95232, 2, 190463, 0, 95232, 1, 190463, 1, 95232, 0, 8380416, 0, 95232, 0, 8380416, 1, 95232, 43, 8380415, 0, 95232, 0, 8380415, 1, 95232, 43, 8285185, 0, 95232, 0, 8285185, 1, 95232, 43, 8285184, 0, 95232, 43, 8285184, 1, 95232, 0, 8285186, 0, 95232, 0, 8285186, 1, 95232, 43, 380929, 0, 95232, 2, 380929, 1, 95232, 3, 571392, 0, 95232, 3, 571392, 1, 95232, 2, 0, 0, 261888, 0, 0, 1, 261888, 15, 1, 0, 261888, 0, 1, 1, 261888, 1, 2, 0, 261888, 0, 2, 1, 261888, 1, 261888, 0, 261888, 0, 261888, 1, 261888, 1, 261889, 0, 261888, 1, 261889, 1, 261888, 0, 523776, 0, 261888, 1, 523776, 1, 261888, 0, 523777, 0, 261888, 1, 523777, 1, 261888, 2, 523775, 0, 261888, 1, 523775, 1, 261888, 0, 8380416, 0, 261888, 0, 8380416, 1, 261888, 15, 8380415, 0, 261888, 0, 8380415, 1, 261888, 15, 8118529, 0, 261888, 0, 8118529, 1, 261888, 15, 8118528, 0, 261888, 15, 8118528, 1, 261888, 0, 8118530, 0, 261888, 0, 8118530, 1, 261888, 15, 1047553, 0, 261888, 2, 1047553, 1, 261888, 3, 1571328, 0, 261888, 3, 1571328, 1, 261888, 2]
+
+mk_uh xs bad =
+  if xs == [] then bad
+  else
+    let r = head xs
+    let t1 = tail xs
+    let hb = head t1
+    let t2 = tail t1
+    let g2 = head t2
+    let want = head (tail t2)
+    let got = md_use_hint r hb g2
+    let b = if got == want then 0 else
+      let _ = print (join "" ["FAIL use_hint r=", show r, " h=", show hb, " gamma2=", show g2, " got ", show got, " want ", show want])
+      1
+    mk_uh (tail (tail t2)) (bad + b)
+
+main =
+  let ub = mk_uh (mk_uh_cases 0) 0
+  let bad = ub + mk_go (split "\n" (read_file "tools/verify/mldsa_kat.vectors")) 0 0
+  let _ = print (if bad == 0 then "PASS" else "FAIL")
+  bad

@@ -5,6 +5,18 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **`stdlib/mldsa.rail`: ML-DSA signature verification (FIPS 204) at all three levels, 44, 65 and
+  87** (2026-12-04). `mldsa_verify` is the external interface (message plus a context string),
+  `mldsa_verify_internal` and `mldsa_verify_mu` the internal ones. One code path over a table of
+  parameters; arithmetic mod 8380417 in plain 63-bit ints. `tools/verify/mldsa_kat.rail` holds it
+  to 54 cases in `mldsa_kat.vectors` (NIST ACVP, OpenSSL 4.1.1, and crafted signatures whose one
+  defect is a z past its limit or a malformed hint list), flips a bit in the body, key and
+  signature of every valid case, and checks the hint rounding at 60 edge values. All 135 pure
+  ML-DSA cases of the NIST file pass too (the file keeps 36 to stay under 1 MB). Planted defects
+  that each fail it: the z limit dropped or loosened by 20, hint order unchecked, a repeated hint
+  allowed, the hint tail unchecked, a wrong root of unity, both rounding edges, the context
+  length. Measured: the 54 cases and their mutants in 3.6 s wall including the compile. Signing
+  is not in yet.
 - **`stdlib/keccak.rail`: Keccak-f[1600], SHAKE128 and SHAKE256 (FIPS 202)** (2026-12-04), the first
   piece of a pure-Rail ML-DSA (FIPS 204) for post-quantum attestation signatures. 64-bit lanes as
   two 32-bit halves; one int array carries the sponge, absorbed and squeezed in any number of calls.
