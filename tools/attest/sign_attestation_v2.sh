@@ -9,7 +9,8 @@
 #
 # Usage: sign_attestation_v2.sh <digest_hex> <pulse_id> <value_hex>
 # Emits one JSON object on stdout, or nothing and a nonzero exit: a block with
-# only one of the two signatures is never printed. No filesystem side effects.
+# only one of the two signatures is never printed. The only file written is a
+# private temp file holding the message, removed on exit.
 #
 # Files (all under WITNESS_DIR, default ~/.ledatic/witness):
 #   witness.sk            Ed25519 private key (PEM), as for version 1
@@ -37,9 +38,15 @@ WITNESS_NAME=${WITNESS_NAME:-$(hostname)}
 [ -f "$PQ_SEED" ] || { echo "missing ML-DSA seed: $PQ_SEED" >&2; exit 3; }
 [ -x "$PQ_SIGN" ] || { echo "missing signer binary: $PQ_SIGN" >&2; exit 3; }
 
+# Everything that reaches the JSON is checked first, so the block always parses
+# and always says what was signed: a 64-character SHA-256, a pulse id that is a
+# JSON integer (no leading zero), hex, and a witness name with no quote in it.
 case "$digest_hex" in *[!0-9a-fA-F]*|"") echo "bad digest_hex" >&2; exit 4 ;; esac
-case "$pulse_id" in *[!0-9]*|"") echo "bad pulse_id" >&2; exit 4 ;; esac
+[ "${#digest_hex}" -eq 64 ] || { echo "bad digest_hex" >&2; exit 4; }
+case "$pulse_id" in *[!0-9]*|""|0?*) echo "bad pulse_id" >&2; exit 4 ;; esac
 case "$value_hex" in *[!0-9a-fA-F]*|"") echo "bad value_hex" >&2; exit 4 ;; esac
+case "$WITNESS_NAME" in *[!A-Za-z0-9._-]*|"") echo "bad WITNESS_NAME" >&2; exit 4 ;; esac
+case "$PQ_LEVEL" in 44|65|87) ;; *) echo "bad PQ_LEVEL" >&2; exit 4 ;; esac
 
 witnessed_at=$(date -u +%s)
 msg="attest|v2|${digest_hex}|${pulse_id}|${value_hex}|${witnessed_at}"

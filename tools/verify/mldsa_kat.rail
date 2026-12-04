@@ -3,14 +3,18 @@
 --   name level kind expect pk body ctx sig
 -- level is 44, 65 or 87; kind is ext (message plus context), int (formatted message M')
 -- or mu (64-byte message representative); expect is 1 or 0; the rest is hex, "-" when empty.
--- 54 cases, 18 a level: 12 from NIST's ACVP sigVer vectors for FIPS 204 (usnistgov/ACVP-Server,
+-- 57 cases, 19 a level: 12 from NIST's ACVP sigVer vectors for FIPS 204 (usnistgov/ACVP-Server,
 -- ML-DSA-sigVer-FIPS204, fetched 2026-12-04; one that verifies and three that do not from each of
--- the external, internal and external-mu groups), one signed by OpenSSL 4.1.1, and five from a
+-- the external, internal and external-mu groups), one signed by OpenSSL 4.1.1, and six from a
 -- reference signer whose keys equal OpenSSL's for the same seed and whose signatures OpenSSL
--- accepts: one valid, and four whose single defect is a z past its limit, a nonzero byte after
--- the hints, two hint indices out of order, and a hint index listed twice. OpenSSL rejects those.
--- Every case that expects 1 is also run three more times with one bit flipped in the
--- body, in the public key and in the signature, and each of those must come back 0.
+-- accepts: one valid, and five whose single defect is a z past its limit, a z exactly on its
+-- limit, a nonzero byte after the hints, two hint indices out of order, and a hint index
+-- listed twice. OpenSSL rejects those.
+-- Every case that expects 1 is also run seven more times: with one bit flipped in the body,
+-- in the public key and in the signature, with a signature and a public key length one short,
+-- and with a signature and a public key truncated by a byte. Each must come back 0.
+-- Three more groups run before the vectors: UseHint at its edges, the hint section read on
+-- its own, and the 255-byte context limit.
 -- The last line is PASS or FAIL and the exit status is the number of failing checks.
 -- Run from the repo root:  ./rail_native --out-prefix /tmp/mldsa_kat run tools/verify/mldsa_kat.rail
 
@@ -44,7 +48,27 @@ mk_mutants name lv kind pk pkn body bodyn ctx ctxn sig sign =
   let _ = mk_flip pk 40
   let _ = mk_flip sig 100
   let c = mk_report name "accepts a changed signature" (mk_verify lv kind pk pkn body bodyn ctx ctxn sig sign) 0
-  a + b + c
+  let _ = mk_flip sig 100
+  a + b + c + mk_lengths name lv kind pk pkn body bodyn ctx ctxn sig sign
+
+mk_take a n =
+  let out = arr_new n 0
+  let _ = mk_take_go out a 0 n
+  out
+mk_take_go out a i n =
+  if i >= n then 0
+  else
+    let _ = arr_set out i (arr_get a i)
+    mk_take_go out a (i + 1) n
+
+-- wrong lengths are refused before anything is read: a claimed length one short over
+-- the whole signature, and a signature and a public key that really are one byte short
+mk_lengths name lv kind pk pkn body bodyn ctx ctxn sig sign =
+  let a = mk_report name "accepts a signature length one short" (mk_verify lv kind pk pkn body bodyn ctx ctxn sig (sign - 1)) 0
+  let b = mk_report name "accepts a truncated signature" (mk_verify lv kind pk pkn body bodyn ctx ctxn (mk_take sig (sign - 1)) (sign - 1)) 0
+  let c = mk_report name "accepts a public key length one short" (mk_verify lv kind pk (pkn - 1) body bodyn ctx ctxn sig sign) 0
+  let d = mk_report name "accepts a truncated public key" (mk_verify lv kind (mk_take pk (pkn - 1)) (pkn - 1) body bodyn ctx ctxn sig sign) 0
+  a + b + c + d
 
 mk_case f =
   let name = head f
@@ -96,8 +120,70 @@ mk_uh xs bad =
       1
     mk_uh (tail (tail t2)) (bad + b)
 
+-- The hint section read on its own (FIPS 204 Algorithm 21), level 44 shape: 80 index
+-- bytes then 4 running counts. A count above omega and a count that runs backwards
+-- change no honest signature's verdict, so no vector reaches them; these do.
+mk_hint_buf idx counts =
+  let b = arr_new 84 0
+  let _ = mk_put b 0 idx
+  let _ = mk_put b 80 counts
+  b
+mk_put b at xs =
+  if xs == [] then 0
+  else
+    let _ = arr_set b at (head xs)
+    mk_put b (at + 1) (tail xs)
+mk_range b i n =
+  if i >= n then 0
+  else
+    let _ = arr_set b i i
+    mk_range b (i + 1) n
+mk_hint_read b = md_hint_rows b 0 (arr_new 1024 0) 0 4 0 80
+
+mk_hints _ =
+  let a = mk_report "hints" "two hints in row 0 not read" (mk_hint_read (mk_hint_buf [5, 9] [2, 2, 2, 2])) 1
+  let b = mk_report "hints" "a count that runs backwards read" (mk_hint_read (mk_hint_buf [5, 9] [2, 1, 2, 2])) 0
+  let full = mk_hint_buf [] [81, 81, 81, 81]
+  let _ = mk_range full 0 80
+  let c = mk_report "hints" "a count above omega read" (mk_hint_read full) 0
+  let _ = mk_put full 80 [80, 80, 80, 80]
+  let d = mk_report "hints" "a full hint row not read" (mk_hint_read full) 1
+  a + b + c + d
+
+-- The context is at most 255 bytes. One of 255 signs and verifies; one of 256 is
+-- refused even with a signature made for the message an unchecked length would
+-- hash (the length byte spilling into the first context byte).
+mk_ctx_fill b i n =
+  if i >= n then 0
+  else
+    let _ = arr_set b i (i % 251)
+    mk_ctx_fill b (i + 1) n
+mk_copy dst doff src i n =
+  if i >= n then 0
+  else
+    let _ = arr_set dst (doff + i) (arr_get src i)
+    mk_copy dst doff src (i + 1) n
+
+mk_context _ =
+  let kc = mldsa_keygen 44 (arr_new 32 7)
+  let pk = mldsa_public_key 44 kc
+  let rnd = arr_new 32 0
+  let msg = hex_to_bytes "6c65646174696320636f6e74657874"
+  let ctx = arr_new 256 0
+  let _ = mk_ctx_fill ctx 0 256
+  let s255 = mldsa_sign 44 kc msg 15 ctx 255 rnd
+  let a = mk_report "context" "255 bytes rejected" (mldsa_verify 44 pk 1312 msg 15 ctx 255 s255 2420) 1
+  let mp = arr_new 273 0
+  let _ = mk_copy mp 2 ctx 0 256
+  let _ = arr_set mp 2 (bit_xor (arr_get ctx 0) 1)
+  let _ = mk_copy mp 258 msg 0 15
+  let s256 = mldsa_sign_internal 44 kc mp 273 rnd
+  let b = mk_report "context" "crafted internal signature rejected" (mldsa_verify_internal 44 pk 1312 mp 273 s256 2420) 1
+  let c = mk_report "context" "256 bytes accepted" (mldsa_verify 44 pk 1312 msg 15 ctx 256 s256 2420) 0
+  a + b + c
+
 main =
-  let ub = mk_uh (mk_uh_cases 0) 0
+  let ub = mk_uh (mk_uh_cases 0) 0 + mk_hints 0 + mk_context 0
   let bad = ub + mk_go (split "\n" (read_file "tools/verify/mldsa_kat.vectors")) 0 0
   let _ = print (if bad == 0 then "PASS" else "FAIL")
   bad

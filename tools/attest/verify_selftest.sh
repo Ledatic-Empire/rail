@@ -113,6 +113,21 @@ put("ed_flip", {**w, "sig": flip(w["sig"])})
 put("alg_lie", {**w, "pq_alg": "ML-DSA-65"})
 put("no_pq_sig", {k: v for k, v in w.items() if k != "pq_sig"})
 put("stripped", {**{k: v for k, v in w.items() if not k.startswith("pq_")}, "version": 1})
+put("no_pq_alg", {k: v for k, v in w.items() if k != "pq_alg"})
+put("ed_empty", {**w, "sig": ""})
+put("ed_short", {**w, "sig": w["sig"][:40]})
+put("ver_float", {**w, "version": 2.9})
+put("ver_str", {**w, "version": "2"})
+put("ver_three", {**w, "version": 3})
+put("pulse_str", {**w, "pulse_id": str(w["pulse_id"])})
+put("at_str", {**w, "witnessed_at": str(w["witnessed_at"])})
+put("pulse_float", {**w, "pulse_id": float(w["pulse_id"])})
+# the same key twice: parsers disagree on which wins, so both verifiers refuse
+good = open(d + "/good.json").read()
+open(d + "/dup_version.json", "w").write(good.replace('"version": 2,', '"version": 2, "version": 1,', 1))
+assert good != open(d + "/dup_version.json").read()
+i = good.index('"witness"')
+open(d + "/dup_witness.json", "w").write(good[:i] + '"witness": {"version": 1}, ' + good[i:])
 PY
 rail_verify2() {  # <attestation> <want: ok|BAD> <want exit> <ed pubkey> <pq pubkey>
   RAIL_ARENA_MB="${RAIL_ARENA_MB:-2000}" ./rail_native --out-prefix "$tmp/rv" run tools/attest/verify.rail "$v2/art.txt" "$1" "$4" "$5" > "$tmp/rv.log" 2>&1; rc=$?
@@ -130,6 +145,17 @@ v2_case "rejects a changed Ed25519 signature beside a good ML-DSA one" ed_flip B
 v2_case "rejects a pq_alg that is not the pinned key's" alg_lie BAD 6
 v2_case "rejects a version 2 block with no ML-DSA signature" no_pq_sig BAD 6
 v2_case "rejects a version 2 block cut down to version 1" stripped BAD 6
+v2_case "rejects a version 2 block with no pq_alg" no_pq_alg BAD 6
+v2_case "refuses an empty Ed25519 signature" ed_empty BAD 6
+v2_case "refuses a short Ed25519 signature" ed_short BAD 6
+v2_case "refuses version 2.9" ver_float BAD 6
+v2_case "refuses version \"2\"" ver_str BAD 6
+v2_case "refuses version 3" ver_three BAD 6
+v2_case "refuses a pulse_id that is a string" pulse_str BAD 6
+v2_case "refuses a witnessed_at that is a string" at_str BAD 6
+v2_case "refuses a pulse_id written 1.0" pulse_float BAD 6
+v2_case "refuses a witness with version twice" dup_version BAD 6
+v2_case "refuses an attestation with witness twice" dup_witness BAD 6
 v2_case "rejects another ML-DSA key" good BAD 6 "$v2/other.pub.pem"
 v2_case "rejects a key of another level" good BAD 6 "$v2/level65.pub.pem"
 v2_case "refuses a missing post-quantum pubkey" good BAD 4 "$v2/none.pem"
@@ -143,11 +169,50 @@ sh_pq=0
 for o in "${OPENSSL_PQ:-openssl}" /opt/homebrew/bin/openssl; do
   "$o" list -signature-algorithms 2>/dev/null | grep -qi 'ml-dsa' && sh_pq=1
 done
-tools/attest/verify.sh "$v2/art.txt" "$v2/good.json" "$v2/ed.pub.pem" "$v2/pq.pub.pem" >/dev/null 2>&1; got=$?
-if [ "$sh_pq" = 1 ]; then expect "shell verifier accepts version 2 (openssl checks the Rail signature)" 0 $got
-else expect "shell verifier refuses version 2 without an ML-DSA openssl" nonzero $got; fi
-tools/attest/verify.sh "$v2/art.txt" "$v2/pq_flip.json" "$v2/ed.pub.pem" "$v2/pq.pub.pem" >/dev/null 2>&1; expect "shell verifier rejects a changed ML-DSA signature" nonzero $?
-tools/attest/verify.sh "$v2/art.txt" "$v2/stripped.json" "$v2/ed.pub.pem" "$v2/pq.pub.pem" >/dev/null 2>&1; expect "shell verifier rejects a version 2 block cut down to version 1" nonzero $?
+sh_case() {  # <label> <attestation name> <want exit> [pq pubkey]: exactly that exit, and ok or not on stdout
+  out=$(tools/attest/verify.sh "$v2/art.txt" "$v2/$2.json" "$v2/ed.pub.pem" "${4:-$v2/pq.pub.pem}" 2>/dev/null); got=$?
+  case "$out" in ok*) said=ok ;; *) said=no ;; esac
+  if [ "$3" = 0 ]; then [ "$got" = 0 ] && [ "$said" = ok ]; else [ "$got" = "$3" ] && [ "$said" = no ]; fi
+  expect "shell verifier $1 (exit $3, got $got)" 0 $?
+}
+if [ "$sh_pq" = 1 ]; then
+  sh_case "accepts version 2 (openssl checks the Rail signature)" good 0
+  sh_case "rejects a changed ML-DSA signature" pq_flip 6
+  sh_case "rejects a version 2 block with no ML-DSA signature" no_pq_sig 6
+  sh_case "rejects another ML-DSA key" good 6 "$v2/other.pub.pem"
+else
+  # No openssl here can check ML-DSA: every version 2 block is refused, the good one included.
+  sh_case "refuses version 2 without an ML-DSA openssl" good 6
+fi
+# These are judged before any ML-DSA check, so they hold on every openssl.
+sh_case "rejects a changed Ed25519 signature beside a good ML-DSA one" ed_flip 6
+sh_case "rejects a pq_alg that is not the pinned key's" alg_lie 6
+sh_case "rejects a version 2 block with no pq_alg" no_pq_alg 6
+sh_case "rejects a version 2 block cut down to version 1" stripped 6
+sh_case "refuses an empty Ed25519 signature" ed_empty 6
+sh_case "refuses a short Ed25519 signature" ed_short 6
+sh_case "refuses version 2.9" ver_float 6
+sh_case "refuses version \"2\"" ver_str 6
+sh_case "refuses version 3" ver_three 6
+sh_case "refuses a pulse_id that is a string" pulse_str 6
+sh_case "refuses a witnessed_at that is a string" at_str 6
+sh_case "refuses a pulse_id written 1.0" pulse_float 6
+sh_case "refuses a witness with version twice" dup_version 6
+sh_case "refuses an attestation with witness twice" dup_witness 6
+sh_case "rejects a key of another level" good 6 "$v2/level65.pub.pem"
+sh_case "refuses a missing post-quantum pubkey" good 4 "$v2/none.pem"
+sh_case "refuses a post-quantum pubkey that is not an ML-DSA key" good 4 "$v2/ed.pub.pem"
+
+# The witness script refuses input that would print a block no verifier reads.
+sign_refuses() {  # <label> <digest> <pulse_id> [name]
+  out=$(WITNESS_DIR=$v2 WITNESS_NAME=${4:-selftest} OPENSSL=$ossl tools/attest/sign_attestation_v2.sh "$2" "$3" 00ff 2>/dev/null); got=$?
+  [ "$got" = 4 ] && [ -z "$out" ]
+  expect "witness script refuses $1 (exit 4 and no output, got $got)" 0 $?
+}
+sign_refuses "a pulse id with a leading zero" "$v2_sha" 007
+sign_refuses "a digest that is not 64 hex characters" abc 1
+sign_refuses "a witness name carrying a quote" "$v2_sha" 1 'a","version":1,"x":"'
+
 RAIL_ATTEST_REQUIRE_PQ=1 tools/attest/verify.sh "$ctl_in" "$ctl_att" "$pub" >/dev/null 2>&1; expect "shell verifier refuses version 1 when post-quantum is required" nonzero $?
 
 exit $fail

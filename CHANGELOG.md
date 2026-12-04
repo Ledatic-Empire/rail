@@ -5,6 +5,27 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **Review pass on attestation version 2: the two verifiers judge alike** (2026-12-04). An
+  independent read before the PR found no way to pass on one signature, and these. `verify.sh`
+  never compared `pq_alg` with the pinned key and printed the attestation's own label; it now
+  takes the level from the key, refuses a mismatch (exit 6) and prints the key's computed
+  fingerprint, as `verify.rail` does. `verify.rail` died on an empty or short `sig` (array index
+  out of bounds); it now answers BAD, exit 6. Both refuse a duplicated key, a `version` that is
+  not the integer 1 or 2, and a `pulse_id` or `witnessed_at` that is not an integer, where
+  before they disagreed (2.9, "2", 1.0, first key against last). `verify.sh` reads the
+  attestation once, into a private `mktemp -d` removed on exit, in place of fixed `/tmp` names
+  and attestation paths spliced into python source. `sign_attestation_v2.sh` refuses a pulse id
+  with a leading zero, a digest that is not 64 hex characters and a witness name outside
+  `[A-Za-z0-9._-]`, each of which printed a block no verifier read as signed.
+  `verify_selftest.sh` grows from 29 to 61 checks, every variant through both verifiers with
+  exact exit codes. `mldsa_kat` grows to 57 cases (a z exactly on its limit, per level) plus the
+  hint section read on its own, the 255-byte context limit and wrong lengths on every valid
+  case. Planted defects that passed before and fail now: `>=` to `>` on the z limit, a hint
+  count above omega, a hint count running backwards, the context limit, the signature length.
+  One guard stays unreachable by test: with the public-key length check removed no input
+  changes its verdict, because a wrong length already changes the key hash and the last
+  coefficient. Known difference left: a key spelled with a JSON escape (`pq\u005fsig`) is read
+  by `verify.sh` and not by `verify.rail`, which refuses the block.
 - **`tools/verify/check.sh` step 9: the post-quantum known answers** (2026-12-04). The umbrella
   runs `keccak_kat`, `mldsa_kat` and `mldsa_sign_kat` and passes each only on exit 0 and a last
   line of PASS. `check_selftest.sh` gains controls D and E: a known-answer test that prints PASS

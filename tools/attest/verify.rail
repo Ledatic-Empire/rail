@@ -89,9 +89,47 @@ readable path =
 obj_get v key =
   if head v == "obj" then json_get v key else ["null"]
 
+-- ── Strict reading, so this verifier and verify.sh judge the same blocks alike ──
+-- 1 when v is a JSON number written as a plain integer (2, not 2.9, 2.0 or "2").
+plain_int v =
+  if head v != "num" then 0
+  else if show (json_int v) == head (tail (tail v)) then 1
+  else 0
+
+key_in pairs key =
+  if pairs == [] then 0
+  else
+    let (k, _) = head pairs
+    if k == key then 1 else key_in (tail pairs) key
+
+-- 1 when an object names the same key twice (parsers disagree on which one wins).
+dup_keys pairs =
+  if pairs == [] then 0
+  else
+    let (k, _) = head pairs
+    if key_in (tail pairs) k == 1 then 1 else dup_keys (tail pairs)
+
+obj_dup v = if head v == "obj" then dup_keys (head (tail v)) else 0
+
+-- 1 or 2 when witness.version is absent (1) or the plain integer 1 or 2; else 0.
+witness_version witness =
+  let v = obj_get witness "version"
+  if head v == "null" then 1
+  else if plain_int v == 0 then 0
+  else if json_int v == 1 then 1
+  else if json_int v == 2 then 2
+  else 0
+
 -- ── Reconstruct the canonical message the witness signed ─────────────
 build_message ver digest pulse_id value_hex witnessed_at =
   cat ["attest|v", show ver, "|", digest, "|", show pulse_id, "|", value_hex, "|", show witnessed_at]
+
+-- First 16 hex characters of SHA-256 of a key's DER: the fingerprint printed for
+-- the pinned post-quantum key (computed here, never copied from the attestation).
+der_fp der =
+  let st = sha256_init 0
+  let _ = sha256_update_arr st der 0 (arr_len der)
+  str_sub (sha256_finalize_hex st) 0 16
 
 -- ── The post-quantum half of a version 2 witness ─────────────────────
 -- An ML-DSA SubjectPublicKeyInfo DER is 22 header bytes plus the key, so its
@@ -116,7 +154,7 @@ verify_pq pq_pub_path witness msg name pulse_id pk_fp =
       let ctx = "ledatic.attest"
       let ok = mldsa_verify lv (arr_slice der 22 (mldsa_pk_len lv)) (mldsa_pk_len lv) (string_to_bytes msg) (string_length_bytes msg) (string_to_bytes ctx) (string_length_bytes ctx) sig (arr_len sig)
       if ok == 1 then
-        let _ = print (cat ["ok  artifact=", name, "  pulse_id=", show pulse_id, "  pk_fp=", pk_fp, "  pq=ML-DSA-", show lv, "  pq_pk_fp=", json_str (obj_get witness "pq_pk_fp")])
+        let _ = print (cat ["ok  artifact=", name, "  pulse_id=", show pulse_id, "  pk_fp=", pk_fp, "  pq=ML-DSA-", show lv, "  pq_pk_fp=", der_fp der])
         0
       else
         let _ = print "BAD post-quantum signature"
@@ -130,7 +168,8 @@ verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp na
   let msg_bytes = string_to_bytes msg
   let msg_len = string_length_bytes msg
   let sig_bytes = base64_decode_bytes sig_b64
-  let ok = ed25519_verify pub_bytes msg_bytes msg_len sig_bytes
+  -- an Ed25519 signature is 64 bytes; anything else is refused before it is indexed
+  let ok = if arr_len sig_bytes == 64 then ed25519_verify pub_bytes msg_bytes msg_len sig_bytes else 0
   if ok == 0 then
     let _ = print "BAD signature"
     6
@@ -173,7 +212,10 @@ verify_one input_path att_path pub_path pq_pub_path =
 verify_att input_path att pub_path pq_pub_path =
   let witness = obj_get att "witness"
   let want_digest = json_str (obj_get witness "digest_sha256")
-  if length (chars want_digest) == 0 then
+  if obj_dup att == 1 || obj_dup witness == 1 then
+    let _ = print "BAD attestation names a key twice"
+    6
+  else if length (chars want_digest) == 0 then
     let _ = print "BAD no witness.digest_sha256 in attestation"
     5
   else
@@ -188,8 +230,14 @@ verify_att input_path att pub_path pq_pub_path =
       let _ = print (cat ["BAD digest mismatch: file=", have_digest, " att=", want_digest])
       5
     else
-      let ver = if json_int (obj_get witness "version") == 2 then 2 else 1
-      if ver == 1 && getenv "RAIL_ATTEST_REQUIRE_PQ" == "1" then
+      let ver = witness_version witness
+      if ver == 0 then
+        let _ = print "BAD witness.version is not 1 or 2"
+        6
+      else if plain_int (obj_get witness "pulse_id") == 0 || plain_int (obj_get witness "witnessed_at") == 0 then
+        let _ = print "BAD witness.pulse_id and witness.witnessed_at must be integers"
+        6
+      else if ver == 1 && getenv "RAIL_ATTEST_REQUIRE_PQ" == "1" then
         let _ = print "BAD version 1 witness: no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)"
         7
       else verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp name ver witness pq_pub_path
