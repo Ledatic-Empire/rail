@@ -4,6 +4,14 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Added
+- **`stdlib/keccak.rail`: Keccak-f[1600], SHAKE128 and SHAKE256 (FIPS 202)** (2026-12-04), the first
+  piece of a pure-Rail ML-DSA (FIPS 204) for post-quantum attestation signatures. 64-bit lanes as
+  two 32-bit halves; one int array carries the sponge, absorbed and squeezed in any number of calls.
+  `tools/verify/keccak_kat.rail` holds it to 19 known answers (CPython hashlib) around the rate
+  boundaries and across split absorbs and squeezes; a planted wrong rho count fails all 19.
+  Measured: 1 MB through SHAKE256 in 0.85 s wall including the compile, digest equal to hashlib's.
+
 ### Removed
 - **Eight unreferenced v5 prototype programs** (2026-11-27, `docs/entropy/PROGRESS.md` round 1):
   `tools/v5/{audit_1page_sign,audit_npage_sign,rail_emit_arith,rail_emit_exit,compile_macho,asm_to_macho,ffi_sqlite_demo,compile_elf}.rail`.

@@ -2922,6 +2922,111 @@ import "stdlib/<name>.rail"
 
 
 
+## `stdlib/keccak.rail`
+
+### `kk_m32`
+
+
+### `kk_rc_hex _`
+
+> 24 round constants, big-endian hex, 8 bytes each (FIPS 202 section 3.2.5).
+
+### `kk_pi_list _`
+
+
+### `kk_rho_list _`
+
+
+### `kk_fill sp at xs`
+
+
+### `kk_load_rc sp bytes i`
+
+> rc bytes (big-endian) -> (low, high) pairs at sp[60 + 2*i]
+
+### `keccak_new rate suffix`
+
+
+### `shake128_new _`
+
+
+### `shake256_new _`
+
+
+### `kk_rotl sp d a n`
+
+> lane at slot pair `a` rotated left by n (1..63), written to slot pair `d` of the same array.
+> Reads both halves before writing, so d may equal a.
+
+### `kk_theta_col sp i`
+
+> theta, step 1: scratch lane i = xor of column i
+
+### `kk_theta_xor sp i row tlo thi`
+
+> xor (tlo, thi) into the five lanes of column i
+
+### `kk_theta_apply sp i`
+
+> theta, step 2: column i gets parity(i-1) xor rotl(parity(i+1), 1)
+
+### `kk_rho_pi sp i tlo thi`
+
+> rho and pi in one walk: the carried lane (tlo, thi) lands, rotated, on lane pi[i];
+> what was there is carried on.
+
+### `kk_chi_copy sp base i`
+
+> chi on one row (lanes 5*row .. 5*row+4): copy the row to scratch, then
+> a[i] = c[i] xor ((not c[i+1]) and c[i+2])
+
+### `kk_chi_lane sp base i`
+
+
+### `kk_chi sp row`
+
+
+### `kk_round sp r`
+
+
+### `keccak_f1600 sp`
+
+
+### `kk_xor_byte sp k b`
+
+> xor byte b into state byte k
+
+### `kk_get_byte sp k`
+
+
+### `kk_absorb_go sp buf off n pos rate`
+
+
+### `keccak_absorb sp buf off n`
+
+> Absorb n bytes of buf from off. Ignored once squeezing has begun (returns 1 then).
+
+### `kk_finish sp`
+
+> pad10*1 with the domain suffix, permute, switch to squeezing
+
+### `kk_squeeze_go sp out off n pos rate`
+
+
+### `keccak_squeeze sp out off n`
+
+> Write the next n output bytes to out[off..]. The first call ends absorption.
+
+### `kk_oneshot sp buf n outlen`
+
+
+### `shake128_bytes buf n outlen`
+
+
+### `shake256_bytes buf n outlen`
+
+
+
 ## `stdlib/list.rail`
 
 ### `add_fn a b`
@@ -4054,6 +4159,13 @@ import "stdlib/<name>.rail"
 
 ### `sha256_finalize_hex st`
 
+
+### `sha256_hex_file path`
+
+> SHA-256 over a file's raw bytes, as 64 hex characters (the one copy; attest.rail and
+> verify.rail use it). `read_file_bytes` returns a string-like buffer whose arr_len reads its
+> first bytes as the length, so any file with bytes >= 128 overran it: open the file
+> explicitly to get the array form.
 
 
 ## `stdlib/sha512.rail`
