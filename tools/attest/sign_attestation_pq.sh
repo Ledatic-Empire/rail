@@ -1,13 +1,17 @@
 #!/usr/bin/env bash
-# tools/attest/sign_attestation_v2.sh: witness-side signer for version 2 attestations.
+# tools/attest/sign_attestation_pq.sh: witness-side signer, Ed25519 plus ML-DSA.
 #
-# Signs one canonical message, "attest|v2|<digest>|<pulse_id>|<value_hex>|<witnessed_at>",
+# Signs the one canonical message, "attest|v1|<digest>|<pulse_id>|<value_hex>|<witnessed_at>",
 # twice: with the witness Ed25519 key (openssl) and with the witness ML-DSA key
 # (tools/attest/pq_sign.rail built for this machine; context "ledatic.attest").
-# A verifier requires both. Version 1 (sign_attestation.sh) signs "attest|v1|..."
-# with Ed25519 alone, so a version 2 block cannot be cut down to a valid version 1.
+# The block it prints is sign_attestation.sh's block with three fields added
+# (pq_alg, pq_sig, pq_pk_fp), so a verifier that knows only Ed25519 reads it as
+# before, and one that knows both requires both. The cost of adding instead of
+# replacing: the three fields can be removed and what is left still passes as
+# Ed25519 alone, until the verifier is told to require the second signature
+# (RAIL_ATTEST_REQUIRE_PQ=1).
 #
-# Usage: sign_attestation_v2.sh <digest_hex> <pulse_id> <value_hex>
+# Usage: sign_attestation_pq.sh <digest_hex> <pulse_id> <value_hex>
 # Emits one JSON object on stdout, or nothing and a nonzero exit: a block with
 # only one of the two signatures is never printed. The only file written is a
 # private temp file holding the message, removed on exit.
@@ -49,7 +53,7 @@ case "$WITNESS_NAME" in *[!A-Za-z0-9._-]*|"") echo "bad WITNESS_NAME" >&2; exit 
 case "$PQ_LEVEL" in 44|65|87) ;; *) echo "bad PQ_LEVEL" >&2; exit 4 ;; esac
 
 witnessed_at=$(date -u +%s)
-msg="attest|v2|${digest_hex}|${pulse_id}|${value_hex}|${witnessed_at}"
+msg="attest|v1|${digest_hex}|${pulse_id}|${value_hex}|${witnessed_at}"
 
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
@@ -67,5 +71,5 @@ case "$pq_sig" in *[!A-Za-z0-9+/=]*|"") echo "ML-DSA signing failed" >&2; exit 5
 [ "${#pq_sig}" -ge 3000 ] || { echo "ML-DSA signing failed" >&2; exit 5; }
 case "$pq_fp" in *[!0-9a-f]*|"") echo "ML-DSA fingerprint failed" >&2; exit 5 ;; esac
 
-printf '{"kind":"attestation","version":2,"digest_sha256":"%s","pulse_id":%s,"value_hex":"%s","witnessed_at":%s,"sig":"%s","pk_fp":"%s","pq_alg":"ML-DSA-%s","pq_sig":"%s","pq_pk_fp":"%s","witness":"%s"}\n' \
+printf '{"kind":"attestation","version":1,"digest_sha256":"%s","pulse_id":%s,"value_hex":"%s","witnessed_at":%s,"sig":"%s","pk_fp":"%s","pq_alg":"ML-DSA-%s","pq_sig":"%s","pq_pk_fp":"%s","witness":"%s"}\n' \
   "$digest_hex" "$pulse_id" "$value_hex" "$witnessed_at" "$sig" "$pk_fp" "$PQ_LEVEL" "$pq_sig" "$pq_fp" "$WITNESS_NAME"

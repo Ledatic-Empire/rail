@@ -7,14 +7,14 @@
 -- Usage:
 --   ./rail_native run tools/attest/verify.rail <input> <attestation> [pubkey.pem] [pq_pubkey.pem]
 --
--- Two witness formats. Version 1 carries one Ed25519 signature over
--- "attest|v1|...". Version 2 carries that plus an ML-DSA signature (FIPS 204,
--- context "ledatic.attest"), both over "attest|v2|...", and BOTH must verify:
--- stripping the second one and relabelling the block version 1 fails, because
--- the Ed25519 signature no longer matches the v1 message. The ML-DSA level
--- comes from the pinned public key file, never from the attestation; the
--- block's pq_alg must agree with it. With RAIL_ATTEST_REQUIRE_PQ=1 a version 1
--- attestation is refused (exit 7).
+-- A witness block carries an Ed25519 signature over "attest|v1|...". It may
+-- also carry an ML-DSA signature (FIPS 204, context "ledatic.attest") over the
+-- same message, in pq_alg / pq_sig / pq_pk_fp. When either of those fields is
+-- present BOTH signatures must verify. The ML-DSA level comes from the pinned
+-- public key file, never from the attestation; the block's pq_alg must agree
+-- with it. The fields are an addition, so removing them leaves a block that
+-- passes as Ed25519 alone: RAIL_ATTEST_REQUIRE_PQ=1 closes that by refusing
+-- any block without the second signature (exit 7).
 --
 -- Handles both text artifacts (JSON manifests, frame metadata,
 -- compile.rail) and binary releases (rail_native).  Binary input
@@ -111,14 +111,20 @@ dup_keys pairs =
 
 obj_dup v = if head v == "obj" then dup_keys (head (tail v)) else 0
 
--- 1 or 2 when witness.version is absent (1) or the plain integer 1 or 2; else 0.
+-- 1 when witness.version is absent or the plain integer 1; else 0.
 witness_version witness =
   let v = obj_get witness "version"
   if head v == "null" then 1
   else if plain_int v == 0 then 0
   else if json_int v == 1 then 1
-  else if json_int v == 2 then 2
   else 0
+
+-- 1 when the block names a post-quantum signature at all (either field), so a
+-- block with one of the two and not the other is judged, and fails.
+has_pq witness =
+  if head witness != "obj" then 0
+  else if key_in (head (tail witness)) "pq_sig" == 1 then 1
+  else key_in (head (tail witness)) "pq_alg"
 
 -- ── Reconstruct the canonical message the witness signed ─────────────
 build_message ver digest pulse_id value_hex witnessed_at =
@@ -131,7 +137,7 @@ der_fp der =
   let _ = sha256_update_arr st der 0 (arr_len der)
   str_sub (sha256_finalize_hex st) 0 16
 
--- ── The post-quantum half of a version 2 witness ─────────────────────
+-- ── The post-quantum half of a witness ─────────────────────
 -- An ML-DSA SubjectPublicKeyInfo DER is 22 header bytes plus the key, so its
 -- length names the level.
 pq_level_of_der n = if n == 1334 then 44 else if n == 1974 then 65 else if n == 2614 then 87 else 0
@@ -173,7 +179,7 @@ verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp na
   if ok == 0 then
     let _ = print "BAD signature"
     6
-  else if ver == 2 then verify_pq pq_pub_path witness msg name pulse_id pk_fp
+  else if has_pq witness == 1 then verify_pq pq_pub_path witness msg name pulse_id pk_fp
   else
     let _ = print (cat ["ok  artifact=", name, "  pulse_id=", show pulse_id, "  pk_fp=", pk_fp])
     0
@@ -232,13 +238,13 @@ verify_att input_path att pub_path pq_pub_path =
     else
       let ver = witness_version witness
       if ver == 0 then
-        let _ = print "BAD witness.version is not 1 or 2"
+        let _ = print "BAD witness.version is not 1"
         6
       else if plain_int (obj_get witness "pulse_id") == 0 || plain_int (obj_get witness "witnessed_at") == 0 then
         let _ = print "BAD witness.pulse_id and witness.witnessed_at must be integers"
         6
-      else if ver == 1 && getenv "RAIL_ATTEST_REQUIRE_PQ" == "1" then
-        let _ = print "BAD version 1 witness: no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)"
+      else if has_pq witness == 0 && getenv "RAIL_ATTEST_REQUIRE_PQ" == "1" then
+        let _ = print "BAD no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)"
         7
       else verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp name ver witness pq_pub_path
 

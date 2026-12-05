@@ -5,6 +5,22 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **The ML-DSA signature is added to the witness block, not a new format** (2026-12-05). The
+  version 2 block of the entries below is withdrawn before any release used it. Reason, measured
+  by reading every consumer: one script on the witness feeds the fleet status, the frames, the
+  reports and the releases, and the public verifiers (two browser pages, the proof tray, the
+  site's `verify.sh`, the receipts SDK) rebuild "attest|v1|..." and have no ML-DSA, so a version
+  2 block would have read as a bad signature on live data in each. Now the witness signs the
+  same "attest|v1|..." message with both keys and the block gains `pq_alg`, `pq_sig` and
+  `pq_pk_fp`; a verifier that knows only Ed25519 passes it unchanged. `verify.rail` and
+  `verify.sh` require both signatures when either field is present, and refuse a `version` that
+  is not 1. The price, stated: with the three fields removed the block passes as Ed25519 alone.
+  `RAIL_ATTEST_REQUIRE_PQ=1` refuses any block without the second signature (exit 7), which is
+  how the price is closed once producers sign both. `sign_attestation_v2.sh` is renamed
+  `sign_attestation_pq.sh`. `verify_selftest.sh`: 63 checks, among them the stripped block
+  passing by default and refused under the switch, in both verifiers. Three planted defects
+  each fail it (the Rail verifier skipping ML-DSA, the shell ignoring the switch, the shell
+  judging only `pq_sig`).
 - **Review pass on attestation version 2: the two verifiers judge alike** (2026-12-04). An
   independent read before the PR found no way to pass on one signature, and these. `verify.sh`
   never compared `pq_alg` with the pinned key and printed the attestation's own label; it now

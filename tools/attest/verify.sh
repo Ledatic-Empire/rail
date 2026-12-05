@@ -5,20 +5,22 @@
 # ("attest|v<version>|<digest>|<pulse_id>|<value_hex>|<witnessed_at>"), and
 # verifies the witness signatures against pinned public keys.
 #
-# Version 1 carries one Ed25519 signature. Version 2 carries that plus an
-# ML-DSA signature (FIPS 204, context "ledatic.attest") over the same message,
-# and both must verify. The ML-DSA level comes from the pinned key file, never
-# from the attestation; the block's pq_alg must agree with it. That check needs
-# an openssl with ML-DSA (3.5 or later); without one a version 2 attestation is
-# refused here, never passed on Ed25519 alone. tools/attest/verify.rail checks
-# both with no openssl at all. RAIL_ATTEST_REQUIRE_PQ=1 refuses version 1 (exit 7).
+# A witness block carries an Ed25519 signature. It may also carry an ML-DSA
+# signature (FIPS 204, context "ledatic.attest") over the same message, in
+# pq_alg / pq_sig / pq_pk_fp; when either field is present both signatures
+# must verify. The ML-DSA level comes from the pinned key file, never from the
+# attestation; the block's pq_alg must agree with it. That check needs an
+# openssl with ML-DSA (3.5 or later); without one such a block is refused here,
+# never passed on Ed25519 alone. tools/attest/verify.rail checks both with no
+# openssl at all. The fields are an addition, so a block with them removed
+# passes as Ed25519 alone unless RAIL_ATTEST_REQUIRE_PQ=1 (then exit 7).
 #
 # The Ed25519 pubkey defaults to ~/.ledatic/witness/fleet0.pub.pem, fetched
 # from ledatic.org on first run; the ML-DSA pubkey defaults to
 # ~/.ledatic/witness/fleet0.mldsa.pub.pem and is never fetched.
 #
 # Exits: 2 usage, 3 no file, 4 no key or wrong key, 5 digest, 6 bad signature
-# or malformed witness, 7 version 1 refused.
+# or malformed witness, 7 no post-quantum signature where one is required.
 #
 # Usage: verify.sh <input_path> <attestation_path> [pubkey_pem] [pq_pubkey_pem]
 
@@ -46,7 +48,7 @@ fi
 # One strict read of the attestation. Every field the checks below use lands
 # in its own file under a private directory, so nothing from the attestation is
 # ever spliced into shell or python source. Refused here: duplicate keys, a
-# version that is not the integer 1 or 2, a pulse_id or witnessed_at that is
+# version that is not the integer 1, a pulse_id or witnessed_at that is
 # not an integer, a signature that is not base64 of 64 bytes.
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -75,7 +77,7 @@ want = text(art.get("sha256"))
 if not want: bad(5, "no sha256 in attestation")
 if not signed: bad(5, "no witness.digest_sha256 in attestation")
 ver = w.get("version", 1)
-if not whole(ver) or ver not in (1, 2): bad(6, "BAD witness.version is not 1 or 2")
+if not whole(ver) or ver != 1: bad(6, "BAD witness.version is not 1")
 if not whole(w.get("pulse_id")) or not whole(w.get("witnessed_at")):
     bad(6, "BAD witness.pulse_id and witness.witnessed_at must be integers")
 def sig(v):
@@ -87,7 +89,7 @@ msg = "attest|v%d|%s|%d|%s|%d" % (ver, signed, w["pulse_id"], text(w.get("value_
 def put(name, data):
     with open("%s/%s" % (work, name), "wb") as f: f.write(data if isinstance(data, bytes) else str(data).encode())
 put("msg", msg); put("sig", ed); put("pq_sig", sig(w.get("pq_sig")))
-put("ver", ver); put("pk_fp", text(w.get("pk_fp"))); put("pq_alg", text(w.get("pq_alg")))
+put("pq", 1 if ("pq_sig" in w or "pq_alg" in w) else 0); put("pk_fp", text(w.get("pk_fp"))); put("pq_alg", text(w.get("pq_alg")))
 put("want", want); put("signed", signed); put("pulse", w["pulse_id"])
 put("name", (text(art.get("name")) or text(art.get("url")) or "?").replace("\n", " "))
 PY
@@ -115,9 +117,9 @@ signed_digest=$(field signed)
 [ "$have_digest" = "$signed_digest" ] || { echo "digest mismatch: file=$have_digest signed=$signed_digest" >&2; exit 5; }
 [ "$want_digest" = "$signed_digest" ] || { echo "sidecar digest $want_digest does not match signed digest $signed_digest" >&2; exit 5; }
 
-ver=$(field ver)
-if [ "$ver" = 1 ] && [ "${RAIL_ATTEST_REQUIRE_PQ:-0}" = 1 ]; then
-  echo "BAD version 1 witness: no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)" >&2
+has_pq=$(field pq)
+if [ "$has_pq" = 0 ] && [ "${RAIL_ATTEST_REQUIRE_PQ:-0}" = 1 ]; then
+  echo "BAD no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)" >&2
   exit 7
 fi
 
@@ -126,7 +128,7 @@ openssl pkeyutl -verify -pubin -inkey "$pub" -rawin -in "$work/msg" -sigfile "$w
 [ "$ed_ok" = 1 ] || { echo "BAD signature" >&2; exit 6; }
 
 pq_note=""
-if [ "$ver" = 2 ]; then
+if [ "$has_pq" = 1 ]; then
   [ -f "$pq_pub" ] || { echo "no post-quantum pubkey: $pq_pub" >&2; exit 4; }
   # The level is the pinned key's: an ML-DSA SubjectPublicKeyInfo is 22 header
   # bytes plus the key, so its length names it.
