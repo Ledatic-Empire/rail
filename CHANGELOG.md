@@ -4,6 +4,90 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Added
+- **The ML-DSA signature is added to the witness block, not a new format** (2026-12-05). The
+  version 2 block of the entries below is withdrawn before any release used it. Reason, measured
+  by reading every consumer: one script on the witness feeds the fleet status, the frames, the
+  reports and the releases, and the public verifiers (two browser pages, the proof tray, the
+  site's `verify.sh`, the receipts SDK) rebuild "attest|v1|..." and have no ML-DSA, so a version
+  2 block would have read as a bad signature on live data in each. Now the witness signs the
+  same "attest|v1|..." message with both keys and the block gains `pq_alg`, `pq_sig` and
+  `pq_pk_fp`; a verifier that knows only Ed25519 passes it unchanged. `verify.rail` and
+  `verify.sh` require both signatures when either field is present, and refuse a `version` that
+  is not 1. The price, stated: with the three fields removed the block passes as Ed25519 alone.
+  `RAIL_ATTEST_REQUIRE_PQ=1` refuses any block without the second signature (exit 7), which is
+  how the price is closed once producers sign both. `sign_attestation_v2.sh` is renamed
+  `sign_attestation_pq.sh`. `verify_selftest.sh`: 63 checks, among them the stripped block
+  passing by default and refused under the switch, in both verifiers. Three planted defects
+  each fail it (the Rail verifier skipping ML-DSA, the shell ignoring the switch, the shell
+  judging only `pq_sig`).
+- **Review pass on attestation version 2: the two verifiers judge alike** (2026-12-04). An
+  independent read before the PR found no way to pass on one signature, and these. `verify.sh`
+  never compared `pq_alg` with the pinned key and printed the attestation's own label; it now
+  takes the level from the key, refuses a mismatch (exit 6) and prints the key's computed
+  fingerprint, as `verify.rail` does. `verify.rail` died on an empty or short `sig` (array index
+  out of bounds); it now answers BAD, exit 6. Both refuse a duplicated key, a `version` that is
+  not the integer 1 or 2, and a `pulse_id` or `witnessed_at` that is not an integer, where
+  before they disagreed (2.9, "2", 1.0, first key against last). `verify.sh` reads the
+  attestation once, into a private `mktemp -d` removed on exit, in place of fixed `/tmp` names
+  and attestation paths spliced into python source. `sign_attestation_v2.sh` refuses a pulse id
+  with a leading zero, a digest that is not 64 hex characters and a witness name outside
+  `[A-Za-z0-9._-]`, each of which printed a block no verifier read as signed.
+  `verify_selftest.sh` grows from 29 to 61 checks, every variant through both verifiers with
+  exact exit codes. `mldsa_kat` grows to 57 cases (a z exactly on its limit, per level) plus the
+  hint section read on its own, the 255-byte context limit and wrong lengths on every valid
+  case. Planted defects that passed before and fail now: `>=` to `>` on the z limit, a hint
+  count above omega, a hint count running backwards, the context limit, the signature length.
+  One guard stays unreachable by test: with the public-key length check removed no input
+  changes its verdict, because a wrong length already changes the key hash and the last
+  coefficient. Known difference left: a key spelled with a JSON escape (`pq\u005fsig`) is read
+  by `verify.sh` and not by `verify.rail`, which refuses the block.
+- **`tools/verify/check.sh` step 9: the post-quantum known answers** (2026-12-04). The umbrella
+  runs `keccak_kat`, `mldsa_kat` and `mldsa_sign_kat` and passes each only on exit 0 and a last
+  line of PASS. `check_selftest.sh` gains controls D and E: a known-answer test that prints PASS
+  then dies, and one that exits 0 without PASS, each fail the umbrella. Measured: 11 passed,
+  0 failed, suite 323/323, seed reproducible.
+- **Attestation witness format version 2: Ed25519 plus ML-DSA, both required** (2026-12-04).
+  `tools/attest/pq_sign.rail` is the witness's post-quantum signer in pure Rail (its PEM, key
+  fingerprint and signatures are accepted by or equal to OpenSSL 4.1.1's at all three levels);
+  `tools/attest/sign_attestation_v2.sh` signs "attest|v2|..." with both keys and prints nothing
+  if either fails. `tools/attest/verify.rail` and `verify.sh` take a fourth argument, the pinned
+  ML-DSA public key, read the level from that key and never from the attestation, and require
+  both signatures for version 2. Version 1 still verifies; `RAIL_ATTEST_REQUIRE_PQ=1` refuses it
+  (exit 7). `verify_selftest.sh` grows from 12 to 29 checks: a version 2 attestation built end
+  to end with throwaway keys, and ten broken variants (either signature changed, the ML-DSA one
+  removed, the block cut down to version 1, another key, another level, a missing or wrong
+  pubkey). Three planted verifier defects each fail it. Nothing signs version 2 yet: no ML-DSA
+  witness key exists and the Pi's signer is unchanged.
+- **`stdlib/mldsa.rail`: ML-DSA key generation and signing (FIPS 204), levels 44, 65 and 87**
+  (2026-12-04). The private key is the 32-byte seed; `mldsa_keygen` expands it, `mldsa_sign`,
+  `mldsa_sign_internal` and `mldsa_sign_mu` sign, deterministic or hedged by the caller's 32
+  random bytes. `tools/verify/mldsa_sign_kat.rail` holds it to 36 cases: 9 NIST ACVP keyGen
+  vectors (all 75 pass; the file keeps 9) and 27 signatures that must equal OpenSSL 4.1.1's byte
+  for byte from the same seed, each then verified. Planted defects that each fail it: the z limit
+  loosened, the r0 check skipped, the hint count unchecked, rnd ignored, the eta sampling, the
+  Power2Round edge, the kappa step. Not exercised: the retry for c*t0 past gamma2 (not reached in
+  18,954 searched messages). Not constant time. Measured on an M4 Pro: 50 signatures plus one
+  key generation in 0.85 s at level 65 and 1.36 s at level 87.
+- **`stdlib/mldsa.rail`: ML-DSA signature verification (FIPS 204) at all three levels, 44, 65 and
+  87** (2026-12-04). `mldsa_verify` is the external interface (message plus a context string),
+  `mldsa_verify_internal` and `mldsa_verify_mu` the internal ones. One code path over a table of
+  parameters; arithmetic mod 8380417 in plain 63-bit ints. `tools/verify/mldsa_kat.rail` holds it
+  to 54 cases in `mldsa_kat.vectors` (NIST ACVP, OpenSSL 4.1.1, and crafted signatures whose one
+  defect is a z past its limit or a malformed hint list), flips a bit in the body, key and
+  signature of every valid case, and checks the hint rounding at 60 edge values. All 135 pure
+  ML-DSA cases of the NIST file pass too (the file keeps 36 to stay under 1 MB). Planted defects
+  that each fail it: the z limit dropped or loosened by 20, hint order unchecked, a repeated hint
+  allowed, the hint tail unchecked, a wrong root of unity, both rounding edges, the context
+  length. Measured: the 54 cases and their mutants in 3.6 s wall including the compile. Signing
+  is not in yet.
+- **`stdlib/keccak.rail`: Keccak-f[1600], SHAKE128 and SHAKE256 (FIPS 202)** (2026-12-04), the first
+  piece of a pure-Rail ML-DSA (FIPS 204) for post-quantum attestation signatures. 64-bit lanes as
+  two 32-bit halves; one int array carries the sponge, absorbed and squeezed in any number of calls.
+  `tools/verify/keccak_kat.rail` holds it to 19 known answers (CPython hashlib) around the rate
+  boundaries and across split absorbs and squeezes; a planted wrong rho count fails all 19.
+  Measured: 1 MB through SHAKE256 in 0.85 s wall including the compile, digest equal to hashlib's.
+
 ### Removed
 - **Eight unreferenced v5 prototype programs** (2026-11-27, `docs/entropy/PROGRESS.md` round 1):
   `tools/v5/{audit_1page_sign,audit_npage_sign,rail_emit_arith,rail_emit_exit,compile_macho,asm_to_macho,ffi_sqlite_demo,compile_elf}.rail`.

@@ -11,7 +11,7 @@
 | Compiler | 8748 lines of Rail | `wc -l tools/compile.rail` |
 | Seed binary | 1173272 bytes | `wc -c rail_native` |
 | Seed sha256 | `d101e68dcea957adac56a9e9bd8b07da4270ecb0c84e8ee9a78587c0f52faf40` | `shasum -a 256 rail_native` |
-| Stdlib | 62 modules | `ls stdlib/*.rail \| wc -l` |
+| Stdlib | 64 modules | `ls stdlib/*.rail \| wc -l` |
 | Non-Rail surface | 31 in-tree files | `SHIMS.md` |
 | Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |
 | Self-host | byte-identical fixed point | `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self` |

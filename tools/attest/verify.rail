@@ -5,7 +5,16 @@
 -- a Rail program.  No openssl, no python, no shell -- just Rail.
 --
 -- Usage:
---   ./rail_native run tools/attest/verify.rail <input> <attestation> [pubkey.pem]
+--   ./rail_native run tools/attest/verify.rail <input> <attestation> [pubkey.pem] [pq_pubkey.pem]
+--
+-- A witness block carries an Ed25519 signature over "attest|v1|...". It may
+-- also carry an ML-DSA signature (FIPS 204, context "ledatic.attest") over the
+-- same message, in pq_alg / pq_sig / pq_pk_fp. When either of those fields is
+-- present BOTH signatures must verify. The ML-DSA level comes from the pinned
+-- public key file, never from the attestation; the block's pq_alg must agree
+-- with it. The fields are an addition, so removing them leaves a block that
+-- passes as Ed25519 alone: RAIL_ATTEST_REQUIRE_PQ=1 closes that by refusing
+-- any block without the second signature (exit 7).
 --
 -- Handles both text artifacts (JSON manifests, frame metadata,
 -- compile.rail) and binary releases (rail_native).  Binary input
@@ -20,6 +29,7 @@ import "stdlib/sha256.rail"
 import "stdlib/x25519.rail"
 import "stdlib/sha512.rail"
 import "stdlib/ed25519.rail"
+import "stdlib/mldsa.rail"
 import "stdlib/base64.rail"
 import "stdlib/json.rail"
 import "stdlib/env.rail"
@@ -79,25 +89,100 @@ readable path =
 obj_get v key =
   if head v == "obj" then json_get v key else ["null"]
 
+-- ── Strict reading, so this verifier and verify.sh judge the same blocks alike ──
+-- 1 when v is a JSON number written as a plain integer (2, not 2.9, 2.0 or "2").
+plain_int v =
+  if head v != "num" then 0
+  else if show (json_int v) == head (tail (tail v)) then 1
+  else 0
+
+key_in pairs key =
+  if pairs == [] then 0
+  else
+    let (k, _) = head pairs
+    if k == key then 1 else key_in (tail pairs) key
+
+-- 1 when an object names the same key twice (parsers disagree on which one wins).
+dup_keys pairs =
+  if pairs == [] then 0
+  else
+    let (k, _) = head pairs
+    if key_in (tail pairs) k == 1 then 1 else dup_keys (tail pairs)
+
+obj_dup v = if head v == "obj" then dup_keys (head (tail v)) else 0
+
+-- 1 when witness.version is absent or the plain integer 1; else 0.
+witness_version witness =
+  let v = obj_get witness "version"
+  if head v == "null" then 1
+  else if plain_int v == 0 then 0
+  else if json_int v == 1 then 1
+  else 0
+
+-- 1 when the block names a post-quantum signature at all (either field), so a
+-- block with one of the two and not the other is judged, and fails.
+has_pq witness =
+  if head witness != "obj" then 0
+  else if key_in (head (tail witness)) "pq_sig" == 1 then 1
+  else key_in (head (tail witness)) "pq_alg"
+
 -- ── Reconstruct the canonical message the witness signed ─────────────
-build_message digest pulse_id value_hex witnessed_at =
-  cat ["attest|v1|", digest, "|", show pulse_id, "|", value_hex, "|", show witnessed_at]
+build_message ver digest pulse_id value_hex witnessed_at =
+  cat ["attest|v", show ver, "|", digest, "|", show pulse_id, "|", value_hex, "|", show witnessed_at]
+
+-- First 16 hex characters of SHA-256 of a key's DER: the fingerprint printed for
+-- the pinned post-quantum key (computed here, never copied from the attestation).
+der_fp der =
+  let st = sha256_init 0
+  let _ = sha256_update_arr st der 0 (arr_len der)
+  str_sub (sha256_finalize_hex st) 0 16
+
+-- ── The post-quantum half of a witness ─────────────────────
+-- An ML-DSA SubjectPublicKeyInfo DER is 22 header bytes plus the key, so its
+-- length names the level.
+pq_level_of_der n = if n == 1334 then 44 else if n == 1974 then 65 else if n == 2614 then 87 else 0
+
+verify_pq pq_pub_path witness msg name pulse_id pk_fp =
+  if readable pq_pub_path == 0 then
+    let _ = print (cat ["BAD no post-quantum pubkey: ", pq_pub_path])
+    4
+  else
+    let der = pem_der (read_file pq_pub_path)
+    let lv = pq_level_of_der (arr_len der)
+    if lv == 0 then
+      let _ = print (cat ["BAD no ML-DSA key in pubkey: ", pq_pub_path])
+      4
+    else if json_str (obj_get witness "pq_alg") != cat ["ML-DSA-", show lv] then
+      let _ = print (cat ["BAD pq_alg is not the pinned key's ML-DSA-", show lv])
+      6
+    else
+      let sig = base64_decode_bytes (json_str (obj_get witness "pq_sig"))
+      let ctx = "ledatic.attest"
+      let ok = mldsa_verify lv (arr_slice der 22 (mldsa_pk_len lv)) (mldsa_pk_len lv) (string_to_bytes msg) (string_length_bytes msg) (string_to_bytes ctx) (string_length_bytes ctx) sig (arr_len sig)
+      if ok == 1 then
+        let _ = print (cat ["ok  artifact=", name, "  pulse_id=", show pulse_id, "  pk_fp=", pk_fp, "  pq=ML-DSA-", show lv, "  pq_pk_fp=", der_fp der])
+        0
+      else
+        let _ = print "BAD post-quantum signature"
+        6
 
 -- ── Verifier stages ──────────────────────────────────────────────────
-verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp name =
+verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp name ver witness pq_pub_path =
   let pem_text = read_file pub_path
   let pub_bytes = pem_extract_pubkey pem_text
-  let msg = build_message want_digest pulse_id value_hex witnessed_at
+  let msg = build_message ver want_digest pulse_id value_hex witnessed_at
   let msg_bytes = string_to_bytes msg
   let msg_len = string_length_bytes msg
   let sig_bytes = base64_decode_bytes sig_b64
-  let ok = ed25519_verify pub_bytes msg_bytes msg_len sig_bytes
-  if ok == 1 then
-    let _ = print (cat ["ok  artifact=", name, "  pulse_id=", show pulse_id, "  pk_fp=", pk_fp])
-    0
-  else
+  -- an Ed25519 signature is 64 bytes; anything else is refused before it is indexed
+  let ok = if arr_len sig_bytes == 64 then ed25519_verify pub_bytes msg_bytes msg_len sig_bytes else 0
+  if ok == 0 then
     let _ = print "BAD signature"
     6
+  else if has_pq witness == 1 then verify_pq pq_pub_path witness msg name pulse_id pk_fp
+  else
+    let _ = print (cat ["ok  artifact=", name, "  pulse_id=", show pulse_id, "  pk_fp=", pk_fp])
+    0
 
 -- Pull the artifact's display name from either schema (artifact.name
 -- or frame.url).
@@ -115,7 +200,7 @@ pick_artifact_name att =
 -- Existence is access(2) (is_readable), not fopen: the runtime's _fopen
 -- returns the errno of a failed open (2 for a missing file) where callers
 -- expect 0, so read_file_size and read_file read stderr instead.
-verify_one input_path att_path pub_path =
+verify_one input_path att_path pub_path pq_pub_path =
   if readable input_path == 0 then
     let _ = print (cat ["BAD no input: ", input_path])
     3
@@ -128,12 +213,15 @@ verify_one input_path att_path pub_path =
   else if pubkey_ok pub_path == 0 then
     let _ = print (cat ["BAD no Ed25519 key in pubkey: ", pub_path])
     4
-  else verify_att input_path (parse_json (read_file att_path)) pub_path
+  else verify_att input_path (parse_json (read_file att_path)) pub_path pq_pub_path
 
-verify_att input_path att pub_path =
+verify_att input_path att pub_path pq_pub_path =
   let witness = obj_get att "witness"
   let want_digest = json_str (obj_get witness "digest_sha256")
-  if length (chars want_digest) == 0 then
+  if obj_dup att == 1 || obj_dup witness == 1 then
+    let _ = print "BAD attestation names a key twice"
+    6
+  else if length (chars want_digest) == 0 then
     let _ = print "BAD no witness.digest_sha256 in attestation"
     5
   else
@@ -147,7 +235,18 @@ verify_att input_path att pub_path =
     if have_digest != want_digest then
       let _ = print (cat ["BAD digest mismatch: file=", have_digest, " att=", want_digest])
       5
-    else verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp name
+    else
+      let ver = witness_version witness
+      if ver == 0 then
+        let _ = print "BAD witness.version is not 1"
+        6
+      else if plain_int (obj_get witness "pulse_id") == 0 || plain_int (obj_get witness "witnessed_at") == 0 then
+        let _ = print "BAD witness.pulse_id and witness.witnessed_at must be integers"
+        6
+      else if has_pq witness == 0 && getenv "RAIL_ATTEST_REQUIRE_PQ" == "1" then
+        let _ = print "BAD no post-quantum signature (RAIL_ATTEST_REQUIRE_PQ=1)"
+        7
+      else verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp name ver witness pq_pub_path
 
 default_pub_path _ = cat [getenv "HOME", "/.ledatic/witness/fleet0.pub.pem"]
 
@@ -160,6 +259,12 @@ drop_n n xs =
   else if length xs == 0 then xs
   else drop_n (n - 1) (tail xs)
 
+default_pq_pub_path _ = cat [getenv "HOME", "/.ledatic/witness/fleet0.mldsa.pub.pem"]
+
+resolve_pq_pub_path user_args argc =
+  if argc < 4 then default_pq_pub_path 0
+  else nth_user_arg user_args 3
+
 resolve_pub_path user_args argc =
   if argc < 3 then default_pub_path 0
   else nth_user_arg user_args 2
@@ -169,10 +274,10 @@ main =
   let user_args = tail args
   let argc = length user_args
   if argc < 2 then
-    let _ = print "usage: verify.rail <input> <attestation> [pubkey.pem]"
+    let _ = print "usage: verify.rail <input> <attestation> [pubkey.pem] [pq_pubkey.pem]"
     2
   else
     let input_path = head user_args
     let att_path = head (tail user_args)
     let pub_path = resolve_pub_path user_args argc
-    verify_one input_path att_path pub_path
+    verify_one input_path att_path pub_path (resolve_pq_pub_path user_args argc)

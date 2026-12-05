@@ -2922,6 +2922,111 @@ import "stdlib/<name>.rail"
 
 
 
+## `stdlib/keccak.rail`
+
+### `kk_m32`
+
+
+### `kk_rc_hex _`
+
+> 24 round constants, big-endian hex, 8 bytes each (FIPS 202 section 3.2.5).
+
+### `kk_pi_list _`
+
+
+### `kk_rho_list _`
+
+
+### `kk_fill sp at xs`
+
+
+### `kk_load_rc sp bytes i`
+
+> rc bytes (big-endian) -> (low, high) pairs at sp[60 + 2*i]
+
+### `keccak_new rate suffix`
+
+
+### `shake128_new _`
+
+
+### `shake256_new _`
+
+
+### `kk_rotl sp d a n`
+
+> lane at slot pair `a` rotated left by n (1..63), written to slot pair `d` of the same array.
+> Reads both halves before writing, so d may equal a.
+
+### `kk_theta_col sp i`
+
+> theta, step 1: scratch lane i = xor of column i
+
+### `kk_theta_xor sp i row tlo thi`
+
+> xor (tlo, thi) into the five lanes of column i
+
+### `kk_theta_apply sp i`
+
+> theta, step 2: column i gets parity(i-1) xor rotl(parity(i+1), 1)
+
+### `kk_rho_pi sp i tlo thi`
+
+> rho and pi in one walk: the carried lane (tlo, thi) lands, rotated, on lane pi[i];
+> what was there is carried on.
+
+### `kk_chi_copy sp base i`
+
+> chi on one row (lanes 5*row .. 5*row+4): copy the row to scratch, then
+> a[i] = c[i] xor ((not c[i+1]) and c[i+2])
+
+### `kk_chi_lane sp base i`
+
+
+### `kk_chi sp row`
+
+
+### `kk_round sp r`
+
+
+### `keccak_f1600 sp`
+
+
+### `kk_xor_byte sp k b`
+
+> xor byte b into state byte k
+
+### `kk_get_byte sp k`
+
+
+### `kk_absorb_go sp buf off n pos rate`
+
+
+### `keccak_absorb sp buf off n`
+
+> Absorb n bytes of buf from off. Ignored once squeezing has begun (returns 1 then).
+
+### `kk_finish sp`
+
+> pad10*1 with the domain suffix, permute, switch to squeezing
+
+### `kk_squeeze_go sp out off n pos rate`
+
+
+### `keccak_squeeze sp out off n`
+
+> Write the next n output bytes to out[off..]. The first call ends absorption.
+
+### `kk_oneshot sp buf n outlen`
+
+
+### `shake128_bytes buf n outlen`
+
+
+### `shake256_bytes buf n outlen`
+
+
+
 ## `stdlib/list.rail`
 
 ### `add_fn a b`
@@ -3520,6 +3625,367 @@ import "stdlib/<name>.rail"
 
 
 
+## `stdlib/mldsa.rail`
+
+### `md_q`
+
+
+### `md_k lv`
+
+
+### `md_l lv`
+
+
+### `md_tau lv`
+
+
+### `md_beta lv`
+
+
+### `md_gamma1 lv`
+
+
+### `md_gamma2 lv`
+
+
+### `md_omega lv`
+
+
+### `md_ctlen lv`
+
+
+### `md_zbits lv`
+
+
+### `md_w1bits lv`
+
+
+### `md_level_ok lv`
+
+
+### `mldsa_pk_len lv`
+
+
+### `mldsa_sig_len lv`
+
+
+### `md_brv8 x i acc`
+
+> zetas[i] = 1753^bitrev8(i) mod q (FIPS 204 section 7.5)
+
+### `md_pow_fill pw i`
+
+
+### `md_zeta_fill zt pw i`
+
+
+### `md_zetas _`
+
+
+### `md_ntt_inner w j end len z`
+
+
+### `md_ntt_blocks w o zt start len m`
+
+> one layer; returns the zeta index reached
+
+### `md_ntt_levels w o zt len m`
+
+
+### `md_ntt w o zt`
+
+> Algorithm 41, in place on w[o .. o+255]
+
+### `md_intt_inner w j end len z`
+
+
+### `md_intt_blocks w o zt start len m`
+
+
+### `md_intt_levels w o zt len m`
+
+
+### `md_scale w o i f`
+
+
+### `md_intt w o zt`
+
+> Algorithm 42, in place; 8347681 = 256^-1 mod q
+
+### `md_mul_add acc co a ao b bo i`
+
+> acc[co+i] += a[ao+i] * b[bo+i]
+
+### `md_mul_sub acc a b i`
+
+> acc[i] -= a[i] * b[i]
+
+### `md_zero a i n`
+
+
+### `md_rej_fill sp a ao buf i pos`
+
+> Algorithm 30 (RejNTTPoly): fill a[ao .. ao+255] from a SHAKE128 stream, three bytes per
+> candidate, 23 bits kept, rejected when not below q. One 168-byte block is 56 candidates.
+
+### `md_expand_a_entry pk a ao buf seed r s`
+
+> entry (r, s) of the matrix A-hat (Algorithm 32): seed is rho || s || r
+
+### `md_ball_pick sp one i`
+
+> next stream byte that is <= i
+
+### `md_ball_go sp c signs one i tau`
+
+
+### `md_sample_in_ball c sig ctlen tau`
+
+> Algorithm 29 (SampleInBall): c gets tau coefficients of +-1 from the challenge hash
+> held in sig[0 .. ctlen)
+
+### `md_gb buf i n`
+
+
+### `md_bits buf n base bitoff nbits`
+
+> nbits (at most 24) starting bitoff bits after byte `base`, little-endian bit order
+
+### `md_unpack_t1 pk n base out i`
+
+> t1 polynomial (10 bits a coefficient) times 2^13
+
+### `md_unpack_z sig n base zb g1 lim out o i bad`
+
+> one z polynomial into out[o..]; returns bad plus the count of coefficients whose
+> absolute value is not below lim (= gamma1 - beta)
+
+### `md_unpack_z_all sig n base zb g1 lim out j l bad`
+
+
+### `md_hint_poly sig yb h row idx first lim`
+
+> Algorithm 21 (HintBitUnpack). y is sig[yb .. yb+omega+k). Returns 1 when well formed.
+
+### `md_hint_tail sig yb idx omega`
+
+
+### `md_hint_rows sig yb h i k idx omega`
+
+
+### `md_use_hint r hb g2`
+
+> Algorithms 36 and 40 (Decompose, UseHint): the high bits of r, corrected by the hint
+
+### `md_put_bits out bitoff v`
+
+> or the low nbits of v into out at bit offset bitoff (v under 64)
+
+### `md_w1_row w h row g2 wb out ob i`
+
+> w1 for one row: UseHint on every coefficient, packed wb bits each
+
+### `md_row_sum pk zh acc a buf seed row j l`
+
+
+### `md_ntt_all zh zt j l`
+
+
+### `md_rows lv pk pklen zh ch h zt w1 acc a t buf seed row`
+
+> rows of w'_approx = A z - c t1 2^d, each turned into its w1 bytes
+
+### `md_same a b i n`
+
+
+### `md_verify_core lv pk pklen mu sig siglen`
+
+
+### `md_sizes_ok lv pklen siglen`
+
+
+### `mldsa_verify_mu lv pk pklen mu sig siglen`
+
+
+### `md_mu pk pklen head headlen body bodylen`
+
+> mu = H(H(pk, 64) || head || body, 64): head is the 2-byte context prefix plus the
+> context for the external interface, empty for the internal one
+
+### `md_mu_tr tr troff head headlen body bodylen`
+
+
+### `mldsa_verify_internal lv pk pklen mp mplen sig siglen`
+
+
+### `md_copy dst doff src i n`
+
+
+### `mldsa_verify lv pk pklen msg msglen ctx ctxlen sig siglen`
+
+
+### `md_eta lv`
+
+
+### `md_o_a lv`
+
+
+### `md_o_s1 lv`
+
+
+### `md_o_s2 lv`
+
+
+### `md_o_t0 lv`
+
+
+### `md_kc_len lv`
+
+
+### `md_or_at out n p b`
+
+
+### `md_or_bits out n bitoff v`
+
+> or v (under 2^24) into out at bit offset bitoff
+
+### `md_half eta hb`
+
+> Algorithm 15 (CoeffFromHalfByte); 99 marks a rejected half byte
+
+### `md_rejb_fill sp out oo buf eta i pos half`
+
+> Algorithm 31 (RejBoundedPoly): coefficients in [-eta, eta] from a SHAKE256 stream
+
+### `md_secret_poly kc oo eta idx buf two`
+
+> polynomial number idx of the secret vectors, seeded by rho' (kc[32..95]) || idx as 2 bytes
+
+### `md_secret_all kc o eta first n r buf two`
+
+
+### `md_a_all lv kc buf two r s`
+
+
+### `md_ntt_n w o zt j n`
+
+
+### `md_a_row lv kc acc co v vo row j`
+
+> acc[co..] = sum over j of A[row][j] * v[vo + 256 j]
+
+### `md_p2r lv kc acc row i`
+
+> t = acc + s2 row; Power2Round (Algorithm 35): t1 packed into the public key, t0 kept
+
+### `md_kg_rows lv kc zt acc row`
+
+
+### `mldsa_keygen lv seed`
+
+> Algorithm 6 (ML-DSA.KeyGen_internal)
+
+### `md_slice src off n`
+
+
+### `md_slice_go out src off i n`
+
+
+### `mldsa_public_key lv kc`
+
+
+### `md_w_yh lv`
+
+> work array offsets for one signing attempt
+
+### `md_w_w lv`
+
+
+### `md_w_r lv`
+
+
+### `md_w_c0 lv`
+
+
+### `md_w_h lv`
+
+
+### `md_w_t lv`
+
+
+### `md_cabs x`
+
+
+### `md_low r g2`
+
+> Algorithm 36's low part, centered
+
+### `md_mask_unpack buf n zb g1 ws o i`
+
+
+### `md_mask lv rpp ws kappa r two`
+
+> Algorithm 34 (ExpandMask): y[r] from rho'' || (kappa + r) as 2 bytes
+
+### `md_w_rows lv kc zt ws row`
+
+
+### `md_w1_hi ws o g2 wb out ob i`
+
+
+### `md_w1_all lv ws w1 row`
+
+
+### `md_mul_to dst do a b bo i`
+
+> dst[do + i] = a[i] * b[bo + i]
+
+### `md_z_poly ws yo zo to lim i bad`
+
+> ws[yh..] = z = y + c s1, one polynomial; returns bad plus the count at or past lim
+
+### `md_z_all lv kc zt ws ch lim j bad`
+
+
+### `md_r_poly ws wo ro to g2 lim i bad`
+
+> r = w - c s2, one polynomial; counts low parts at or past lim
+
+### `md_r_all lv kc zt ws ch lim row bad`
+
+
+### `md_count_ge ws o lim i bad`
+
+
+### `md_c0_all lv kc zt ws ch row bad`
+
+
+### `md_hints ws ro co ho g2 i n cnt`
+
+> Algorithm 39 (MakeHint) over all k*256 coefficients: h = [HighBits(r) != HighBits(r + ct0)];
+> returns the number of ones
+
+### `md_pack_z ws zo sig siglen bit0 zb g1 i n`
+
+
+### `md_pack_h ws ho sig yb omega k row j idx`
+
+> Algorithm 20 (HintBitPack)
+
+### `md_sign_try lv kc zt mu rpp sig ws w1 ch two kappa`
+
+> the rejection loop of Algorithm 7
+
+### `mldsa_sign_mu lv kc mu rnd`
+
+
+### `mldsa_sign_internal lv kc mp mplen rnd`
+
+
+### `mldsa_sign lv kc msg msglen ctx ctxlen rnd`
+
+
+
 ## `stdlib/mmap.rail`
 
 ### `prot_none`
@@ -4054,6 +4520,13 @@ import "stdlib/<name>.rail"
 
 ### `sha256_finalize_hex st`
 
+
+### `sha256_hex_file path`
+
+> SHA-256 over a file's raw bytes, as 64 hex characters (the one copy; attest.rail and
+> verify.rail use it). `read_file_bytes` returns a string-like buffer whose arr_len reads its
+> first bytes as the length, so any file with bytes >= 128 overran it: open the file
+> explicitly to get the array form.
 
 
 ## `stdlib/sha512.rail`
