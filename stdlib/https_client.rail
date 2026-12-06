@@ -1,6 +1,7 @@
 -- stdlib/https_client.rail — pure-Rail HTTPS client (TLS 1.3 over TCP).
 -- Layer 7: composes tls13_client.rail + tls13_record.rail + socket.rail.
 
+import "stdlib/tuple.rail"
 import "stdlib/socket.rail"
 import "stdlib/tls13_client.rail"
 import "stdlib/tls13_record.rail"
@@ -70,9 +71,7 @@ hc_recv_exact fd n =
   let arr = arr_new got 0
   let _ = hc_cbuf_to_arr p arr got
   let _ = free p
-  let r = arr_new 2 0
-  let _ = arr_set r 0 arr
-  let _ = arr_set r 1 got
+  let r = (arr, got)
   r
 
 hc_recv_exact_loop fd p off want =
@@ -99,8 +98,8 @@ hc_scratch_copy src dst src_off dst_off n =
 
 hc_read_record fd =
   let hr = hc_recv_exact fd 5
-  let hb = arr_get hr 0
-  let hn = arr_get hr 1
+  let hb = t2_0 hr
+  let hn = t2_1 hr
   if hn != 5 then hc_rec_fail 0
   else
     let flen = arr_get hb 3 * 256 + arr_get hb 4
@@ -108,26 +107,20 @@ hc_read_record fd =
     else if flen > 16640 then hc_rec_fail 0
     else
       let br = hc_recv_exact fd flen
-      let bb = arr_get br 0
-      let bn = arr_get br 1
+      let bb = t2_0 br
+      let bn = t2_1 br
       if bn != flen then hc_rec_fail 0
       else
         let total = 5 + flen
         let rec = arr_new total 0
         let _ = sha_copy_bytes hb rec 0 0 5
         let _ = sha_copy_bytes bb rec 0 5 flen
-        let r = arr_new 3 0
-        let _ = arr_set r 0 rec
-        let _ = arr_set r 1 total
-        let _ = arr_set r 2 1
+        let r = (rec, total, 1)
         r
 
 hc_rec_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 3 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 0
+  let r = (z, 0, 0)
   r
 
 -- ── TCP connect convenience ────────────────────────────────────────
@@ -180,9 +173,7 @@ hc_flight_append acc acc_len frag frag_len =
   let new_acc = arr_new new_len 0
   let _ = sha_copy_bytes acc new_acc 0 0 acc_len
   let _ = sha_copy_bytes frag new_acc 0 acc_len frag_len
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 new_acc
-  let _ = arr_set r 1 new_len
+  let r = (new_acc, new_len)
   r
 
 hc_read_server_flight fd key iv =
@@ -190,37 +181,33 @@ hc_read_server_flight fd key iv =
 
 hc_rsf_loop fd key iv seq acc acc_len =
   let rec_r = hc_read_record fd
-  if arr_get rec_r 2 == 0 then hc_rsf_err 0
+  if t3_2 rec_r == 0 then hc_rsf_err 0
   else
-    let wire = arr_get rec_r 0
-    let wire_len = arr_get rec_r 1
+    let wire = t3_0 rec_r
+    let wire_len = t3_1 rec_r
     let ctype = arr_get wire 0
     if ctype != 23 then hc_rsf_loop fd key iv seq acc acc_len
     else
       let dec = tls13_record_decrypt key iv seq wire wire_len
-      if arr_get dec 3 == 0 then hc_rsf_err 0
+      if t4_3 dec == 0 then hc_rsf_err 0
       else
-        let frag = arr_get dec 0
-        let rtype = arr_get dec 1
-        let flen = arr_get dec 2
+        let frag = t4_0 dec
+        let rtype = t4_1 dec
+        let flen = t4_2 dec
         if rtype != 22 then hc_rsf_err 0
         else
           let app = hc_flight_append acc acc_len frag flen
-          let new_acc = arr_get app 0
-          let new_len = arr_get app 1
+          let new_acc = t2_0 app
+          let new_len = t2_1 app
           let done = hc_scan_finished new_acc new_len 0
           if done == 1 then
-            let r = arr_new 2 0
-            let _ = arr_set r 0 new_acc
-            let _ = arr_set r 1 new_len
+            let r = (new_acc, new_len)
             r
           else hc_rsf_loop fd key iv (seq + 1) new_acc new_len
 
 hc_rsf_err _ =
   let z = arr_new 0 0
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 (0 - 1)
+  let r = (z, (0 - 1))
   r
 
 -- ── ServerHello parse + handshake traffic derivation ───────────────
@@ -230,25 +217,25 @@ hc_rsf_err _ =
 
 hc_exchange_hello fd ch_msg ch_msg_len priv =
   let sh_rec = hc_read_record fd
-  if arr_get sh_rec 2 == 0 then hc_xh_fail 0
+  if t3_2 sh_rec == 0 then hc_xh_fail 0
   else
-    let sh_wire = arr_get sh_rec 0
-    let sh_wire_len = arr_get sh_rec 1
+    let sh_wire = t3_0 sh_rec
+    let sh_wire_len = t3_1 sh_rec
     if arr_get sh_wire 0 != 22 then hc_xh_fail 0
     else
       let sh_msg_len = sh_wire_len - 5
       let sh_msg = arr_new sh_msg_len 0
       let _ = sha_copy_bytes sh_wire sh_msg 5 0 sh_msg_len
       let parsed = tls13_parse_server_hello sh_msg sh_msg_len
-      if arr_get parsed 3 == 0 then hc_xh_fail 0
+      if t4_3 parsed == 0 then hc_xh_fail 0
       -- The one suite the ClientHello offers is 0x1303; a server that picks another is refused
       -- here; so is a session id that is not the one sent, and a share that makes the shared
       -- secret all zeros (2026-11-19).
-      else if arr_get parsed 1 != 4867 then hc_xh_fail 0
+      else if t4_1 parsed != 4867 then hc_xh_fail 0
       else if tls13_sid_echoed ch_msg sh_msg == 0 then hc_xh_fail 0
-      else if tls13_all_zero (x25519 priv (arr_get parsed 2)) 32 == 1 then hc_xh_fail 0
+      else if tls13_all_zero (x25519 priv (t4_2 parsed)) 32 == 1 then hc_xh_fail 0
       else
-        let server_share = arr_get parsed 2
+        let server_share = t4_2 parsed
         let shared = x25519 priv server_share
         let t_len = ch_msg_len + sh_msg_len
         let t_buf = arr_new t_len 0
@@ -262,24 +249,12 @@ hc_exchange_hello fd ch_msg ch_msg_len priv =
         let s_hs = arr_get sched 2
         let s_key = tls13_derive_key s_hs
         let s_iv = tls13_derive_iv s_hs
-        let r = arr_new 6 0
-        let _ = arr_set r 0 sh_msg
-        let _ = arr_set r 1 sh_msg_len
-        let _ = arr_set r 2 s_key
-        let _ = arr_set r 3 s_iv
-        let _ = arr_set r 4 c_hs
-        let _ = arr_set r 5 1
+        let r = (sh_msg, sh_msg_len, s_key, s_iv, c_hs, 1)
         r
 
 hc_xh_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 6 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 z
-  let _ = arr_set r 3 z
-  let _ = arr_set r 4 z
-  let _ = arr_set r 5 0
+  let r = (z, 0, z, z, z, 0)
   r
 
 -- ── Request build + response reader ─────────────────────────────────
@@ -295,9 +270,7 @@ hc_build_req host path =
                    eol]
   let n = length s
   let arr = string_to_bytes s
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 arr
-  let _ = arr_set r 1 n
+  let r = (arr, n)
   r
 
 -- Convert `n` bytes of `arr` to a string in O(n) using a list-build +
@@ -328,23 +301,21 @@ hc_recv_response fd key iv seq acc =
 
 hc_recv_loop fd key iv seq chunks total =
   let rec_r = hc_read_record fd
-  if arr_get rec_r 2 == 0 then hc_recv_finalize chunks total
+  if t3_2 rec_r == 0 then hc_recv_finalize chunks total
   else
-    let wire = arr_get rec_r 0
-    let wire_len = arr_get rec_r 1
+    let wire = t3_0 rec_r
+    let wire_len = t3_1 rec_r
     if arr_get wire 0 != 23 then hc_recv_loop fd key iv seq chunks total
     else
       let dec = tls13_record_decrypt key iv seq wire wire_len
-      if arr_get dec 3 == 0 then hc_recv_finalize chunks total
+      if t4_3 dec == 0 then hc_recv_finalize chunks total
       else
-        let frag = arr_get dec 0
-        let rtype = arr_get dec 1
-        let flen = arr_get dec 2
+        let frag = t4_0 dec
+        let rtype = t4_1 dec
+        let flen = t4_2 dec
         if rtype == 21 then hc_recv_finalize chunks total
         else if rtype == 23 then
-          let pair = arr_new 2 0
-          let _ = arr_set pair 0 frag
-          let _ = arr_set pair 1 flen
+          let pair = (frag, flen)
           hc_recv_loop fd key iv (seq + 1) (cons pair chunks) (total + flen)
         else hc_recv_loop fd key iv (seq + 1) chunks total
 
@@ -358,9 +329,7 @@ hc_recv_finalize chunks total =
 hc_copy_chunks buf chunks write_pos =
   if length chunks == 0 then 0
   else
-    let pair = head chunks
-    let frag = arr_get (dyn pair) 0
-    let flen = arr_get (dyn pair) 1
+    let (frag, flen) = head chunks
     let _ = sha_copy_bytes frag buf 0 write_pos flen
     hc_copy_chunks buf (tail chunks) (write_pos + flen)
 
@@ -413,27 +382,27 @@ https_get_on_fd fd host path =
   let random = hc_read_random 32
   let sid = hc_read_random 32
   let ch_rec = tls13_client_hello random sid pub host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then
+  if t6_5 xh == 0 then
     let _ = close fd
     hc_err "ServerHello parse failed"
   else https_get_post_hello fd host path priv ch_msg ch_msg_len xh
 
 https_get_post_hello fd host path priv ch_msg ch_msg_len xh =
-  let sh_msg = arr_get (dyn xh) 0
-  let sh_msg_len = arr_get (dyn xh) 1
-  let s_hs_key = arr_get (dyn xh) 2
-  let s_hs_iv = arr_get (dyn xh) 3
-  let c_hs = arr_get (dyn xh) 4
+  let sh_msg = t6_0 xh
+  let sh_msg_len = t6_1 xh
+  let s_hs_key = t6_2 xh
+  let s_hs_iv = t6_3 xh
+  let c_hs = t6_4 xh
   let flight = hc_read_server_flight fd s_hs_key s_hs_iv
-  let fb = arr_get flight 0
-  let fl = arr_get flight 1
+  let fb = t2_0 flight
+  let fl = t2_1 flight
   if fl < 0 then
     let _ = close fd
     hc_err "flight decrypt failed"
@@ -441,14 +410,14 @@ https_get_post_hello fd host path priv ch_msg ch_msg_len xh =
 
 https_get_app_phase fd host path priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl c_hs =
   let fsm = tls13_client_handshake_offline priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 1 host
-  if arr_get fsm 4 == 0 then
+  if t6_4 fsm == 0 then
     let _ = close fd
     hc_err "handshake failed (cert sig or hostname)"
   else
-    let c_ap = arr_get fsm 0
-    let s_ap = arr_get fsm 1
-    let cf_msg = arr_get fsm 2
-    let cf_len = arr_get fsm 3
+    let c_ap = t6_0 fsm
+    let s_ap = t6_1 fsm
+    let cf_msg = t6_2 fsm
+    let cf_len = t6_3 fsm
     let c_hs_key = tls13_derive_key c_hs
     let c_hs_iv = tls13_derive_iv c_hs
     let c_ap_key = tls13_derive_key c_ap
@@ -456,12 +425,12 @@ https_get_app_phase fd host path priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 
     let s_ap_key = tls13_derive_key s_ap
     let s_ap_iv = tls13_derive_iv s_ap
     let cf_rec = tls13_record_encrypt c_hs_key c_hs_iv 0 22 cf_msg cf_len
-    let _ = hc_send_bytes fd (arr_get cf_rec 0) (arr_get cf_rec 1)
+    let _ = hc_send_bytes fd (t2_0 cf_rec) (t2_1 cf_rec)
     let req = hc_build_req host path
-    let req_buf = arr_get req 0
-    let req_len = arr_get req 1
+    let req_buf = t2_0 req
+    let req_len = t2_1 req
     let app_rec = tls13_record_encrypt c_ap_key c_ap_iv 0 23 req_buf req_len
-    let _ = hc_send_bytes fd (arr_get app_rec 0) (arr_get app_rec 1)
+    let _ = hc_send_bytes fd (t2_0 app_rec) (t2_1 app_rec)
     let body = hc_recv_response fd s_ap_key s_ap_iv 0 ""
     let _ = close fd
     let status = hc_parse_status body
@@ -477,13 +446,13 @@ hc_err msg = (0, msg)
 
 https_get_url_unsafe_noverify url =
   let parts = https_parse_url url
-  if arr_get parts 4 == 0 then (0, "bad URL")
+  if t5_4 parts == 0 then (0, "bad URL")
   else https_get_url_dispatch parts
 
 https_get_url_dispatch parts =
-  let host = arr_get parts 0
-  let port = arr_get parts 1
-  let path = arr_get parts 2
+  let host = t5_0 parts
+  let port = t5_1 parts
+  let path = t5_2 parts
   let ip = dns_resolve_a host
   if length ip == 0 then (0, join "" ["DNS resolve failed for ", host])
   else https_get_unsafe_noverify host ip port path
@@ -503,21 +472,11 @@ https_parse_url url =
     let port =
       if colon < 0 then 443
       else hc_parse_int (str_sub host_port (colon + 1) (length host_port - colon - 1))
-    let r = arr_new 5 (dyn 0)
-    let _ = arr_set r 0 host
-    let _ = arr_set r 1 port
-    let _ = arr_set r 2 path
-    let _ = arr_set r 3 ""
-    let _ = arr_set r 4 1
+    let r = (host, port, path, "", 1)
     r
 
 https_url_fail _ =
-  let r = arr_new 5 (dyn 0)
-  let _ = arr_set r 0 ""
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 ""
-  let _ = arr_set r 3 ""
-  let _ = arr_set r 4 0
+  let r = ("", 0, "", "", 0)
   r
 
 -- ── POST support ────────────────────────────────────────────────────
@@ -538,9 +497,7 @@ hc_build_post host path ctype body hdrs =
                    body]
   let n = length s
   let arr = string_to_bytes s
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 arr
-  let _ = arr_set r 1 n
+  let r = (arr, n)
   r
 
 -- Top-level POST. Leaf-signature-only — same threat model as
@@ -558,27 +515,27 @@ https_post_on_fd fd host path ctype body hdrs =
   let random = hc_read_random 32
   let sid = hc_read_random 32
   let ch_rec = tls13_client_hello random sid pub host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then
+  if t6_5 xh == 0 then
     let _ = close fd
     hc_err "ServerHello parse failed"
   else https_post_post_hello fd host path ctype body hdrs priv ch_msg ch_msg_len xh
 
 https_post_post_hello fd host path ctype body hdrs priv ch_msg ch_msg_len xh =
-  let sh_msg = arr_get (dyn xh) 0
-  let sh_msg_len = arr_get (dyn xh) 1
-  let s_hs_key = arr_get (dyn xh) 2
-  let s_hs_iv = arr_get (dyn xh) 3
-  let c_hs = arr_get (dyn xh) 4
+  let sh_msg = t6_0 xh
+  let sh_msg_len = t6_1 xh
+  let s_hs_key = t6_2 xh
+  let s_hs_iv = t6_3 xh
+  let c_hs = t6_4 xh
   let flight = hc_read_server_flight fd s_hs_key s_hs_iv
-  let fb = arr_get flight 0
-  let fl = arr_get flight 1
+  let fb = t2_0 flight
+  let fl = t2_1 flight
   if fl < 0 then
     let _ = close fd
     hc_err "flight decrypt failed"
@@ -586,14 +543,14 @@ https_post_post_hello fd host path ctype body hdrs priv ch_msg ch_msg_len xh =
 
 https_post_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl c_hs =
   let fsm = tls13_client_handshake_offline priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 1 host
-  if arr_get fsm 4 == 0 then
+  if t6_4 fsm == 0 then
     let _ = close fd
     hc_err "handshake failed"
   else
-    let c_ap = arr_get fsm 0
-    let s_ap = arr_get fsm 1
-    let cf_msg = arr_get fsm 2
-    let cf_len = arr_get fsm 3
+    let c_ap = t6_0 fsm
+    let s_ap = t6_1 fsm
+    let cf_msg = t6_2 fsm
+    let cf_len = t6_3 fsm
     let c_hs_key = tls13_derive_key c_hs
     let c_hs_iv = tls13_derive_iv c_hs
     let c_ap_key = tls13_derive_key c_ap
@@ -601,12 +558,12 @@ https_post_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len sh_msg 
     let s_ap_key = tls13_derive_key s_ap
     let s_ap_iv = tls13_derive_iv s_ap
     let cf_rec = tls13_record_encrypt c_hs_key c_hs_iv 0 22 cf_msg cf_len
-    let _ = hc_send_bytes fd (arr_get cf_rec 0) (arr_get cf_rec 1)
+    let _ = hc_send_bytes fd (t2_0 cf_rec) (t2_1 cf_rec)
     let req = hc_build_post host path ctype body hdrs
-    let req_buf = arr_get req 0
-    let req_len = arr_get req 1
+    let req_buf = t2_0 req
+    let req_len = t2_1 req
     let app_rec = tls13_record_encrypt c_ap_key c_ap_iv 0 23 req_buf req_len
-    let _ = hc_send_bytes fd (arr_get app_rec 0) (arr_get app_rec 1)
+    let _ = hc_send_bytes fd (t2_0 app_rec) (t2_1 app_rec)
     let body_resp = hc_recv_response fd s_ap_key s_ap_iv 0 ""
     let _ = close fd
     let status = hc_parse_status body_resp
@@ -630,21 +587,19 @@ hc_build_put host path ctype body hdrs =
                    body]
   let n = length s
   let arr = string_to_bytes s
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 arr
-  let _ = arr_set r 1 n
+  let r = (arr, n)
   r
 
 https_put_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl c_hs =
   let fsm = tls13_client_handshake_offline priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 1 host
-  if arr_get fsm 4 == 0 then
+  if t6_4 fsm == 0 then
     let _ = close fd
     hc_err "handshake failed"
   else
-    let c_ap = arr_get fsm 0
-    let s_ap = arr_get fsm 1
-    let cf_msg = arr_get fsm 2
-    let cf_len = arr_get fsm 3
+    let c_ap = t6_0 fsm
+    let s_ap = t6_1 fsm
+    let cf_msg = t6_2 fsm
+    let cf_len = t6_3 fsm
     let c_hs_key = tls13_derive_key c_hs
     let c_hs_iv = tls13_derive_iv c_hs
     let c_ap_key = tls13_derive_key c_ap
@@ -652,12 +607,12 @@ https_put_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len sh_msg s
     let s_ap_key = tls13_derive_key s_ap
     let s_ap_iv = tls13_derive_iv s_ap
     let cf_rec = tls13_record_encrypt c_hs_key c_hs_iv 0 22 cf_msg cf_len
-    let _ = hc_send_bytes fd (arr_get cf_rec 0) (arr_get cf_rec 1)
+    let _ = hc_send_bytes fd (t2_0 cf_rec) (t2_1 cf_rec)
     let req = hc_build_put host path ctype body hdrs
-    let req_buf = arr_get req 0
-    let req_len = arr_get req 1
+    let req_buf = t2_0 req
+    let req_len = t2_1 req
     let app_rec = tls13_record_encrypt c_ap_key c_ap_iv 0 23 req_buf req_len
-    let _ = hc_send_bytes fd (arr_get app_rec 0) (arr_get app_rec 1)
+    let _ = hc_send_bytes fd (t2_0 app_rec) (t2_1 app_rec)
     let body_resp = hc_recv_response fd s_ap_key s_ap_iv 0 ""
     let _ = close fd
     let status = hc_parse_status body_resp
@@ -667,13 +622,13 @@ https_put_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len sh_msg s
 -- Same threat model as https_post_unsafe_noverify — leaf-only.
 https_post_url_unsafe_noverify url ctype body hdrs =
   let parts = https_parse_url url
-  if arr_get parts 4 == 0 then (0, "bad URL")
+  if t5_4 parts == 0 then (0, "bad URL")
   else https_post_url_dispatch parts ctype body hdrs
 
 https_post_url_dispatch parts ctype body hdrs =
-  let host = arr_get parts 0
-  let port = arr_get parts 1
-  let path = arr_get parts 2
+  let host = t5_0 parts
+  let port = t5_1 parts
+  let path = t5_2 parts
   let ip = dns_resolve_a host
   if length ip == 0 then (0, join "" ["DNS resolve failed for ", host])
   else https_post_unsafe_noverify host ip port path ctype body hdrs
@@ -707,11 +662,7 @@ https_post_url_dispatch parts ctype body hdrs =
 --     pursue use case checks status before keeping the file.
 
 hc_stream_fail _ =
-  let r = arr_new 4 (dyn 0)
-  let _ = arr_set r 0 0
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 ""
-  let _ = arr_set r 3 0
+  let r = (0, 0, "", 0)
   r
 
 -- Copy n bytes of Rail int-array `arr` starting at `arr_off` into the
@@ -789,18 +740,18 @@ hc_rrh_loop fd key iv seq buf buf_len =
   if buf_len > 65000 then hc_rrh_fail 0
   else
     let rec_r = hc_read_record fd
-    if arr_get rec_r 2 == 0 then hc_rrh_fail 0
+    if t3_2 rec_r == 0 then hc_rrh_fail 0
     else
-      let wire = arr_get rec_r 0
-      let wire_len = arr_get rec_r 1
+      let wire = t3_0 rec_r
+      let wire_len = t3_1 rec_r
       if arr_get wire 0 != 23 then hc_rrh_loop fd key iv seq buf buf_len
       else
         let dec = tls13_record_decrypt key iv seq wire wire_len
-        if arr_get dec 3 == 0 then hc_rrh_fail 0
+        if t4_3 dec == 0 then hc_rrh_fail 0
         else
-          let frag = arr_get dec 0
-          let rtype = arr_get dec 1
-          let flen = arr_get dec 2
+          let frag = t4_0 dec
+          let rtype = t4_1 dec
+          let flen = t4_2 dec
           if rtype == 21 then hc_rrh_fail 0
           else if rtype != 23 then hc_rrh_loop fd key iv (seq + 1) buf buf_len
           else
@@ -816,22 +767,12 @@ hc_rrh_loop fd key iv seq buf buf_len =
                 let body_init_len = new_len - body_off
                 let body_init_arr = arr_new body_init_len 0
                 let _ = sha_copy_bytes buf body_init_arr body_off 0 body_init_len
-                let r = arr_new 5 (dyn 0)
-                let _ = arr_set r 0 header_str
-                let _ = arr_set r 1 (seq + 1)
-                let _ = arr_set r 2 body_init_arr
-                let _ = arr_set r 3 body_init_len
-                let _ = arr_set r 4 1
+                let r = (header_str, (seq + 1), body_init_arr, body_init_len, 1)
                 r
 
 hc_rrh_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 5 (dyn 0)
-  let _ = arr_set r 0 ""
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 z
-  let _ = arr_set r 3 0
-  let _ = arr_set r 4 0
+  let r = ("", 0, z, 0, 0)
   r
 
 -- ── Body phase: emit bytes through the chunked decoder if needed,
@@ -849,39 +790,41 @@ hc_rrh_fail _ =
 --   [8] cbuf          C buffer for fwrite (sized to TLS record max)
 --   [9] cbuf_size     allocated cbuf size
 
+-- The state is a tuple: the ints by the indices above (in an int array, written in place), a
+-- one-cell array for len_acc, the sha256 state and the C buffer. Until 2026-12-06 it was one
+-- array of ten slots of four types.
 hc_body_state_init sha_st fp cbuf cbuf_size chunked =
-  let st = arr_new 10 (dyn 0)
-  let _ = arr_set st 0 chunked
-  let _ = arr_set st 1 0
-  let _ = arr_set st 2 0
-  let _ = arr_set st 3 ""
-  let _ = arr_set st 4 0
-  let _ = arr_set st 5 0
-  let _ = arr_set st 6 sha_st
-  let _ = arr_set st 7 fp
-  let _ = arr_set st 8 cbuf
-  let _ = arr_set st 9 cbuf_size
-  st
+  let ints = arr_new 10 0
+  let _ = arr_set ints 0 chunked
+  let _ = arr_set ints 7 fp
+  let _ = arr_set ints 9 cbuf_size
+  (ints, arr_new 1 "", sha_st, cbuf)
+hc_bs_int st k = arr_get (t4_0 st) k
+hc_bs_set_int st k v = arr_set (t4_0 st) k v
+hc_bs_acc st = arr_get (t4_1 st) 0
+hc_bs_set_acc st v = arr_set (t4_1 st) 0 v
+hc_bs_sha st = t4_2 st
+hc_bs_cbuf st = t4_3 st
 
 -- Bulk-write `n` bytes from `frag[off..off+n)` to disk + sha update.
 hc_emit_raw_bulk frag off n body_state =
   if n <= 0 then 0
   else
-    let cbuf = arr_get body_state 8
-    let fp = arr_get body_state 7
-    let sha_st = arr_get body_state 6
+    let cbuf = hc_bs_cbuf body_state
+    let fp = hc_bs_int body_state 7
+    let sha_st = hc_bs_sha body_state
     let _ = hc_arr_off_to_cbuf frag off cbuf n
     let _ = fwrite cbuf 1 n fp
     let _ = sha256_update_arr sha_st frag off n
-    let bw = arr_get body_state 4
-    let _ = arr_set body_state 4 (bw + n)
+    let bw = hc_bs_int body_state 4
+    let _ = hc_bs_set_int body_state 4 (bw + n)
     0
 
 -- Top-level chunk emitter — dispatches on chunked flag.
 hc_emit_body frag off n body_state =
   if n <= 0 then 0
   else
-    let chunked = arr_get body_state 0
+    let chunked = hc_bs_int body_state 0
     if chunked == 0 then
       let _ = hc_emit_raw_bulk frag off n body_state
       0
@@ -890,7 +833,7 @@ hc_emit_body frag off n body_state =
 hc_emit_chunked_dispatch frag off n body_state =
   if n <= 0 then 0
   else
-    let cs = arr_get body_state 1
+    let cs = hc_bs_int body_state 1
     if cs == 3 then 0
     else if cs == 0 then hc_chunk_read_len frag off n body_state
     else if cs == 1 then hc_chunk_read_body frag off n body_state
@@ -903,81 +846,81 @@ hc_chunk_read_len frag off n body_state =
     if b == 13 then
       hc_chunk_read_len frag (off + 1) (n - 1) body_state
     else if b == 10 then
-      let acc = arr_get (dyn body_state) 3
+      let acc = hc_bs_acc body_state
       let semi = str_find ";" acc
       let clean = if semi < 0 then acc else str_sub acc 0 semi
       let chunk_len = hc_parse_hex_str clean
-      let _ = arr_set (dyn body_state) 3 ""
-      let _ = arr_set (dyn body_state) 2 chunk_len
+      let _ = hc_bs_set_acc body_state ""
+      let _ = hc_bs_set_int body_state 2 chunk_len
       if chunk_len == 0 then
-        let _ = arr_set (dyn body_state) 1 3
+        let _ = hc_bs_set_int body_state 1 3
         0
       else
-        let _ = arr_set (dyn body_state) 1 1
+        let _ = hc_bs_set_int body_state 1 1
         hc_emit_chunked_dispatch frag (off + 1) (n - 1) body_state
     else
-      let acc = arr_get (dyn body_state) 3
+      let acc = hc_bs_acc body_state
       let new_acc = join "" [acc, char_from_int b]
-      let _ = arr_set (dyn body_state) 3 new_acc
+      let _ = hc_bs_set_acc body_state new_acc
       hc_chunk_read_len frag (off + 1) (n - 1) body_state
 
 hc_chunk_read_body frag off n body_state =
-  let remaining = arr_get body_state 2
+  let remaining = hc_bs_int body_state 2
   let take = if remaining < n then remaining else n
   let _ = hc_emit_raw_bulk frag off take body_state
   let new_remaining = remaining - take
-  let _ = arr_set body_state 2 new_remaining
+  let _ = hc_bs_set_int body_state 2 new_remaining
   if new_remaining == 0 then
-    let _ = arr_set body_state 1 2
-    let _ = arr_set body_state 5 0
+    let _ = hc_bs_set_int body_state 1 2
+    let _ = hc_bs_set_int body_state 5 0
     hc_emit_chunked_dispatch frag (off + take) (n - take) body_state
   else 0
 
 hc_chunk_read_trailer frag off n body_state =
   if n <= 0 then 0
   else
-    let stage = arr_get body_state 5
+    let stage = hc_bs_int body_state 5
     let b = arr_get frag off
     if stage == 0 then
       if b == 13 then
-        let _ = arr_set body_state 5 1
+        let _ = hc_bs_set_int body_state 5 1
         hc_chunk_read_trailer frag (off + 1) (n - 1) body_state
       else if b == 10 then
-        let _ = arr_set body_state 1 0
+        let _ = hc_bs_set_int body_state 1 0
         hc_emit_chunked_dispatch frag (off + 1) (n - 1) body_state
       else hc_chunk_read_trailer frag (off + 1) (n - 1) body_state
     else
       if b == 10 then
-        let _ = arr_set body_state 5 0
-        let _ = arr_set body_state 1 0
+        let _ = hc_bs_set_int body_state 5 0
+        let _ = hc_bs_set_int body_state 1 0
         hc_emit_chunked_dispatch frag (off + 1) (n - 1) body_state
       else hc_chunk_read_trailer frag (off + 1) (n - 1) body_state
 
 -- Body recv loop: reads TLS records, decrypts, feeds into emitter.
 hc_stream_body_loop fd key iv seq body_state =
-  let cs_done = arr_get body_state 1
+  let cs_done = hc_bs_int body_state 1
   if cs_done == 3 then 0
   else
     let mk = arena_mark 0
     let rec_r = hc_read_record fd
-    if arr_get rec_r 2 == 0 then
+    if t3_2 rec_r == 0 then
       let _ = arena_reset mk
       0
     else
-      let wire = arr_get rec_r 0
-      let wire_len = arr_get rec_r 1
+      let wire = t3_0 rec_r
+      let wire_len = t3_1 rec_r
       if arr_get wire 0 != 23 then
         let _ = arena_reset mk
         hc_stream_body_loop fd key iv seq body_state
       else
         let dec = tls13_record_decrypt key iv seq wire wire_len
-        if arr_get dec 3 == 0 then
+        if t4_3 dec == 0 then
           let _ = arena_reset mk
           0
         else
-          let frag = arr_get dec 0
-          let rtype = arr_get dec 1
-          let flen = arr_get dec 2
+          let frag = t4_0 dec
+          let rtype = t4_1 dec
+          let flen = t4_2 dec
           if rtype == 21 then
             let _ = arena_reset mk
             0
@@ -1003,27 +946,27 @@ hc_stream_on_fd fd host path out_path =
   let random = hc_read_random 32
   let sid = hc_read_random 32
   let ch_rec = tls13_client_hello random sid pub host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then
+  if t6_5 xh == 0 then
     let _ = close fd
     hc_stream_fail 0
   else hc_stream_post_hello fd host path priv ch_msg ch_msg_len xh out_path
 
 hc_stream_post_hello fd host path priv ch_msg ch_msg_len xh out_path =
-  let sh_msg = arr_get (dyn xh) 0
-  let sh_msg_len = arr_get (dyn xh) 1
-  let s_hs_key = arr_get (dyn xh) 2
-  let s_hs_iv = arr_get (dyn xh) 3
-  let c_hs = arr_get (dyn xh) 4
+  let sh_msg = t6_0 xh
+  let sh_msg_len = t6_1 xh
+  let s_hs_key = t6_2 xh
+  let s_hs_iv = t6_3 xh
+  let c_hs = t6_4 xh
   let flight = hc_read_server_flight fd s_hs_key s_hs_iv
-  let fb = arr_get flight 0
-  let fl = arr_get flight 1
+  let fb = t2_0 flight
+  let fl = t2_1 flight
   if fl < 0 then
     let _ = close fd
     hc_stream_fail 0
@@ -1031,14 +974,14 @@ hc_stream_post_hello fd host path priv ch_msg ch_msg_len xh out_path =
 
 hc_stream_app_phase fd host path priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl c_hs out_path =
   let fsm = tls13_client_handshake_offline priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 1 host
-  if arr_get fsm 4 == 0 then
+  if t6_4 fsm == 0 then
     let _ = close fd
     hc_stream_fail 0
   else
-    let c_ap = arr_get fsm 0
-    let s_ap = arr_get fsm 1
-    let cf_msg = arr_get fsm 2
-    let cf_len = arr_get fsm 3
+    let c_ap = t6_0 fsm
+    let s_ap = t6_1 fsm
+    let cf_msg = t6_2 fsm
+    let cf_len = t6_3 fsm
     let c_hs_key = tls13_derive_key c_hs
     let c_hs_iv = tls13_derive_iv c_hs
     let c_ap_key = tls13_derive_key c_ap
@@ -1046,24 +989,24 @@ hc_stream_app_phase fd host path priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 
     let s_ap_key = tls13_derive_key s_ap
     let s_ap_iv = tls13_derive_iv s_ap
     let cf_rec = tls13_record_encrypt c_hs_key c_hs_iv 0 22 cf_msg cf_len
-    let _ = hc_send_bytes fd (arr_get cf_rec 0) (arr_get cf_rec 1)
+    let _ = hc_send_bytes fd (t2_0 cf_rec) (t2_1 cf_rec)
     let req = hc_build_req host path
-    let req_buf = arr_get req 0
-    let req_len = arr_get req 1
+    let req_buf = t2_0 req
+    let req_len = t2_1 req
     let app_rec = tls13_record_encrypt c_ap_key c_ap_iv 0 23 req_buf req_len
-    let _ = hc_send_bytes fd (arr_get app_rec 0) (arr_get app_rec 1)
+    let _ = hc_send_bytes fd (t2_0 app_rec) (t2_1 app_rec)
     hc_stream_recv fd s_ap_key s_ap_iv out_path
 
 hc_stream_recv fd key iv out_path =
   let hdr = hc_read_response_headers fd key iv
-  if arr_get hdr 4 == 0 then
+  if t5_4 hdr == 0 then
     let _ = close fd
     hc_stream_fail 0
   else
-    let header_str = arr_get hdr 0
-    let next_seq = arr_get hdr 1
-    let body_init = arr_get hdr 2
-    let body_init_len = arr_get hdr 3
+    let header_str = t5_0 hdr
+    let next_seq = t5_1 hdr
+    let body_init = t5_2 hdr
+    let body_init_len = t5_3 hdr
     let status = hc_parse_status header_str
     let chunked = hc_is_chunked_resp header_str
     let fp = fopen out_path "w"
@@ -1080,23 +1023,19 @@ hc_stream_recv fd key iv out_path =
       let _ = close fd
       let _ = fclose fp
       let _ = free cbuf
-      let bw = arr_get body_state 4
+      let bw = hc_bs_int body_state 4
       let digest_hex = sha256_finalize_hex sha_st
-      let r = arr_new 4 (dyn 0)
-      let _ = arr_set r 0 status
-      let _ = arr_set r 1 bw
-      let _ = arr_set r 2 digest_hex
-      let _ = arr_set r 3 1
+      let r = (status, bw, digest_hex, 1)
       r
 
 -- URL convenience wrapper.
 https_get_url_to_file_unsafe_noverify url out_path =
   let parts = https_parse_url url
-  if arr_get parts 4 == 0 then hc_stream_fail 0
+  if t5_4 parts == 0 then hc_stream_fail 0
   else
-    let host = arr_get parts 0
-    let port = arr_get parts 1
-    let path = arr_get parts 2
+    let host = t5_0 parts
+    let port = t5_1 parts
+    let path = t5_2 parts
     let ip = dns_resolve_a host
     if length ip == 0 then hc_stream_fail 0
     else https_get_to_file_unsafe_noverify host ip port path out_path

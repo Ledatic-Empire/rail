@@ -84,16 +84,15 @@ readable path =
   let _ = free c
   if rc == 0 then 1 else 0
 
--- A field of a parsed JSON value, or ["null"] when the value is not an
--- object: json_get walks an object's pairs and segfaults on anything else.
-obj_get v key =
-  if head v == "obj" then json_get v key else ["null"]
+-- A field of a parsed JSON value, or JNull when the value is not an object (json_get answers
+-- that itself since JSON values became a declared type, 2026-12-06).
+obj_get v key = json_get v key
 
 -- ── Strict reading, so this verifier and verify.sh judge the same blocks alike ──
 -- 1 when v is a JSON number written as a plain integer (2, not 2.9, 2.0 or "2").
 plain_int v =
-  if head v != "num" then 0
-  else if show (json_int v) == head (tail (tail v)) then 1
+  if json_kind v != "num" then 0
+  else if show (json_int v) == json_num_text v then 1
   else 0
 
 key_in pairs key =
@@ -109,23 +108,22 @@ dup_keys pairs =
     let (k, _) = head pairs
     if key_in (tail pairs) k == 1 then 1 else dup_keys (tail pairs)
 
-obj_dup v0 = let v = dyn v0 in if head v == "obj" then dup_keys (head (tail v)) else 0
+obj_dup v = dup_keys (json_pairs v)
 
 -- 1 when witness.version is absent or the plain integer 1; else 0.
 witness_version witness =
   let v = obj_get witness "version"
-  if head v == "null" then 1
+  if json_kind v == "null" then 1
   else if plain_int v == 0 then 0
   else if json_int v == 1 then 1
   else 0
 
 -- 1 when the block names a post-quantum signature at all (either field), so a
 -- block with one of the two and not the other is judged, and fails.
-has_pq witness0 =
-  let witness = dyn witness0
-  if head witness != "obj" then 0
-  else if key_in (head (tail witness)) "pq_sig" == 1 then 1
-  else key_in (head (tail witness)) "pq_alg"
+has_pq witness =
+  if json_kind witness != "obj" then 0
+  else if key_in (json_pairs witness) "pq_sig" == 1 then 1
+  else key_in (json_pairs witness) "pq_alg"
 
 -- ── Reconstruct the canonical message the witness signed ─────────────
 build_message ver digest pulse_id value_hex witnessed_at =
@@ -190,8 +188,8 @@ verify_sig pub_path want_digest pulse_id value_hex witnessed_at sig_b64 pk_fp na
 pick_artifact_name att =
   let artifact = json_get att "artifact"
   let frame = json_get att "frame"
-  let n_art = if (head artifact) == "obj" then json_str (json_get artifact "name") else ""
-  let n_frame = if (head frame) == "obj" then json_str (json_get frame "url") else ""
+  let n_art = if json_kind artifact == "obj" then json_str (json_get artifact "name") else ""
+  let n_frame = if json_kind frame == "obj" then json_str (json_get frame "url") else ""
   if length (chars n_art) > 0 then n_art else n_frame
 
 -- Refuse before reading anything that is not there, with verify.sh's exits

@@ -28,6 +28,7 @@
 -- Deprecated aliases (removed in v3.7.0):
 --   https_get_strict / https_post_strict / https_get_url_strict / https_post_url_strict
 
+import "stdlib/tuple.rail"
 import "stdlib/https_client.rail"
 import "stdlib/b64.rail"
 import "stdlib/pem.rail"
@@ -43,8 +44,8 @@ hs_chain_ok store fb =
     if arr_get m_cert 0 != 11 then 0
     else
       let parsed = tls13_parse_cert_chain fb (arr_get m_cert 1) (arr_get m_cert 2)
-      if arr_get parsed 3 == 0 then 0
-      else cc_walk_chain store (arr_get parsed 0) (arr_get parsed 1) (arr_get parsed 2)
+      if t4_3 parsed == 0 then 0
+      else cc_walk_chain store (t4_0 parsed) (t4_1 parsed) (t4_2 parsed)
 
 -- Strict driver: mirrors https_get_on_fd but gates on chain walk
 -- before the FSM. Single flat function body to keep compile cost down.
@@ -52,61 +53,61 @@ hs_drive_get fd host path store =
   let kp = hc_gen_keypair 0
   let priv = arr_get kp 0
   let ch_rec = tls13_client_hello (hc_read_random 32) (hc_read_random 32) (arr_get kp 1) host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then let _ = close fd in (0, "ServerHello parse failed")
+  if t6_5 xh == 0 then let _ = close fd in (0, "ServerHello parse failed")
   else
-    let flight = hc_read_server_flight fd (arr_get xh 2) (arr_get xh 3)
-    let fb = arr_get flight 0
-    let fl = arr_get flight 1
+    let flight = hc_read_server_flight fd (t6_2 xh) (t6_3 xh)
+    let fb = t2_0 flight
+    let fl = t2_1 flight
     if fl < 0 then let _ = close fd in (0, "flight decrypt failed")
     else if hs_chain_ok store fb == 0 then let _ = close fd in (0, "chain does not validate to trust store")
-    else https_get_app_phase fd host path priv ch_msg ch_msg_len (arr_get xh 0) (arr_get xh 1) fb fl (arr_get xh 4)
+    else https_get_app_phase fd host path priv ch_msg ch_msg_len (t6_0 xh) (t6_1 xh) fb fl (t6_4 xh)
 
 hs_drive_post fd host path ctype body hdrs store =
   let kp = hc_gen_keypair 0
   let priv = arr_get kp 0
   let ch_rec = tls13_client_hello (hc_read_random 32) (hc_read_random 32) (arr_get kp 1) host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then let _ = close fd in (0, "ServerHello parse failed")
+  if t6_5 xh == 0 then let _ = close fd in (0, "ServerHello parse failed")
   else
-    let flight = hc_read_server_flight fd (arr_get xh 2) (arr_get xh 3)
-    let fb = arr_get flight 0
-    let fl = arr_get flight 1
+    let flight = hc_read_server_flight fd (t6_2 xh) (t6_3 xh)
+    let fb = t2_0 flight
+    let fl = t2_1 flight
     if fl < 0 then let _ = close fd in (0, "flight decrypt failed")
     else if hs_chain_ok store fb == 0 then let _ = close fd in (0, "chain does not validate to trust store")
-    else https_post_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len (arr_get xh 0) (arr_get xh 1) fb fl (arr_get xh 4)
+    else https_post_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len (t6_0 xh) (t6_1 xh) fb fl (t6_4 xh)
 
 hs_drive_put fd host path ctype body hdrs store =
   let kp = hc_gen_keypair 0
   let priv = arr_get kp 0
   let ch_rec = tls13_client_hello (hc_read_random 32) (hc_read_random 32) (arr_get kp 1) host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then let _ = close fd in (0, "ServerHello parse failed")
+  if t6_5 xh == 0 then let _ = close fd in (0, "ServerHello parse failed")
   else
-    let flight = hc_read_server_flight fd (arr_get xh 2) (arr_get xh 3)
-    let fb = arr_get flight 0
-    let fl = arr_get flight 1
+    let flight = hc_read_server_flight fd (t6_2 xh) (t6_3 xh)
+    let fb = t2_0 flight
+    let fl = t2_1 flight
     if fl < 0 then let _ = close fd in (0, "flight decrypt failed")
     else if hs_chain_ok store fb == 0 then let _ = close fd in (0, "chain does not validate to trust store")
-    else https_put_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len (arr_get xh 0) (arr_get xh 1) fb fl (arr_get xh 4)
+    else https_put_app_phase fd host path ctype body hdrs priv ch_msg ch_msg_len (t6_0 xh) (t6_1 xh) fb fl (t6_4 xh)
 
 https_get_with_store store host ip port path =
   let fd = hc_connect_tcp ip port
@@ -115,20 +116,20 @@ https_get_with_store store host ip port path =
 
 https_get host ip port path =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then (0, "trust store load failed")
+  if t7_3 store == 0 then (0, "trust store load failed")
   else https_get_with_store store host ip port path
 
 https_get_url url =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then (0, "trust store load failed")
+  if t7_3 store == 0 then (0, "trust store load failed")
   else
     let parts = https_parse_url url
-    if arr_get parts 4 == 0 then (0, "bad URL")
+    if t5_4 parts == 0 then (0, "bad URL")
     else
-      let host = arr_get parts 0
+      let host = t5_0 parts
       let ip = dns_resolve_a host
       if length ip == 0 then (0, join "" ["DNS resolve failed for ", host])
-      else https_get_with_store store host ip (arr_get parts 1) (arr_get parts 2)
+      else https_get_with_store store host ip (t5_1 parts) (t5_2 parts)
 
 https_post_with_store store host ip port path ctype body hdrs =
   let fd = hc_connect_tcp ip port
@@ -137,20 +138,20 @@ https_post_with_store store host ip port path ctype body hdrs =
 
 https_post host ip port path ctype body hdrs =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then (0, "trust store load failed")
+  if t7_3 store == 0 then (0, "trust store load failed")
   else https_post_with_store store host ip port path ctype body hdrs
 
 https_post_url url ctype body hdrs =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then (0, "trust store load failed")
+  if t7_3 store == 0 then (0, "trust store load failed")
   else
     let parts = https_parse_url url
-    if arr_get parts 4 == 0 then (0, "bad URL")
+    if t5_4 parts == 0 then (0, "bad URL")
     else
-      let host = arr_get parts 0
+      let host = t5_0 parts
       let ip = dns_resolve_a host
       if length ip == 0 then (0, join "" ["DNS resolve failed for ", host])
-      else https_post_with_store store host ip (arr_get parts 1) (arr_get parts 2) ctype body hdrs
+      else https_post_with_store store host ip (t5_1 parts) (t5_2 parts) ctype body hdrs
 
 -- ── HTTPS PUT (strict / chain-walked) ────────────────────────────────
 -- Same chain-walked verify as POST/GET; switches the request verb so
@@ -164,20 +165,20 @@ https_put_with_store store host ip port path ctype body hdrs =
 
 https_put host ip port path ctype body hdrs =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then (0, "trust store load failed")
+  if t7_3 store == 0 then (0, "trust store load failed")
   else https_put_with_store store host ip port path ctype body hdrs
 
 https_put_url url ctype body hdrs =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then (0, "trust store load failed")
+  if t7_3 store == 0 then (0, "trust store load failed")
   else
     let parts = https_parse_url url
-    if arr_get parts 4 == 0 then (0, "bad URL")
+    if t5_4 parts == 0 then (0, "bad URL")
     else
-      let host = arr_get parts 0
+      let host = t5_0 parts
       let ip = dns_resolve_a host
       if length ip == 0 then (0, join "" ["DNS resolve failed for ", host])
-      else https_put_with_store store host ip (arr_get parts 1) (arr_get parts 2) ctype body hdrs
+      else https_put_with_store store host ip (t5_1 parts) (t5_2 parts) ctype body hdrs
 
 -- ── Deprecated aliases (removed in v3.7.0) ────────────────────────
 -- Keep the `_strict` suffixed names functional so existing callers

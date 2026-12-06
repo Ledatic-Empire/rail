@@ -1,12 +1,19 @@
 -- stdlib/json.rail — Pure Rail JSON parser
 -- Import: import "stdlib/json.rail"
 -- Parses JSON strings into Rail values
--- Representation: ["obj", pairs] | ["arr", items] | ["str", s] | ["num", n] | ["bool", b] | ["null"]
--- A value is a list whose head is a tag and whose rest depends on the tag, so its type is only
--- known at run time: every function that takes a value reads it as `dyn`, and what the
--- accessors return (json_get, json_int, json_items) is `dyn` as well.
+-- A value is a Json (2026-12-06). Until then it was a list whose head was a tag, ["num", 5,
+-- "5"], which no type describes. A number keeps its integer part and its source text, so
+-- json_float reads 1.5 as 1.5; a number built by hand is JNum n "".
 
 import "stdlib/list.rail"
+
+type Json =
+  | JObj [(str, Json)]
+  | JArr [Json]
+  | JStr str
+  | JNum int str
+  | JBool bool
+  | JNull
 
 -- Skip whitespace characters
 json_skip_ws cs =
@@ -51,26 +58,25 @@ json_parse_num cs acc =
 -- Parse a JSON value, returns (value, remaining_chars)
 json_parse cs =
   let ws = json_skip_ws cs
-  if ws == [] then (["null"], [])
+  if ws == [] then (JNull, [])
   else
     let c = head ws
     if c == "\"" then
       let (s, rest) = json_parse_str (tail ws) ""
-      (["str", s], rest)
+      (JStr s, rest)
     else if c == "[" then json_parse_array (tail ws) []
     else if c == "{" then json_parse_object (tail ws) []
-    else if c == "t" then (["bool", dyn true], drop 4 ws)
-    else if c == "f" then (["bool", dyn false], drop 5 ws)
-    else if c == "n" then (["null"], drop 4 ws)
+    else if c == "t" then (JBool true, drop 4 ws)
+    else if c == "f" then (JBool false, drop 5 ws)
+    else if c == "n" then (JNull, drop 4 ws)
     else
       let (num_s, rest) = json_parse_num ws ""
       -- A character that starts no value (`[x]`) is skipped as a null. Until 2026-11-18 it
       -- was left in place, and the array and object loops read it again without end.
-      if num_s == "" then (["null"], tail ws) else
-      -- Keep the integer at index 1 (json_int / json_encode_num stay
-      -- byte-for-byte compatible) and stash the raw token at index 2 so
-      -- json_float can parse the full numeric lexeme without truncation.
-      (["num", dyn (json_str_to_int num_s), num_s], rest)
+      if num_s == "" then (JNull, tail ws) else
+      -- The integer part (json_int) and the raw token, so json_float can parse the full
+      -- numeric lexeme without truncation.
+      (JNum (json_str_to_int num_s) num_s, rest)
 
 -- Pure-Rail string->int.  `to_int` is float-only and silently returns 0
 -- for plain integer strings.
@@ -91,21 +97,21 @@ json_str_to_int_acc cs acc sign =
 -- Parse JSON array elements
 json_parse_array cs acc =
   let ws = json_skip_ws cs
-  if ws == [] then (["arr", dyn acc], [])
-  else if head ws == "]" then (["arr", dyn (reverse acc)], tail ws)
+  if ws == [] then (JArr acc, [])
+  else if head ws == "]" then (JArr (reverse acc), tail ws)
   else
     let (val, rest) = json_parse ws
     let ws2 = json_skip_ws rest
     if length ws2 > 0 then
       if head ws2 == "," then json_parse_array (tail ws2) (cons val acc)
       else json_parse_array ws2 (cons val acc)
-    else (["arr", dyn (reverse (cons val acc))], [])
+    else (JArr (reverse (cons val acc)), [])
 
 -- Parse JSON object key-value pairs
 json_parse_object cs acc =
   let ws = json_skip_ws cs
-  if ws == [] then (["obj", dyn acc], [])
-  else if head ws == "}" then (["obj", dyn (reverse acc)], tail ws)
+  if ws == [] then (JObj acc, [])
+  else if head ws == "}" then (JObj (reverse acc), tail ws)
   else
     -- Parse key (must be string)
     let ws2 = if head ws == "\"" then tail ws else ws
@@ -121,96 +127,85 @@ json_parse_object cs acc =
     if length ws5 > 0 then
       if head ws5 == "," then json_parse_object (tail ws5) (cons pair acc)
       else json_parse_object ws5 (cons pair acc)
-    else (["obj", dyn (reverse (cons pair acc))], [])
+    else (JObj (reverse (cons pair acc)), [])
 
 -- Parse a JSON string, returns a JSON value
 parse_json str =
   let (val, _) = json_parse (chars str)
   val
 
--- Get value from JSON object by key
-json_get obj key =
-  let pairs = head (tail (dyn obj))
-  json_lookup pairs key
+-- Get value from JSON object by key (JNull for an absent key, and for a value that is not
+-- an object)
+json_get obj key = match obj
+  | JObj pairs -> json_lookup pairs key
+  | _ -> JNull
 
 json_lookup pairs key =
-  if pairs == [] then dyn ["null"]
+  if pairs == [] then JNull
   else
     let (k, v) = head pairs
     if k == key then v
     else json_lookup (tail pairs) key
 
 -- Get string value
-json_str val =
-  let v = dyn val
-  if head v == "str" then head (tail v)
-  else ""
+json_str val = match val
+  | JStr s -> s
+  | _ -> ""
 
 -- Get int value (truncated integer part of the number)
-json_int val =
-  let v = dyn val
-  if head v == "num" then head (tail v)
-  else 0
+json_int val = match val
+  | JNum n raw -> n
+  | _ -> 0
+
+-- A number's source text ("" for any other value, and for a number built by hand)
+json_num_text val = match val
+  | JNum n raw -> raw
+  | _ -> ""
 
 -- Get float value.  Re-parses the raw numeric token captured at parse
 -- time, so fractional/exponent fields ("0.0003", "1.5", "1e5") survive.
--- Falls back to the integer slot promoted to float for older two-element
--- ["num", n] values.
-json_float val =
-  let v = dyn val
-  if head v == "num" then
-    let rest = tail v
-    let raw = tail rest
-    if raw == [] then int_to_float (head rest)
-    else parse_float (head raw)
-  else to_float 0
+-- A number built by hand (JNum n "") is its integer promoted to float.
+json_float val = match val
+  | JNum n raw -> if raw == "" then int_to_float n else parse_float raw
+  | _ -> to_float 0
 
 -- Get array items
-json_items val =
-  let v = dyn val
-  if head v == "arr" then head (tail v)
-  else []
+json_items val = match val
+  | JArr items -> items
+  | _ -> []
 
--- Serialize JSON value to string.  Split into per-tag helpers because
--- a single `if/then/else` chain with let-bindings under several arms,
--- plus a multi-line lambda inside `map`, defeated the parser; flat
--- helpers parse cleanly and read better anyway.
-json_encode val =
-  let v = dyn val
-  let tag = head v
-  if tag == "str" then json_encode_str v
-  else if tag == "num" then json_encode_num v
-  else if tag == "bool" then json_encode_bool v
-  else if tag == "null" then "null"
-  else if tag == "arr" then json_encode_arr v
-  else if tag == "obj" then json_encode_obj v
-  else "null"
+-- What kind of value this is: "obj" "arr" "str" "num" "bool" "null"
+json_kind val = match val
+  | JObj pairs -> "obj"
+  | JArr items -> "arr"
+  | JStr s -> "str"
+  | JNum n raw -> "num"
+  | JBool b -> "bool"
+  | JNull -> "null"
+
+-- an object's pairs, in order ([] for any other value)
+json_pairs val = match val
+  | JObj pairs -> pairs
+  | _ -> []
+
+json_bool val = match val
+  | JBool b -> b
+  | _ -> false
 
 -- A string goes out with its quote, backslash and control characters escaped (until
 -- 2026-11-18 it went out raw, so a quote inside a value produced text no parser reads back).
 json_escape s = str_replace "\r" "\\r" (str_replace "\t" "\\t" (str_replace "\n" "\\n" (str_replace "\"" "\\\"" (str_replace "\\" "\\\\" s))))
-json_encode_str val = cat ["\"", json_escape (head (tail val)), "\""]
--- A parsed number carries its source token at index 2; writing that back keeps 1.5 as 1.5.
--- A number built by hand, ["num", n], is written from its integer.
-json_encode_num val =
-  let v = dyn val
-  let rest = tail (tail v)
-  if rest == [] then show (head (tail v))
-  else if head rest == "" then show (head (tail v))
-  else head rest
 
-json_encode_bool val =
-  if head (tail val) then "true" else "false"
-
-json_encode_arr val =
-  let items = map json_encode (head (tail val))
-  cat ["[", join ", " items, "]"]
+-- Serialize a JSON value to a string. A parsed number is written from its source token, which
+-- keeps 1.5 as 1.5; a number built by hand is written from its integer.
+json_encode val = match val
+  | JStr s -> cat ["\"", json_escape s, "\""]
+  | JNum n raw -> if raw == "" then show n else raw
+  | JBool b -> if b then "true" else "false"
+  | JNull -> "null"
+  | JArr items -> cat ["[", join ", " (map json_encode items), "]"]
+  | JObj pairs -> cat ["{", join ", " (map json_encode_pair pairs), "}"]
 
 json_encode_pair p =
   let (k, v) = p
   cat ["\"", json_escape k, "\": ", json_encode v]
-
-json_encode_obj val =
-  let pairs = map json_encode_pair (head (tail val))
-  cat ["{", join ", " pairs, "}"]
-

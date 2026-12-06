@@ -64,8 +64,13 @@ it is `dyn` too. Nothing becomes `dyn` in silence any more; before the gate a li
 let rec = arr_new 3 (dyn 0)        -- an array used as a record: its slots hold different types
 let v = ["num", dyn 5, "5"]        -- a tagged value: one element marked makes the list [dyn]
 let n = arr_get (dyn store) 2      -- a record that arrives as a parameter
-if pairs == [] then dyn "" else .. -- a lookup that answers "" whatever the table holds
 ```
+
+`dyn` is for code that is dynamic on purpose. The standard library uses none: a function
+that returns several values returns a tuple (`stdlib/tuple.rail` has `tN_K` for one field
+of an N-tuple), a JSON value is the declared type `Json`, and state that is written in place
+is a tuple of single-typed arrays behind accessors (the HTTPS session, the chunked-body
+state).
 
 **Declared types are parametric** (2026-12-06). A placeholder name among a type's fields is a
 parameter of the type, so `type Opt = | Some v | None` declares `Opt a`: `Some 3` is
@@ -86,8 +91,11 @@ A field declared `dyn` (`| Box dyn`) is dynamic because it says so.
 `tools/lsp_server.rail` named a parameter `json_str` and then called it (a string, called);
 `tools/test/ftell_read_smoke.rail` read the string `read_file_bytes` returns as an array
 and had died by signal since 2026-11-18; three drivers handed the assembler a list where it
-takes its label table; and 53 places in the stdlib built a record in an array without
-saying so, which are now marked `dyn` where the array is made.
+takes its label table; and 60 places in the stdlib built a record in an array of mixed types.
+Those are tuples now, and four records that are written in place (the Ed25519 point, the
+ServerHello scan, the chunked-body state, the HTTPS session) are single-typed arrays; the
+conversion found that the LSP server spliced a parsed JSON value into text where its
+encoding belonged.
 
 ```
 ./rail_native types program.rail

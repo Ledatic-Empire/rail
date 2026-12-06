@@ -26,6 +26,7 @@
 -- ── Build the TLS 1.3 "signed data" ────────────────────────────────────
 
 -- The modules whose names this one uses (2026-10-30): it compiles when imported alone.
+import "stdlib/tuple.rail"
 import "stdlib/asn1.rail"
 import "stdlib/cert_p384.rail"
 import "stdlib/cert_p521.rail"
@@ -91,10 +92,7 @@ cv_extract_p256_pubkey cert cert_len =
             -- Uncompressed EC point: 0x04 || X(32) || Y(32). Skip 0x04.
             let _ = sha_copy_bytes cert x (pk_off + 1) 0 32
             let _ = sha_copy_bytes cert y (pk_off + 33) 0 32
-            let r = arr_new 3 (dyn 0)
-            let _ = arr_set r 0 x
-            let _ = arr_set r 1 y
-            let _ = arr_set r 2 1
+            let r = (x, y, 1)
             r
 
 -- Check params region: tag 0x06 (OID), length 0x08, content matches prime256v1.
@@ -108,10 +106,7 @@ cv_check_p256_params cert params_off =
 
 cv_pk_fail _ =
   let z = arr_new 32 0
-  let r = arr_new 3 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 z
-  let _ = arr_set r 2 0
+  let r = (z, z, 0)
   r
 
 -- ── Main entry ─────────────────────────────────────────────────────────
@@ -130,10 +125,10 @@ tls13_cert_verify_sig cert cert_len sig_alg sig sig_len transcript_hash =
 -- ECDSA-P521 CertificateVerify over TLS 1.3 signed_data.
 cv_verify_ecdsa_p521 cert cert_len sig sig_len signed_data =
   let pk = cv_extract_p521_pubkey cert cert_len
-  if arr_get pk 2 == 0 then 0
+  if t3_2 pk == 0 then 0
   else
-    let px = arr_get pk 0
-    let py = arr_get pk 1
+    let px = t3_0 pk
+    let py = t3_1 pk
     let parsed = asn1_parse_ecdsa_sig_max sig sig_len 0 sig_len 66
     if arr_get parsed 4 == 0 then 0
     else
@@ -150,10 +145,10 @@ cv_verify_ecdsa_p521 cert cert_len sig sig_len signed_data =
 
 cv_verify_ecdsa cert cert_len sig sig_len signed_data =
   let pk = cv_extract_p256_pubkey cert cert_len
-  if arr_get pk 2 == 0 then 0
+  if t3_2 pk == 0 then 0
   else
-    let px = arr_get pk 0
-    let py = arr_get pk 1
+    let px = t3_0 pk
+    let py = t3_1 pk
     let parsed = asn1_parse_ecdsa_sig_max sig sig_len 0 sig_len 32
     if arr_get parsed 4 == 0 then 0
     else
@@ -168,11 +163,11 @@ cv_verify_ecdsa cert cert_len sig sig_len signed_data =
 
 cv_verify_rsa_pss cert cert_len sig sig_len signed_data =
   let pk = cv_extract_rsa_pubkey cert cert_len
-  if arr_get pk 3 == 0 then 0
+  if t4_3 pk == 0 then 0
   else
-    let n = arr_get pk 0
-    let n_len = arr_get pk 1
-    let e = arr_get pk 2
+    let n = t4_0 pk
+    let n_len = t4_1 pk
+    let e = t4_2 pk
     -- TLS 1.3 RSA-PSS-SHA256: signed_data is 130 bytes, hash inside verify.
     rsa_pss_verify_sha256 n n_len e signed_data 130 sig sig_len
 
@@ -326,11 +321,7 @@ cv_rsa_assemble cert nt et =
   let e_off = arr_get et 1
   let e_len = arr_get et 2
   let e_int = cv_read_int_be cert e_off e_len
-  let r = arr_new 4 (dyn 0)
-  let _ = arr_set r 0 n_bytes
-  let _ = arr_set r 1 n_len
-  let _ = arr_set r 2 e_int
-  let _ = arr_set r 3 1
+  let r = (n_bytes, n_len, e_int, 1)
   r
 
 cv_read_int_be buf off len = cv_rib_at buf off len 0
@@ -340,11 +331,7 @@ cv_rib_at buf off len acc =
 
 cv_rk_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 4 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 0
-  let _ = arr_set r 3 0
+  let r = (z, 0, 0, 0)
   r
 
 -- ── Validity period check (Layer 9a) ─────────────────────────────
@@ -469,19 +456,19 @@ cv_verify_dispatch cert sa_off sa_len tbs tbs_len sig sig_len upper upper_len =
 
 cv_chain_rsa_pkcs1 tbs tbs_len sig sig_len upper upper_len =
   let pk = cv_extract_rsa_pubkey upper upper_len
-  if arr_get pk 3 == 0 then 0
+  if t4_3 pk == 0 then 0
   else
-    let n = arr_get pk 0
-    let n_len = arr_get pk 1
-    let e = arr_get pk 2
+    let n = t4_0 pk
+    let n_len = t4_1 pk
+    let e = t4_2 pk
     rsa_pkcs1_v15_verify_sha256 n n_len e tbs tbs_len sig sig_len
 
 cv_chain_ecdsa tbs tbs_len sig sig_len upper upper_len =
   let pk = cv_extract_p256_pubkey upper upper_len
-  if arr_get pk 2 == 0 then 0
+  if t3_2 pk == 0 then 0
   else
-    let px = arr_get pk 0
-    let py = arr_get pk 1
+    let px = t3_0 pk
+    let py = t3_1 pk
     let parsed = asn1_parse_ecdsa_sig_max sig sig_len 0 sig_len 32
     if arr_get parsed 4 == 0 then 0
     else
@@ -503,15 +490,15 @@ cv_chain_ecdsa tbs tbs_len sig sig_len upper upper_len =
 -- the issuer's curve is prime256v1.
 cv_chain_ecdsa_sha384 tbs tbs_len sig sig_len upper upper_len =
   let p384_pk = cv_extract_p384_pubkey upper upper_len
-  if arr_get p384_pk 2 == 1 then cv_chain_p384 tbs tbs_len sig sig_len upper upper_len
+  if t3_2 p384_pk == 1 then cv_chain_p384 tbs tbs_len sig sig_len upper upper_len
   else cv_chain_p256_sha384 tbs tbs_len sig sig_len upper upper_len
 
 cv_chain_p256_sha384 tbs tbs_len sig sig_len upper upper_len =
   let pk = cv_extract_p256_pubkey upper upper_len
-  if arr_get pk 2 == 0 then 0
+  if t3_2 pk == 0 then 0
   else
-    let px = arr_get pk 0
-    let py = arr_get pk 1
+    let px = t3_0 pk
+    let py = t3_1 pk
     let parsed = asn1_parse_ecdsa_sig_max sig sig_len 0 sig_len 32
     if arr_get parsed 4 == 0 then 0
     else

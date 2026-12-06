@@ -19,6 +19,7 @@
 -- drops is indistinguishable from having no network at all, so every
 -- Rail HTTPS consumer went dark at once, attestation signing included.
 -- The modules whose names this one uses (2026-10-30): it compiles when imported alone.
+import "stdlib/tuple.rail"
 import "stdlib/socket.rail"
 
 dns_servers _ =
@@ -67,9 +68,7 @@ dns_encode_name host =
   let total = dns_labels_total_len labels 0
   let buf = malloc total
   let _ = dns_write_labels buf labels 0
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 buf
-  let _ = arr_set r 1 total
+  let r = (buf, total)
   r
 
 dns_labels_total_len labels acc =
@@ -110,8 +109,8 @@ dns_drop xs n =
 -- QDCOUNT=1, others=0. QTYPE=A=1, QCLASS=IN=1.
 dns_build_query host =
   let nm = dns_encode_name host
-  let nm_buf = arr_get nm 0
-  let nm_len = arr_get nm 1
+  let nm_buf = t2_0 nm
+  let nm_len = t2_1 nm
   let total = 12 + nm_len + 4
   let p = malloc total
   let _ = byte_set p 0 18
@@ -133,9 +132,7 @@ dns_build_query host =
   let _ = byte_set p (qoff + 2) 0
   let _ = byte_set p (qoff + 3) 1
   let _ = free nm_buf
-  let r = arr_new 2 0
-  let _ = arr_set r 0 p
-  let _ = arr_set r 1 total
+  let r = (p, total)
   r
 
 dns_copy_cbuf src dst src_off dst_off n =
@@ -259,12 +256,12 @@ dns_resolve_a_once host server =
   else
     let _ = dns_set_recv_timeout fd 2
     let q = dns_build_query host
-    let qbuf = arr_get q 0
-    let qlen = arr_get q 1
+    let qbuf = t2_0 q
+    let qlen = t2_1 q
     let _ = dns_send_udp fd qbuf qlen server 53
     let r = dns_recv_udp fd 512
-    let pp = arr_get r 0
-    let got = arr_get r 1
+    let pp = t2_0 r
+    let got = t2_1 r
     let _ = free qbuf
     let ip = dns_parse_response pp got
     let _ = free pp
@@ -288,7 +285,5 @@ dns_recv_udp fd bufsize =
   let n = recvfrom fd buf bufsize 0 sa alen
   let _ = free alen
   let _ = free sa
-  let r = arr_new 2 (dyn 0)
-  let _ = arr_set r 0 buf
-  let _ = arr_set r 1 n
+  let r = (buf, n)
   r

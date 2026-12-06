@@ -13,7 +13,7 @@
 -- Usage:
 --   import "stdlib/parallel.rail"
 --   let results = parallel_shell [cmd1, cmd2, ...] 16
---   -- results is a list of [exit_code, stdout_str] pairs.
+--   -- results is a list of (exit_code, stdout_str) pairs.
 --
 -- No import "stdlib/file.rail" here: write_file is a compiler builtin,
 -- and file.rail's foreign declarations collide if it's pulled in twice
@@ -115,7 +115,7 @@ par_strip_trailing_nl s =
 
 par_parse_one chunk =
   let parts = str_split "===RAIL_PAR_OUT===\n" chunk
-  if length parts < 2 then [dyn (0 - 1), ""]
+  if length parts < 2 then (0 - 1, "")
   else
     let pre = head parts
     let post = head (tail parts)
@@ -123,9 +123,9 @@ par_parse_one chunk =
     let ec_str = if length pre_lines < 2 then "-1" else head (tail pre_lines)
     let ec = par_parse_int ec_str
     let out_clean = par_strip_trailing_nl post
-    [dyn ec, out_clean]
+    (ec, out_clean)
 
--- Parse the driver's aggregated output into a list of [ec, out] pairs.
+-- Parse the driver's aggregated output into a list of (ec, out) pairs.
 par_parse_all_loop chunks acc =
   if length chunks == 0 then reverse acc
   else

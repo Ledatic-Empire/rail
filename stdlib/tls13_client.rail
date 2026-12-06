@@ -30,6 +30,7 @@
 -- a growing byte buffer and re-hashing at each boundary we need. For a
 -- few-message handshake this is simpler than an incremental SHA-256.
 
+import "stdlib/tuple.rail"
 import "stdlib/x25519.rail"
 import "stdlib/tls13_hs.rail"
 import "stdlib/asn1.rail"
@@ -59,13 +60,7 @@ tcl_hash buf n = sha256_bytes buf n
 tcl_fail _ =
   let z = arr_new 32 0
   let zmsg = arr_new 0 0
-  let r = arr_new 6 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 z
-  let _ = arr_set r 2 zmsg
-  let _ = arr_set r 3 0
-  let _ = arr_set r 4 0
-  let _ = arr_set r 5 0
+  let r = (z, z, zmsg, 0, 0, 0)
   r
 
 -- ── Main driver ─────────────────────────────────────────────────────────
@@ -73,9 +68,9 @@ tcl_fail _ =
 tls13_client_handshake_offline client_priv client_hello_msg ch_len server_hello_msg sh_len server_flight fl_len verify_cert expected_host =
   -- Parse ServerHello to extract the server's x25519 share.
   let sh_parsed = tls13_parse_server_hello server_hello_msg sh_len
-  if arr_get sh_parsed 3 == 0 then tcl_fail 0
+  if t4_3 sh_parsed == 0 then tcl_fail 0
   else
-    let server_share = arr_get sh_parsed 2
+    let server_share = t4_2 sh_parsed
     -- Compute ECDHE shared secret.
     let shared = x25519 client_priv server_share
     -- Transcript through ServerHello = CH_msg || SH_msg.
@@ -94,7 +89,7 @@ tls13_client_handshake_offline client_priv client_hello_msg ch_len server_hello_
           if arr_get m_sf 0 == 20 then
             let sf_end = arr_get m_sf 3
             let sf_parsed = tls13_parse_finished server_flight (arr_get m_sf 1) (arr_get m_sf 2)
-            if arr_get sf_parsed 2 == 0 then tcl_fail 0
+            if t3_2 sf_parsed == 0 then tcl_fail 0
             else
               -- Transcript through Certificate (end of Cert = start of CV).
               let cert_end_off = arr_get m_cert 3
@@ -114,16 +109,16 @@ tls13_client_handshake_offline client_priv client_hello_msg ch_len server_hello_
                 if verify_cert == 0 then 1
                 else
                   let cert_parsed = tls13_parse_certificate server_flight (arr_get m_cert 1) (arr_get m_cert 2)
-                  if arr_get cert_parsed 2 == 0 then 0
+                  if t3_2 cert_parsed == 0 then 0
                   else
                     let cv_parsed = tls13_parse_certificate_verify server_flight (arr_get m_cv 1) (arr_get m_cv 2)
-                    if arr_get cv_parsed 3 == 0 then 0
+                    if t4_3 cv_parsed == 0 then 0
                     else
-                      let sig_alg = arr_get cv_parsed 0
-                      let sig_bytes = arr_get cv_parsed 1
-                      let sig_len = arr_get cv_parsed 2
-                      let cert_bytes = arr_get cert_parsed 0
-                      let cert_len = arr_get cert_parsed 1
+                      let sig_alg = t4_0 cv_parsed
+                      let sig_bytes = t4_1 cv_parsed
+                      let sig_len = t4_2 cv_parsed
+                      let cert_bytes = t3_0 cert_parsed
+                      let cert_len = t3_1 cert_parsed
                       let sig_ok = tls13_cert_verify_sig cert_bytes cert_len sig_alg sig_bytes sig_len cert_hash
                       if sig_ok == 0 then 0
                       else cv_post_sig_checks cert_bytes cert_len expected_host
@@ -137,7 +132,7 @@ tls13_client_handshake_offline client_priv client_hello_msg ch_len server_hello_
                 let s_ap = arr_get sched 5
                 -- Server Finished MAC.
                 let server_vd_expected = tls13_compute_finished s_hs cv_hash
-                let server_vd_actual = arr_get sf_parsed 0
+                let server_vd_actual = t3_0 sf_parsed
                 let vd_ok = tcl_tag_cmp server_vd_expected server_vd_actual 0
                 if vd_ok == 0 then tcl_fail 0
                 else
@@ -149,13 +144,7 @@ tls13_client_handshake_offline client_priv client_hello_msg ch_len server_hello_
                   let _ = arr_set cf_msg 2 0
                   let _ = arr_set cf_msg 3 32
                   let _ = sha_copy_bytes client_vd cf_msg 0 4 32
-                  let result = arr_new 6 (dyn 0)
-                  let _ = arr_set result 0 c_ap
-                  let _ = arr_set result 1 s_ap
-                  let _ = arr_set result 2 cf_msg
-                  let _ = arr_set result 3 cf_len
-                  let _ = arr_set result 4 1
-                  let _ = arr_set result 5 cert_ok
+                  let result = (c_ap, s_ap, cf_msg, cf_len, 1, cert_ok)
                   result
           else tcl_fail 0
         else tcl_fail 0

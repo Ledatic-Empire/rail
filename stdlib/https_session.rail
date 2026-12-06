@@ -46,32 +46,33 @@
 --   NewSessionTicket records the server emits right after Finished.
 --   Inner rtype 22 = skip fragment but still bump seq.
 
+import "stdlib/tuple.rail"
 import "stdlib/https_strict.rail"
 
 -- ── Internal helpers ──────────────────────────────────────────────────
 
+-- A session is three arrays indexed alike by the slot numbers above: the ints (fd, the two
+-- sequence numbers, valid, pending_n), the byte arrays (the four keys and IVs, pending) and
+-- the strings (err, host). Until 2026-12-06 it was one array of twelve slots of three types.
+hss_new _ = (arr_new 12 0, arr_new 12 (arr_new 0 0), arr_new 12 "")
+hss_i s k = arr_get (t3_0 s) k
+hss_set_i s k v = arr_set (t3_0 s) k v
+hss_a s k = arr_get (t3_1 s) k
+hss_set_a s k v = arr_set (t3_1 s) k v
+hss_s s k = arr_get (t3_2 s) k
+hss_set_s s k v = arr_set (t3_2 s) k v
+
 hss_fail msg =
-  let z = arr_new 0 0
-  let r = arr_new 12 (dyn 0)
-  let _ = arr_set r 0 (0 - 1)
-  let _ = arr_set r 1 z
-  let _ = arr_set r 2 z
-  let _ = arr_set r 3 z
-  let _ = arr_set r 4 z
-  let _ = arr_set r 5 0
-  let _ = arr_set r 6 0
-  let _ = arr_set r 7 0
-  let _ = arr_set r 8 msg
-  let _ = arr_set r 9 ""
-  let _ = arr_set r 10 z
-  let _ = arr_set r 11 0
+  let r = hss_new 0
+  let _ = hss_set_i r 0 (0 - 1)
+  let _ = hss_set_s r 8 msg
   r
 
 -- Accessors
-hs_valid s = arr_get s 7
-hs_fd    s = arr_get s 0
-hs_err   s = arr_get s 8
-hs_host  s = arr_get s 9
+hs_valid s = hss_i s 7
+hs_fd    s = hss_i s 0
+hs_err   s = hss_s s 8
+hs_host  s = hss_s s 9
 
 -- ── Session open — common core ───────────────────────────────────────
 -- strict=1 → walk chain to trust store before FSM; 0 → leaf-only (same
@@ -81,25 +82,25 @@ hss_open_core fd host store strict =
   let kp = hc_gen_keypair 0
   let priv = arr_get kp 0
   let ch_rec = tls13_client_hello (hc_read_random 32) (hc_read_random 32) (arr_get kp 1) host
-  let ch_wire = arr_get ch_rec 0
-  let ch_wire_len = arr_get ch_rec 1
+  let ch_wire = t2_0 ch_rec
+  let ch_wire_len = t2_1 ch_rec
   let _ = hc_send_bytes fd ch_wire ch_wire_len
   let ch_msg_len = ch_wire_len - 5
   let ch_msg = arr_new ch_msg_len 0
   let _ = sha_copy_bytes ch_wire ch_msg 5 0 ch_msg_len
   let xh = hc_exchange_hello fd ch_msg ch_msg_len priv
-  if arr_get xh 5 == 0 then
+  if t6_5 xh == 0 then
     let _ = close fd
     hss_fail "ServerHello parse failed"
   else
-    let sh_msg = arr_get xh 0
-    let sh_msg_len = arr_get xh 1
-    let s_hs_key = arr_get xh 2
-    let s_hs_iv = arr_get xh 3
-    let c_hs = arr_get xh 4
+    let sh_msg = t6_0 xh
+    let sh_msg_len = t6_1 xh
+    let s_hs_key = t6_2 xh
+    let s_hs_iv = t6_3 xh
+    let c_hs = t6_4 xh
     let flight = hc_read_server_flight fd s_hs_key s_hs_iv
-    let fb = arr_get flight 0
-    let fl = arr_get flight 1
+    let fb = t2_0 flight
+    let fl = t2_1 flight
     if fl < 0 then
       let _ = close fd
       hss_fail "flight decrypt failed"
@@ -116,16 +117,16 @@ hss_open_after_flight fd host store strict priv ch_msg ch_msg_len sh_msg sh_msg_
     hss_fail "chain does not validate to trust store"
   else
     let fsm = tls13_client_handshake_offline priv ch_msg ch_msg_len sh_msg sh_msg_len fb fl 1 host
-    if arr_get fsm 4 == 0 then
+    if t6_4 fsm == 0 then
       let _ = close fd
       hss_fail "handshake failed (cert sig or hostname)"
     else hss_build_handle fd host c_hs fsm
 
 hss_build_handle fd host c_hs fsm =
-  let c_ap = arr_get (dyn fsm) 0
-  let s_ap = arr_get (dyn fsm) 1
-  let cf_msg = arr_get (dyn fsm) 2
-  let cf_len = arr_get (dyn fsm) 3
+  let c_ap = t6_0 fsm
+  let s_ap = t6_1 fsm
+  let cf_msg = t6_2 fsm
+  let cf_len = t6_3 fsm
   let c_hs_key = tls13_derive_key c_hs
   let c_hs_iv = tls13_derive_iv c_hs
   let c_ap_key = tls13_derive_key c_ap
@@ -135,21 +136,21 @@ hss_build_handle fd host c_hs fsm =
   -- Pre-wrap ClientFinished but do NOT send yet. First session_get will
   -- emit (cf_record || app_record) in a single send() call.
   let cf_rec = tls13_record_encrypt c_hs_key c_hs_iv 0 22 cf_msg cf_len
-  let pending = arr_get cf_rec 0
-  let pending_n = arr_get cf_rec 1
-  let s = arr_new 12 (dyn 0)
-  let _ = arr_set s 0 fd
-  let _ = arr_set s 1 c_ap_key
-  let _ = arr_set s 2 c_ap_iv
-  let _ = arr_set s 3 s_ap_key
-  let _ = arr_set s 4 s_ap_iv
-  let _ = arr_set s 5 0
-  let _ = arr_set s 6 0
-  let _ = arr_set s 7 1
-  let _ = arr_set s 8 ""
-  let _ = arr_set s 9 host
-  let _ = arr_set s 10 pending
-  let _ = arr_set s 11 pending_n
+  let pending = t2_0 cf_rec
+  let pending_n = t2_1 cf_rec
+  let s = hss_new 0
+  let _ = hss_set_i s 0 fd
+  let _ = hss_set_a s 1 c_ap_key
+  let _ = hss_set_a s 2 c_ap_iv
+  let _ = hss_set_a s 3 s_ap_key
+  let _ = hss_set_a s 4 s_ap_iv
+  let _ = hss_set_i s 5 0
+  let _ = hss_set_i s 6 0
+  let _ = hss_set_i s 7 1
+  let _ = hss_set_s s 8 ""
+  let _ = hss_set_s s 9 host
+  let _ = hss_set_a s 10 pending
+  let _ = hss_set_i s 11 pending_n
   s
 
 -- ── Public open constructors ──────────────────────────────────────────
@@ -165,12 +166,11 @@ https_session_open_unverified host ip port =
   if fd < 0 then hss_fail "connect failed"
   else
     let _ = set_tcp_nodelay fd
-    let dummy = arr_new 0 0
-    hss_open_core fd host dummy 0
+    hss_open_core fd host (pem_empty_trust_store 0) 0
 
 https_session_open_strict host ip port =
   let store = pem_load_trust_store (hs_trust_store_path 0)
-  if arr_get store 3 == 0 then hss_fail "trust store load failed"
+  if t7_3 store == 0 then hss_fail "trust store load failed"
   else
     let fd = hc_connect_tcp ip port
     if fd < 0 then hss_fail "connect failed"
@@ -244,18 +244,18 @@ hss_recv_loop fd s_key s_iv seq chunks total header_end frame_kind frame_arg =
 
 hss_recv_step fd s_key s_iv seq chunks total header_end frame_kind frame_arg =
   let rec_r = hc_read_record fd
-  if arr_get rec_r 2 == 0 then hss_recv_finalize chunks total seq (if frame_kind == 3 then 1 else 0)
+  if t3_2 rec_r == 0 then hss_recv_finalize chunks total seq (if frame_kind == 3 then 1 else 0)
   else
-    let wire = arr_get rec_r 0
-    let wire_len = arr_get rec_r 1
+    let wire = t3_0 rec_r
+    let wire_len = t3_1 rec_r
     if arr_get wire 0 != 23 then hss_recv_loop fd s_key s_iv seq chunks total header_end frame_kind frame_arg
     else
       let dec = tls13_record_decrypt s_key s_iv seq wire wire_len
-      if arr_get dec 3 == 0 then hss_recv_finalize chunks total (seq + 1) 0
+      if t4_3 dec == 0 then hss_recv_finalize chunks total (seq + 1) 0
       else
-        let frag = arr_get dec 0
-        let rtype = arr_get dec 1
-        let flen = arr_get dec 2
+        let frag = t4_0 dec
+        let rtype = t4_1 dec
+        let flen = t4_2 dec
         if rtype == 21 then hss_recv_finalize chunks total (seq + 1) (if frame_kind == 3 then 1 else 0)
         else if rtype == 23 then hss_recv_app fd s_key s_iv (seq + 1) chunks total header_end frame_kind frame_arg frag flen
         else hss_recv_loop fd s_key s_iv (seq + 1) chunks total header_end frame_kind frame_arg
@@ -263,10 +263,7 @@ hss_recv_step fd s_key s_iv seq chunks total header_end frame_kind frame_arg =
 -- Append fragment, then — if header end not yet known — try to locate
 -- \r\n\r\n in the assembled buffer so far and parse framing.
 hss_recv_app fd s_key s_iv seq chunks total header_end frame_kind frame_arg frag flen =
-  let pair = arr_new 2 0
-  let _ = arr_set pair 0 frag
-  let _ = arr_set pair 1 flen
-  let chunks2 = cons pair chunks
+  let chunks2 = cons (frag, flen) chunks
   let total2 = total + flen
   if header_end >= 0 then
     -- Header already parsed; for chunked we need the whole body assembled
@@ -402,11 +399,7 @@ hss_is_crlf buf n i =
 
 hss_recv_finalize chunks total seq ok =
   let buf = hss_chunks_to_buf chunks total
-  let r = arr_new 4 (dyn 0)
-  let _ = arr_set r 0 buf
-  let _ = arr_set r 1 total
-  let _ = arr_set r 2 seq
-  let _ = arr_set r 3 ok
+  let r = (buf, total, seq, ok)
   r
 
 -- ── Split raw response into (status, body_string) ─────────────────────
@@ -430,54 +423,54 @@ hss_split_status_body buf total =
 
 hss_clear_pending s =
   let z = arr_new 0 0
-  let _ = arr_set (dyn s) 10 z
-  let _ = arr_set (dyn s) 11 0
+  let _ = hss_set_a s 10 z
+  let _ = hss_set_i s 11 0
   s
 
 hss_advance_seqs s new_c new_s =
-  let _ = arr_set s 5 new_c
-  let _ = arr_set s 6 new_s
+  let _ = hss_set_i s 5 new_c
+  let _ = hss_set_i s 6 new_s
   s
 
 hss_invalidate s msg =
-  let _ = arr_set (dyn s) 7 0
-  let _ = arr_set (dyn s) 8 msg
+  let _ = hss_set_i s 7 0
+  let _ = hss_set_s s 8 msg
   s
 
 -- ── Public request functions ──────────────────────────────────────────
 
 https_session_get s path =
-  if arr_get (dyn s) 7 == 0 then (0, "session invalid", s)
-  else hss_issue s (hss_build_get (arr_get (dyn s) 9) path)
+  if hss_i s 7 == 0 then (0, "session invalid", s)
+  else hss_issue s (hss_build_get (hss_s s 9) path)
 
 https_session_post s path ctype body hdrs =
-  if arr_get (dyn s) 7 == 0 then (0, "session invalid", s)
-  else hss_issue s (hss_build_post (arr_get (dyn s) 9) path ctype body hdrs)
+  if hss_i s 7 == 0 then (0, "session invalid", s)
+  else hss_issue s (hss_build_post (hss_s s 9) path ctype body hdrs)
 
 hss_issue s req_str =
-  let fd = arr_get (dyn s) 0
-  let c_ap_key = arr_get (dyn s) 1
-  let c_ap_iv = arr_get (dyn s) 2
-  let s_ap_key = arr_get (dyn s) 3
-  let s_ap_iv = arr_get (dyn s) 4
-  let c_seq = arr_get (dyn s) 5
-  let s_seq = arr_get (dyn s) 6
-  let pending = arr_get (dyn s) 10
-  let pending_n = arr_get (dyn s) 11
+  let fd = hss_i s 0
+  let c_ap_key = hss_a s 1
+  let c_ap_iv = hss_a s 2
+  let s_ap_key = hss_a s 3
+  let s_ap_iv = hss_a s 4
+  let c_seq = hss_i s 5
+  let s_seq = hss_i s 6
+  let pending = hss_a s 10
+  let pending_n = hss_i s 11
   let req_buf = string_to_bytes req_str
   let req_len = length req_str
   let app_rec = tls13_record_encrypt c_ap_key c_ap_iv c_seq 23 req_buf req_len
-  let wire = arr_get app_rec 0
-  let wire_n = arr_get app_rec 1
+  let wire = t2_0 app_rec
+  let wire_n = t2_1 app_rec
   let _ = hss_send_one fd pending pending_n wire wire_n
   let _ = hss_clear_pending s
-  let _ = arr_set (dyn s) 5 (c_seq + 1)
+  let _ = hss_set_i s 5 (c_seq + 1)
   let rr = hss_recv fd s_ap_key s_ap_iv s_seq
-  let buf = arr_get rr 0
-  let total = arr_get rr 1
-  let new_s_seq = arr_get rr 2
-  let ok = arr_get rr 3
-  let _ = arr_set (dyn s) 6 new_s_seq
+  let buf = t4_0 rr
+  let total = t4_1 rr
+  let new_s_seq = t4_2 rr
+  let ok = t4_3 rr
+  let _ = hss_set_i s 6 new_s_seq
   if ok == 0 then
     let _ = hss_invalidate s "response read failed"
     (0, "response read failed", s)
@@ -491,9 +484,9 @@ snd p = let (a, b) = p in b
 -- ── Close ─────────────────────────────────────────────────────────────
 
 https_session_close s =
-  if arr_get s 7 == 0 then 0
+  if hss_i s 7 == 0 then 0
   else
-    let fd = arr_get s 0
+    let fd = hss_i s 0
     let _ = close fd
     let _ = hss_invalidate s "closed"
     0

@@ -35,9 +35,9 @@ All notable changes to Rail are documented here.
     a constructed value (C cannot read one). `channel`, `spawn`, `mutex_new` and `rc_alloc`
     return `ptr` handles and `send`, `recv`, `fiber_await`, `mutex_lock`, `mutex_unlock`,
     `rc_retain`, `rc_release` take one; what a channel or a fiber hands back stays `dyn`.
-  - **Tests** t340 to t380 (364/364): 33 programs that compiled before, each refused with its
+  - **Tests** t340 to t382 (366/366): 34 programs that compiled before, each refused with its
     message, line and column pinned; the promotions, `dyn` and one declared type at several
-    parameters accepted; the x86 driver; an import's own file. With the gate switched off 39
+    parameters accepted; the x86 driver; an import's own file. With the gate switched off 40
     tests fail (measured).
   - **Removed**: the forward checker that printed `WARNING [typecheck]` (`tc_infer`,
     `tc_check_decls`) and the literal-evidence check (`check_literals`), both subsumed.
@@ -47,12 +47,25 @@ All notable changes to Rail are documented here.
     by signal since 2026-11-18; `asm_ranges_bad`, `tools/verify/neon_enc.rail` and
     `tools/v5/asm_gate.rail` passed the assembler `[]` for its label table;
     `tools/v5/elf_asm.rail` kept labels as a flat list of names and numbers (now pairs, output
-    byte-identical on a sample); 53 record arrays in the stdlib are marked `dyn` where
-    they are made (`arr_new 3 (dyn 0)`), and `stdlib/json.rail`, `stdlib/hash.rail`,
-    `stdlib/parallel.rail` and the record readers in the HTTPS client say `dyn` where a value's
-    type is only known at run time. Eleven suite tests that relied on a clash say `dyn` now
+    byte-identical on a sample). Eleven suite tests that relied on a clash say `dyn` now
     (t90, t195, t221, t224, t243, t310) or expect the gate's message (t227, t295, t297, t320,
     t321).
+  - **The standard library is typed throughout: no `dyn` in `stdlib/`** (2026-12-06). It built
+    60 records in arrays of mixed types. They are tuples now (`stdlib/tuple.rail`, new, has
+    `tN_K` for field K of an N-tuple), and four records that are written in place are
+    single-typed arrays behind accessors: the Ed25519 point (its flag is a one-cell array),
+    the ServerHello scan, the chunked-body state and the HTTPS session (`hs_valid`, `hs_fd`,
+    `hs_err`, `hs_host` as before). A JSON value is the declared type `Json` (`JObj`,
+    `JArr`, `JStr`, `JNum`, `JBool`, `JNull`) with `json_kind`, `json_pairs`, `json_bool` and
+    `json_num_text` added; `json_get` answers `JNull` for a value that is not an object.
+    `ht_get` is for tables of strings and `ht_get_or ht key default` reads any table.
+    `parallel_shell` returns `(exit_code, stdout)` pairs. Checked beyond the suite: a live
+    TLS 1.3 request and a two-request session against a public host return the same
+    statuses and sizes as master's stack; `tools/attest/verify_selftest.sh` 63 of 63;
+    `tools/verify/check.sh` passes its attestation and known-answer sections.
+    **This changes what stdlib functions return**: a caller that read a result with
+    `arr_get r 0` reads it with `t2_0 r` or `let (a, b) = r`, and a caller that took a JSON
+    value apart as a list uses the accessors. The compiler says where, by line and column.
 
 - **The ML-DSA signature is added to the witness block, not a new format** (2026-12-05). The
   version 2 block of the entries below is withdrawn before any release used it. Reason, measured

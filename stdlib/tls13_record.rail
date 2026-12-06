@@ -23,6 +23,7 @@
 -- transitively. Importing tls13.rail in both places causes dup-symbol
 -- errors (textual imports don't dedupe). Caller must load tls13 first.
 
+import "stdlib/tuple.rail"
 import "stdlib/aead.rail"
 import "stdlib/sha256.rail"
 import "stdlib/tls13.rail"
@@ -71,28 +72,22 @@ tls13_record_encrypt key iv seq real_type fragment frag_len =
   -- AEAD encrypt.
   let nonce = tls13_record_nonce iv seq
   let aead_result = aead_encrypt key nonce hdr 5 inner inner_len
-  let ct = arr_get aead_result 0
-  let tag = arr_get aead_result 1
+  let ct = t3_0 aead_result
+  let tag = t3_1 aead_result
   -- Assemble wire record: header || ct || tag.
   let wire_len = 5 + inner_len + 16
   let wire = arr_new wire_len 0
   let _ = sha_copy_bytes hdr wire 0 0 5
   let _ = sha_copy_bytes ct  wire 0 5 inner_len
   let _ = sha_copy_bytes tag wire 0 (5 + inner_len) 16
-  let result = arr_new 2 (dyn 0)
-  let _ = arr_set result 0 wire
-  let _ = arr_set result 1 wire_len
+  let result = (wire, wire_len)
   result
 
 -- ── Decrypt ───────────────────────────────────────────────────────────────
 
 rec_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 4 (dyn 0)
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 0
-  let _ = arr_set r 3 0
+  let r = (z, 0, 0, 0)
   r
 
 -- Scan the decrypted inner plaintext backwards from position (n-1) to find
@@ -124,8 +119,8 @@ tls13_record_decrypt key iv seq wire wire_len =
         let _ = sha_copy_bytes wire tag (5 + inner_len) 0 16
         let nonce = tls13_record_nonce iv seq
         let dec = aead_decrypt key nonce aad 5 ct inner_len tag
-        let pt = arr_get dec 0
-        let valid = arr_get dec 1
+        let pt = t3_0 dec
+        let valid = t3_1 dec
         if valid == 0 then rec_fail 0
         else
           let type_idx = rec_strip_pad pt (inner_len - 1)
@@ -134,10 +129,6 @@ tls13_record_decrypt key iv seq wire wire_len =
             let real_type = arr_get pt type_idx
             let frag = arr_new type_idx 0
             let _ = sha_copy_bytes pt frag 0 0 type_idx
-            let result = arr_new 4 0
-            let _ = arr_set result 0 frag
-            let _ = arr_set result 1 real_type
-            let _ = arr_set result 2 type_idx
-            let _ = arr_set result 3 1
+            let result = (frag, real_type, type_idx, 1)
             result
     else rec_fail 0
