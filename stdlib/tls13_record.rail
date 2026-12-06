@@ -79,7 +79,7 @@ tls13_record_encrypt key iv seq real_type fragment frag_len =
   let _ = sha_copy_bytes hdr wire 0 0 5
   let _ = sha_copy_bytes ct  wire 0 5 inner_len
   let _ = sha_copy_bytes tag wire 0 (5 + inner_len) 16
-  let result = arr_new 2 0
+  let result = arr_new 2 (dyn 0)
   let _ = arr_set result 0 wire
   let _ = arr_set result 1 wire_len
   result
@@ -88,7 +88,7 @@ tls13_record_encrypt key iv seq real_type fragment frag_len =
 
 rec_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 4 0
+  let r = arr_new 4 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 0
   let _ = arr_set r 2 0

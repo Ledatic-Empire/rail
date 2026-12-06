@@ -193,23 +193,22 @@ ea_ends_writeback s =
   else 0
 
 -- ============================================================================
--- Label table — flat list: [name, vaddr, name, vaddr, ...]
+-- Label table: a list of (name, vaddr) pairs
 -- ============================================================================
 
 lt_lookup name labels =
   if labels == [] then 0 - 1
   else
-    let n = head labels
-    let v = head (tail labels)
+    let (n, v) = head labels
     if n == name then v
-    else lt_lookup name (tail (tail labels))
+    else lt_lookup name (tail labels)
 
 -- ============================================================================
 -- Pass 1 — scan source.
 --
 -- Computes:
 --   text_size, data_size, bss_size   (in bytes)
---   labels (flat list: name, sec_id, byte_off_in_section, ...)
+--   labels (a list of (name, sec_id * 1000000000 + byte_off_in_section) pairs)
 --
 -- BSS reservations from .comm:  immediately advance bss_off by `size`,
 -- after aligning bss_off up to `align`.
@@ -332,7 +331,7 @@ ea_pass1 lines =
   ea_pass1_loop lines sec_text 0 0 0 []
 
 ea_pass1_loop lines cur_sec t_off d_off b_off labels =
-  if lines == [] then [t_off, d_off, b_off, labels]
+  if lines == [] then (t_off, d_off, b_off, labels)
   else
     let raw = head lines
     let line = ea_ltrim (ea_strip_comment raw)
@@ -362,14 +361,14 @@ ea_pass1_loop lines cur_sec t_off d_off b_off labels =
       let size = ea_imm (head (tail parts))
       let alignv = if (tail (tail parts)) == [] then 1 else ea_imm (head (tail (tail parts)))
       let aligned_b = ea_align_up b_off alignv
-      let new_labels = cons name (cons (sec_bss * 1000000000 + aligned_b) labels)
+      let new_labels = cons (name, sec_bss * 1000000000 + aligned_b) labels
       ea_pass1_loop (tail lines) cur_sec t_off d_off (aligned_b + size) new_labels
     else if kind == "label" then
       let name = ea_label_name line
       let off = if cur_sec == sec_text then t_off
                 else if cur_sec == sec_data then d_off
                 else b_off
-      let new_labels = cons name (cons (cur_sec * 1000000000 + off) labels)
+      let new_labels = cons (name, cur_sec * 1000000000 + off) labels
       ea_pass1_loop (tail lines) cur_sec t_off d_off b_off new_labels
     else if kind == "quad" || kind == "byte" || kind == "long" || kind == "ascii" || kind == "asciz" then
       let n = ea_data_bytes line
@@ -405,14 +404,13 @@ ea_resolve sec_off text_vaddr data_vaddr bss_vaddr =
   else if sec == sec_data then data_vaddr + off
   else bss_vaddr + off
 
--- Build a flat `name → vaddr` table from the encoded label list.
+-- Build the (name, vaddr) table from the encoded label list.
 ea_build_vaddr_map labels text_vaddr data_vaddr bss_vaddr =
   if labels == [] then []
   else
-    let n = head labels
-    let sec_off = head (tail labels)
+    let (n, sec_off) = head labels
     let vaddr = ea_resolve sec_off text_vaddr data_vaddr bss_vaddr
-    cons n (cons vaddr (ea_build_vaddr_map (tail (tail labels)) text_vaddr data_vaddr bss_vaddr))
+    cons (n, vaddr) (ea_build_vaddr_map (tail labels) text_vaddr data_vaddr bss_vaddr)
 
 -- ============================================================================
 -- Pass 2 — emit text bytes (and data bytes via a separate walk).

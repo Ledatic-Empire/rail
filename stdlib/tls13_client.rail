@@ -59,7 +59,7 @@ tcl_hash buf n = sha256_bytes buf n
 tcl_fail _ =
   let z = arr_new 32 0
   let zmsg = arr_new 0 0
-  let r = arr_new 6 0
+  let r = arr_new 6 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 z
   let _ = arr_set r 2 zmsg
@@ -149,7 +149,7 @@ tls13_client_handshake_offline client_priv client_hello_msg ch_len server_hello_
                   let _ = arr_set cf_msg 2 0
                   let _ = arr_set cf_msg 3 32
                   let _ = sha_copy_bytes client_vd cf_msg 0 4 32
-                  let result = arr_new 6 0
+                  let result = arr_new 6 (dyn 0)
                   let _ = arr_set result 0 c_ap
                   let _ = arr_set result 1 s_ap
                   let _ = arr_set result 2 cf_msg

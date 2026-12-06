@@ -9,6 +9,86 @@ and the program printed a wrong answer without an error.
 Those passes are gone. `tools/types.rail` infers types (Hindley-Milner with a `dyn` escape
 hatch, no annotations needed), and codegen reads its representation decisions from them.
 
+Since 2026-12-05 the same inference is a **gate**: a program whose types clash does not
+compile. The next section says what is refused, what is accepted and how a program says
+that a value is dynamically typed.
+
+## The type gate
+
+Every compile (`./rail_native file.rail`, `run`, `asm`, `linux`, `x86`, the suite and the
+self-compile) runs one round of inference over the program as written, imports included,
+and stops at the first set of clashes:
+
+```
+prog.rail:2:8: error: in main: argument 1 of `f "a"` is str but int is expected
+1 type error(s)
+```
+
+The position is the start of the expression the clash is in, in the file that holds it (an
+error inside an imported module names that module). `./rail_native types file.rail` prints
+every function's type and the same errors, and exits 1 when there are any.
+
+**Refused** (each is a test, t340 to t362 in the suite, with its line and column pinned):
+
+| the program | the message |
+|---|---|
+| a value of one type where a function, builtin or constructor field takes another | `argument 1 of ... is str but int is expected` |
+| `+ - * / %` or an ordering on values that are not numbers (or strings, for `+` and the orderings) | `mixes str and int`, `does arithmetic on bool`, `orders [int]` |
+| a parameter used as a number, whichever number, passed something else | `is str where a number is expected` |
+| a float where the callee's own type says int (`inc x = x + 1`, `inc 2.5`; `str_sub s 1.5 2`) | `is float but int is expected` |
+| `==` between two types that cannot be equal | `compares str with int (never equal)` |
+| a condition, a guard or a side of `&&` / `||` that is not a bool | `condition ... is str, not a bool` |
+| an `if` or `match` whose branches have different types | `else-branch ... is int where str is expected` |
+| a list literal or an array whose values have different types | `list element ...`, `stored value ...` |
+| an array index or length that is not an int, a non-array read as one | `index of ... is str, not an int` |
+| a call of something that is not a function, a closure given the wrong number of arguments | `calls a value of type int, not a function` |
+| a tuple pattern or a constructor pattern against another type | `is int, destructured as a 2-tuple` |
+
+**Accepted**, because the language defines it:
+
+- **Numbers promote.** An int is accepted where a float is expected: as an argument, a
+  constructor field, a branch of a merge, an operand. Where a function leaves a parameter
+  open (`add x y = x + y`) an int and a float may meet, as they may in `x + y` itself. The
+  other direction is an error: a float where the callee's own type says int.
+- **0 is null.** Any value may be compared with a literal `0` (`if arr_get a i == 0`), and
+  `arr_new n 0` says nothing about the element type. A stored `0` is an int.
+- **Strings concatenate with `+` and have an order** (`"abc" < "abd"`).
+- **An int is accepted as a condition** (`if n then ..`).
+
+**`dyn x` is how a program says a value is dynamically typed.** It is `x`, it compiles to
+nothing, and the checker reads it as `dyn`: accepted anywhere, and whatever is read out of
+it is `dyn` too. Nothing becomes `dyn` in silence any more; before the gate a list like
+`["num", 5]` and an array used as a record were quietly `[dyn]` and `arr dyn`.
+
+```rail
+let rec = arr_new 3 (dyn 0)        -- an array used as a record: its slots hold different types
+let v = ["num", dyn 5, "5"]        -- a tagged value: one element marked makes the list [dyn]
+let n = arr_get (dyn store) 2      -- a record that arrives as a parameter
+if pairs == [] then dyn "" else .. -- a lookup that answers "" whatever the table holds
+```
+
+**Declared types are parametric** (2026-12-06). A placeholder name among a type's fields is a
+parameter of the type, so `type Opt = | Some v | None` declares `Opt a`: `Some 3` is
+`Opt int`, a match on it binds `v` at `int`, and `unwrap : (Opt a, a) -> a`. What goes into a
+constructor is checked where it comes out (`unb (B "a") - 1` is refused). A field that
+holds its own type names it (`| Node Tree v Tree`); left as a placeholder it would make a
+type that contains itself, which is refused with that advice. A field type nothing declares
+(`| Node Tre int`) is refused. Section "Typed constructor fields" has the rest.
+
+**The boundaries, and what is checked at each.** A `foreign` function's parameters have no
+Rail types, so its arguments are only held to what C can take: a list, a tuple, a closure or
+a constructed value is refused. A channel, a fiber, a mutex and a counted block are `ptr`
+handles and are checked as such; what travels through a channel or comes back from a fiber
+(`recv`, `fiber_await`, `join_thread`) is `dyn`, because one channel carries any value.
+A field declared `dyn` (`| Box dyn`) is dynamic because it says so.
+
+**What it found the day it was switched on** (2026-12-05, every tracked `.rail` file):
+`tools/lsp_server.rail` named a parameter `json_str` and then called it (a string, called);
+`tools/test/ftell_read_smoke.rail` read the string `read_file_bytes` returns as an array
+and had died by signal since 2026-11-18; three drivers handed the assembler a list where it
+takes its label table; and 53 places in the stdlib built a record in an array without
+saying so, which are now marked `dyn` where the array is made.
+
 ```
 ./rail_native types program.rail
 ```
@@ -54,12 +134,13 @@ the checker says "this is only known at run time":
   `dyn` on the other is `dyn`. When an argument is passed, `dyn` is simply accepted. Using
   consistency for merges would let the first concrete type win and claim a type the value
   does not have.
-- **A list or array whose elements differ is `[dyn]` / `arr dyn`**, counted in the report as a
-  heterogeneous literal, not an error.
-- **An ADT field declared by a plain name is `dyn`** (`| Box v` declares nothing), and so is a
-  foreign argument, except that a foreign function returning `float` takes floats, because
-  codegen converts every argument of such a call to a double. A field that names a type is
-  that type (next section).
+- **A list or array whose elements differ is `[dyn]` / `arr dyn`** for codegen, and a type
+  error for the gate unless an element is marked `dyn` (an int beside a float is only
+  counted, in the report's "heterogeneous literals").
+- **A foreign argument is `dyn`**, except that a foreign function returning `float` takes
+  floats, because codegen converts every argument of such a call to a double. A constructor
+  field is `dyn` only when it is declared `dyn`; a placeholder name is a parameter of the
+  type and a type name is that type (next section).
 - **An array's element type is a variable that a store can widen.** A read returns that
   variable itself, not a copy of what it holds, so a value read before a store of another
   kind follows the array to `dyn`. An array handed to a function is checked both ways (the
@@ -76,7 +157,11 @@ the checker says "this is only known at run time":
 ## Typed constructor fields
 
 A field may name its type: `int`, `float`, `str`, `bool`, `dyn`, a type the program declares,
-`[t]` for a list of `t`, `(arr t)` for an array of `t`, or `(t1, t2)` for a tuple.
+`[t]` for a list of `t`, `(arr t)` for an array of `t`, or `(t1, t2)` for a tuple. Any other
+lowercase name is a parameter of the type being declared, the same parameter wherever the
+name repeats (`| Pair a a` holds two values of one type; `| MapNode key value Map Map` is
+`Map key value`). A type has at most 32 parameters; a use of another declared type inside a
+field says nothing about that type's parameters, so they are `dyn` there.
 
 ```rail
 type Expr = | Num int | Add Expr Expr | Neg Expr | Many [Expr] | Name str
@@ -88,10 +173,11 @@ eval e = match e
 
 infers `eval : Expr -> int`: a match binds each field at its declared type. Every construction
 is a flow into the fields' types, checked like an argument; one that passes another type is a
-type error, and the field falls back to `dyn` for codegen, so the program runs as before. A
-constructor named as a value (`map Num xs`) builds through a closure the checks cannot see, so
-its fields are forced to `dyn`. No declaration in the tree used type names as fields before
-this, so existing programs keep `dyn` fields.
+type error and the program is refused (since 2026-12-05; until then the field fell back to
+`dyn` and the program ran). A
+constructor named as a value (`map Some xs`), or given fewer arguments than it has fields,
+builds through a closure the checks cannot see: the arguments it is given are checked, the
+value it builds has `dyn` parameters, and for codegen its fields are forced to `dyn`.
 
 ## How codegen uses the types
 
@@ -169,9 +255,12 @@ Type errors are handled by the same check, since a clash is a bad flow.
    Codegen gives 3,204 of the compiler's 3,524 parameters (91%) and 1,499 of its 1,563 results
    a static representation; when phase C began it was 1,161 of 3,106 parameters (37%). Typing
    it found the defects fixed in #94 and #98 (CHANGELOG, Fixed).
-2. **Check.** Type errors in code that type-checks everywhere else become compile errors instead
-   of wrong answers or segfaults. Code that relies on dynamic idioms stays accepted until it
-   opts in.
+2. **Check: done (2026-12-05).** Type errors are compile errors (the type gate, above). Code
+   that relies on a dynamic idiom says so with `dyn`. Variables carry a class where an
+   operator needs a number without saying which (`x * x`), so `sq "ab"` is refused though
+   `sq : a -> a`. Declared types are parametric since 2026-12-06 (`Some v` is `Opt a`), so
+   what a constructor holds is checked. Still open: a program cannot write a type for a
+   function or for a foreign parameter, and a channel has no element type.
 3. **What types make possible.** Structural `==` on lists, tuples and ADTs (today it compares
    tag bytes), constructors as function values (today a crash), partial application, `show`
    on anything, float parameters through closures, and error messages that name types.

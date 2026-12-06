@@ -76,7 +76,7 @@ of 32767 and their negatives, in tail, comparison, and argument positions.
 | `div_mod_truncate` | `/` truncates toward zero; `%` takes the dividend's sign |
 | `split_single_char` | `split` uses only the first character of its delimiter |
 | `concat_in_let` | `++` is not an operator anywhere in Rail; strings concatenate with `+` or `join "" [..]`; since 2026-09-07 the parser says exactly that |
-| `head_on_string` | `head`/`tail` walk cons cells only; a string, tuple, or other heap object yields 0 / `[]` like an empty list (was SIGSEGV before 2026-09-07, t195) |
+| `head_on_string` | `head`/`tail` walk cons cells only; a string, tuple, or other heap object yields 0 / `[]` like an empty list (was SIGSEGV before 2026-09-07, t195). Since 2026-12-05 the type gate refuses `head "abc"` at compile time; the case reaches the run-time rule through `dyn` |
 
 Also: ints are 63-bit tagged (`n * 2 + 1`); overflow wraps at 63 bits, which
 `semantic.py` excludes by bounding values at 2^40. `head []` is 0 and `tail []`

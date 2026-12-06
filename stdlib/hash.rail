@@ -64,8 +64,9 @@ ht_has ht key =
   let i = ht_idx key
   ht_pair_exists (arr_get ht i) key
 
+-- a key that is absent reads as "", whatever the table holds: the result is dynamically typed
 ht_find_pair pairs key =
-  if length pairs == 0 then ""
+  if length pairs == 0 then dyn ""
   else
     let (k, v) = head pairs
     if k == key then v

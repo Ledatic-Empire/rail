@@ -124,7 +124,7 @@ hc_read_record fd =
 
 hc_rec_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 3 0
+  let r = arr_new 3 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 0
   let _ = arr_set r 2 0
@@ -180,7 +180,7 @@ hc_flight_append acc acc_len frag frag_len =
   let new_acc = arr_new new_len 0
   let _ = sha_copy_bytes acc new_acc 0 0 acc_len
   let _ = sha_copy_bytes frag new_acc 0 acc_len frag_len
-  let r = arr_new 2 0
+  let r = arr_new 2 (dyn 0)
   let _ = arr_set r 0 new_acc
   let _ = arr_set r 1 new_len
   r
@@ -218,7 +218,7 @@ hc_rsf_loop fd key iv seq acc acc_len =
 
 hc_rsf_err _ =
   let z = arr_new 0 0
-  let r = arr_new 2 0
+  let r = arr_new 2 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 (0 - 1)
   r
@@ -273,7 +273,7 @@ hc_exchange_hello fd ch_msg ch_msg_len priv =
 
 hc_xh_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 6 0
+  let r = arr_new 6 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 0
   let _ = arr_set r 2 z
@@ -295,7 +295,7 @@ hc_build_req host path =
                    eol]
   let n = length s
   let arr = string_to_bytes s
-  let r = arr_new 2 0
+  let r = arr_new 2 (dyn 0)
   let _ = arr_set r 0 arr
   let _ = arr_set r 1 n
   r
@@ -359,8 +359,8 @@ hc_copy_chunks buf chunks write_pos =
   if length chunks == 0 then 0
   else
     let pair = head chunks
-    let frag = arr_get pair 0
-    let flen = arr_get pair 1
+    let frag = arr_get (dyn pair) 0
+    let flen = arr_get (dyn pair) 1
     let _ = sha_copy_bytes frag buf 0 write_pos flen
     hc_copy_chunks buf (tail chunks) (write_pos + flen)
 
@@ -426,11 +426,11 @@ https_get_on_fd fd host path =
   else https_get_post_hello fd host path priv ch_msg ch_msg_len xh
 
 https_get_post_hello fd host path priv ch_msg ch_msg_len xh =
-  let sh_msg = arr_get xh 0
-  let sh_msg_len = arr_get xh 1
-  let s_hs_key = arr_get xh 2
-  let s_hs_iv = arr_get xh 3
-  let c_hs = arr_get xh 4
+  let sh_msg = arr_get (dyn xh) 0
+  let sh_msg_len = arr_get (dyn xh) 1
+  let s_hs_key = arr_get (dyn xh) 2
+  let s_hs_iv = arr_get (dyn xh) 3
+  let c_hs = arr_get (dyn xh) 4
   let flight = hc_read_server_flight fd s_hs_key s_hs_iv
   let fb = arr_get flight 0
   let fl = arr_get flight 1
@@ -503,7 +503,7 @@ https_parse_url url =
     let port =
       if colon < 0 then 443
       else hc_parse_int (str_sub host_port (colon + 1) (length host_port - colon - 1))
-    let r = arr_new 5 0
+    let r = arr_new 5 (dyn 0)
     let _ = arr_set r 0 host
     let _ = arr_set r 1 port
     let _ = arr_set r 2 path
@@ -512,7 +512,7 @@ https_parse_url url =
     r
 
 https_url_fail _ =
-  let r = arr_new 5 0
+  let r = arr_new 5 (dyn 0)
   let _ = arr_set r 0 ""
   let _ = arr_set r 1 0
   let _ = arr_set r 2 ""
@@ -538,7 +538,7 @@ hc_build_post host path ctype body hdrs =
                    body]
   let n = length s
   let arr = string_to_bytes s
-  let r = arr_new 2 0
+  let r = arr_new 2 (dyn 0)
   let _ = arr_set r 0 arr
   let _ = arr_set r 1 n
   r
@@ -571,11 +571,11 @@ https_post_on_fd fd host path ctype body hdrs =
   else https_post_post_hello fd host path ctype body hdrs priv ch_msg ch_msg_len xh
 
 https_post_post_hello fd host path ctype body hdrs priv ch_msg ch_msg_len xh =
-  let sh_msg = arr_get xh 0
-  let sh_msg_len = arr_get xh 1
-  let s_hs_key = arr_get xh 2
-  let s_hs_iv = arr_get xh 3
-  let c_hs = arr_get xh 4
+  let sh_msg = arr_get (dyn xh) 0
+  let sh_msg_len = arr_get (dyn xh) 1
+  let s_hs_key = arr_get (dyn xh) 2
+  let s_hs_iv = arr_get (dyn xh) 3
+  let c_hs = arr_get (dyn xh) 4
   let flight = hc_read_server_flight fd s_hs_key s_hs_iv
   let fb = arr_get flight 0
   let fl = arr_get flight 1
@@ -630,7 +630,7 @@ hc_build_put host path ctype body hdrs =
                    body]
   let n = length s
   let arr = string_to_bytes s
-  let r = arr_new 2 0
+  let r = arr_new 2 (dyn 0)
   let _ = arr_set r 0 arr
   let _ = arr_set r 1 n
   r
@@ -707,7 +707,7 @@ https_post_url_dispatch parts ctype body hdrs =
 --     pursue use case checks status before keeping the file.
 
 hc_stream_fail _ =
-  let r = arr_new 4 0
+  let r = arr_new 4 (dyn 0)
   let _ = arr_set r 0 0
   let _ = arr_set r 1 0
   let _ = arr_set r 2 ""
@@ -816,7 +816,7 @@ hc_rrh_loop fd key iv seq buf buf_len =
                 let body_init_len = new_len - body_off
                 let body_init_arr = arr_new body_init_len 0
                 let _ = sha_copy_bytes buf body_init_arr body_off 0 body_init_len
-                let r = arr_new 5 0
+                let r = arr_new 5 (dyn 0)
                 let _ = arr_set r 0 header_str
                 let _ = arr_set r 1 (seq + 1)
                 let _ = arr_set r 2 body_init_arr
@@ -826,7 +826,7 @@ hc_rrh_loop fd key iv seq buf buf_len =
 
 hc_rrh_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 5 0
+  let r = arr_new 5 (dyn 0)
   let _ = arr_set r 0 ""
   let _ = arr_set r 1 0
   let _ = arr_set r 2 z
@@ -850,7 +850,7 @@ hc_rrh_fail _ =
 --   [9] cbuf_size     allocated cbuf size
 
 hc_body_state_init sha_st fp cbuf cbuf_size chunked =
-  let st = arr_new 10 0
+  let st = arr_new 10 (dyn 0)
   let _ = arr_set st 0 chunked
   let _ = arr_set st 1 0
   let _ = arr_set st 2 0
@@ -903,22 +903,22 @@ hc_chunk_read_len frag off n body_state =
     if b == 13 then
       hc_chunk_read_len frag (off + 1) (n - 1) body_state
     else if b == 10 then
-      let acc = arr_get body_state 3
+      let acc = arr_get (dyn body_state) 3
       let semi = str_find ";" acc
       let clean = if semi < 0 then acc else str_sub acc 0 semi
       let chunk_len = hc_parse_hex_str clean
-      let _ = arr_set body_state 3 ""
-      let _ = arr_set body_state 2 chunk_len
+      let _ = arr_set (dyn body_state) 3 ""
+      let _ = arr_set (dyn body_state) 2 chunk_len
       if chunk_len == 0 then
-        let _ = arr_set body_state 1 3
+        let _ = arr_set (dyn body_state) 1 3
         0
       else
-        let _ = arr_set body_state 1 1
+        let _ = arr_set (dyn body_state) 1 1
         hc_emit_chunked_dispatch frag (off + 1) (n - 1) body_state
     else
-      let acc = arr_get body_state 3
+      let acc = arr_get (dyn body_state) 3
       let new_acc = join "" [acc, char_from_int b]
-      let _ = arr_set body_state 3 new_acc
+      let _ = arr_set (dyn body_state) 3 new_acc
       hc_chunk_read_len frag (off + 1) (n - 1) body_state
 
 hc_chunk_read_body frag off n body_state =
@@ -1016,11 +1016,11 @@ hc_stream_on_fd fd host path out_path =
   else hc_stream_post_hello fd host path priv ch_msg ch_msg_len xh out_path
 
 hc_stream_post_hello fd host path priv ch_msg ch_msg_len xh out_path =
-  let sh_msg = arr_get xh 0
-  let sh_msg_len = arr_get xh 1
-  let s_hs_key = arr_get xh 2
-  let s_hs_iv = arr_get xh 3
-  let c_hs = arr_get xh 4
+  let sh_msg = arr_get (dyn xh) 0
+  let sh_msg_len = arr_get (dyn xh) 1
+  let s_hs_key = arr_get (dyn xh) 2
+  let s_hs_iv = arr_get (dyn xh) 3
+  let c_hs = arr_get (dyn xh) 4
   let flight = hc_read_server_flight fd s_hs_key s_hs_iv
   let fb = arr_get flight 0
   let fl = arr_get flight 1
@@ -1082,7 +1082,7 @@ hc_stream_recv fd key iv out_path =
       let _ = free cbuf
       let bw = arr_get body_state 4
       let digest_hex = sha256_finalize_hex sha_st
-      let r = arr_new 4 0
+      let r = arr_new 4 (dyn 0)
       let _ = arr_set r 0 status
       let _ = arr_set r 1 bw
       let _ = arr_set r 2 digest_hex

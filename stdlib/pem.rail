@@ -63,7 +63,7 @@ pem_load_trust_store path =
   let sub_lens = arr_new n 0
   let spki_hashes = arr_new n 0
   let _ = pem_precompute certs lens sub_offs sub_lens spki_hashes n 0
-  let r = arr_new 7 0
+  let r = arr_new 7 (dyn 0)
   let _ = arr_set r 0 certs
   let _ = arr_set r 1 lens
   let _ = arr_set r 2 n
@@ -111,10 +111,12 @@ pem_decode_into certs lens blocks i n =
 -- loop is just a byte-equal comparison — no per-cert DER reparse.
 
 ts_find_by_subject store name_buf name_off name_len =
-  let certs = arr_get store 0
-  let n = arr_get store 2
-  let sub_offs = arr_get store 4
-  let sub_lens = arr_get store 5
+  -- the store is an array used as a record: its slots hold different types
+  let rec = dyn store
+  let certs = arr_get rec 0
+  let n = arr_get rec 2
+  let sub_offs = arr_get rec 4
+  let sub_lens = arr_get rec 5
   ts_find_loop certs n sub_offs sub_lens name_buf name_off name_len 0
 
 ts_find_loop certs n sub_offs sub_lens name_buf name_off name_len i =
@@ -133,8 +135,9 @@ ts_find_loop certs n sub_offs sub_lens name_buf name_off name_len i =
 -- GTS R4 presented with GlobalSign as its issuer) still terminate.
 
 ts_has_spki_hash store h32 =
-  let n = arr_get store 2
-  let hashes = arr_get store 6
+  let rec = dyn store
+  let n = arr_get rec 2
+  let hashes = arr_get rec 6
   ts_hsh_loop hashes n h32 0
 
 ts_hsh_loop hashes n target i =

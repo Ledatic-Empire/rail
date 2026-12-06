@@ -39,6 +39,12 @@ There are no block comments.
 
 ## Values and Types
 
+Types are inferred, never written, and checked: a program whose types clash is refused at
+compile time with `file:line:col: error: ...` (the type gate, `docs/TYPES.md`). An int is
+accepted where a float is expected. A value whose type is only known at run time is marked
+`dyn x` (a list that mixes types, an array used as a record). Declared types are parametric
+(`| Some v` declares `Option a`). A foreign function's arguments are held to what C can take.
+
 ### Integers
 
 63-bit signed integers (-4611686018427387904 to 4611686018427387903). Internally stored as tagged
@@ -140,7 +146,7 @@ User-defined sum types with constructors. Heap-allocated with tag 5.
 ```rail
 type Option = | Some x | None
 type Either = | Left a | Right b
-type Tree = | Leaf | Node val left right
+type Tree = | Leaf | Node val Tree Tree
 type Color = | Red | Green | Blue
 ```
 
@@ -159,8 +165,9 @@ tens = map (Pair 10) [1, 2]          -- [Pair 10 1, Pair 10 2]
 
 A field may declare its type: `int`, `float`, `str`, `bool`, `dyn`, the name of a type the
 program declares, `[t]` for a list of `t`, and in parentheses `(arr t)` for an array of `t` or
-`(t1, t2)` for a tuple. A field written as a plain name (`x`, `val` above) declares nothing and
-holds any value.
+`(t1, t2)` for a tuple. A field written as any other lowercase name (`x`, `val` above) is a
+parameter of the type: `Some 3` is an `Option` of int, and what a match takes out of it is an
+int. A field that holds the type itself names it (`Node val Tree Tree`).
 
 ```rail
 type Expr = | Num int | Add Expr Expr | Neg Expr | Seq [Expr] | Var str
@@ -168,8 +175,8 @@ type Expr = | Num int | Add Expr Expr | Neg Expr | Seq [Expr] | Var str
 
 A match binds a declared field at its type (`| Num n -> ...` makes `n` an int), so
 `rail types` infers `eval : Expr -> int` for an evaluator over `Expr` (see `docs/TYPES.md`).
-A construction that passes another type (`Num "x"`) is a type error `rail types` reports; the
-program still compiles and runs, with that field held generically.
+A construction that passes another type (`Num "x"`) is a type error and the program is refused
+(since 2026-12-05).
 
 ## Functions
 
@@ -350,7 +357,7 @@ Each arm starts with `|`, followed by a pattern, `->`, and the body expression.
 Match against ADT constructors:
 
 ```rail
-type Tree = | Leaf | Node val left right
+type Tree = | Leaf | Node val Tree Tree
 
 depth tree = match tree
   | Leaf -> 0
@@ -726,6 +733,6 @@ let result = map double (map triple [1, 2, 3])
 3. **Closure arity**: a lambda takes at most 15 parameters (x0..x14; x15 and x16 carry the
    closure and its code). Captures are unlimited.
 
-5. **No type inference**: The language is dynamically typed at the compilation level. Type annotations (like `i32 -> i32`) are parsed but ignored by the native compiler.
+5. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
 
 6. **No module system**: `import` is textual inclusion. Name collisions are not checked.

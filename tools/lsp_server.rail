@@ -294,8 +294,8 @@ get_nth xs n =
 
 -- ── LSP message handler ─────────────────────────────────────────────
 
-handle_message json_str =
-  let msg = parse_json json_str
+handle_message text =
+  let msg = parse_json text
   let method = json_str (json_get msg "method")
   let id_val = json_get msg "id"
   let id = if head id_val == "num" then show (head (tail id_val)) else "null"

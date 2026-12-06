@@ -37,7 +37,7 @@ poll_all_acc entries token results =
     let name = json_val entry "name"
     let host = json_val entry "host"
     let result = if length name > 0 then poll_node name host token else ""
-    let new_results = if length result > 0 then fold (\\acc x -> append acc [x]) results [result] else results
+    let new_results = if length result > 0 then fold (\acc x -> append acc [x]) results [result] else results
     poll_all_acc (tail entries) token new_results
 
 main =

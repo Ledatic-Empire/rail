@@ -2188,6 +2188,7 @@ import "stdlib/<name>.rail"
 
 ### `ht_find_pair pairs key`
 
+> a key that is absent reads as "", whatever the table holds: the result is dynamically typed
 
 ### `ht_pair_exists pairs key`
 

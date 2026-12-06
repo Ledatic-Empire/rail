@@ -2,6 +2,9 @@
 -- Import: import "stdlib/json.rail"
 -- Parses JSON strings into Rail values
 -- Representation: ["obj", pairs] | ["arr", items] | ["str", s] | ["num", n] | ["bool", b] | ["null"]
+-- A value is a list whose head is a tag and whose rest depends on the tag, so its type is only
+-- known at run time: every function that takes a value reads it as `dyn`, and what the
+-- accessors return (json_get, json_int, json_items) is `dyn` as well.
 
 import "stdlib/list.rail"
 
@@ -56,8 +59,8 @@ json_parse cs =
       (["str", s], rest)
     else if c == "[" then json_parse_array (tail ws) []
     else if c == "{" then json_parse_object (tail ws) []
-    else if c == "t" then (["bool", true], drop 4 ws)
-    else if c == "f" then (["bool", false], drop 5 ws)
+    else if c == "t" then (["bool", dyn true], drop 4 ws)
+    else if c == "f" then (["bool", dyn false], drop 5 ws)
     else if c == "n" then (["null"], drop 4 ws)
     else
       let (num_s, rest) = json_parse_num ws ""
@@ -67,7 +70,7 @@ json_parse cs =
       -- Keep the integer at index 1 (json_int / json_encode_num stay
       -- byte-for-byte compatible) and stash the raw token at index 2 so
       -- json_float can parse the full numeric lexeme without truncation.
-      (["num", json_str_to_int num_s, num_s], rest)
+      (["num", dyn (json_str_to_int num_s), num_s], rest)
 
 -- Pure-Rail string->int.  `to_int` is float-only and silently returns 0
 -- for plain integer strings.
@@ -88,21 +91,21 @@ json_str_to_int_acc cs acc sign =
 -- Parse JSON array elements
 json_parse_array cs acc =
   let ws = json_skip_ws cs
-  if ws == [] then (["arr", acc], [])
-  else if head ws == "]" then (["arr", reverse acc], tail ws)
+  if ws == [] then (["arr", dyn acc], [])
+  else if head ws == "]" then (["arr", dyn (reverse acc)], tail ws)
   else
     let (val, rest) = json_parse ws
     let ws2 = json_skip_ws rest
     if length ws2 > 0 then
       if head ws2 == "," then json_parse_array (tail ws2) (cons val acc)
       else json_parse_array ws2 (cons val acc)
-    else (["arr", reverse (cons val acc)], [])
+    else (["arr", dyn (reverse (cons val acc))], [])
 
 -- Parse JSON object key-value pairs
 json_parse_object cs acc =
   let ws = json_skip_ws cs
-  if ws == [] then (["obj", acc], [])
-  else if head ws == "}" then (["obj", reverse acc], tail ws)
+  if ws == [] then (["obj", dyn acc], [])
+  else if head ws == "}" then (["obj", dyn (reverse acc)], tail ws)
   else
     -- Parse key (must be string)
     let ws2 = if head ws == "\"" then tail ws else ws
@@ -118,7 +121,7 @@ json_parse_object cs acc =
     if length ws5 > 0 then
       if head ws5 == "," then json_parse_object (tail ws5) (cons pair acc)
       else json_parse_object ws5 (cons pair acc)
-    else (["obj", reverse (cons pair acc)], [])
+    else (["obj", dyn (reverse (cons pair acc))], [])
 
 -- Parse a JSON string, returns a JSON value
 parse_json str =
@@ -127,11 +130,11 @@ parse_json str =
 
 -- Get value from JSON object by key
 json_get obj key =
-  let pairs = head (tail obj)
+  let pairs = head (tail (dyn obj))
   json_lookup pairs key
 
 json_lookup pairs key =
-  if pairs == [] then ["null"]
+  if pairs == [] then dyn ["null"]
   else
     let (k, v) = head pairs
     if k == key then v
@@ -139,12 +142,14 @@ json_lookup pairs key =
 
 -- Get string value
 json_str val =
-  if head val == "str" then head (tail val)
+  let v = dyn val
+  if head v == "str" then head (tail v)
   else ""
 
 -- Get int value (truncated integer part of the number)
 json_int val =
-  if head val == "num" then head (tail val)
+  let v = dyn val
+  if head v == "num" then head (tail v)
   else 0
 
 -- Get float value.  Re-parses the raw numeric token captured at parse
@@ -152,8 +157,9 @@ json_int val =
 -- Falls back to the integer slot promoted to float for older two-element
 -- ["num", n] values.
 json_float val =
-  if head val == "num" then
-    let rest = tail val
+  let v = dyn val
+  if head v == "num" then
+    let rest = tail v
     let raw = tail rest
     if raw == [] then int_to_float (head rest)
     else parse_float (head raw)
@@ -161,7 +167,8 @@ json_float val =
 
 -- Get array items
 json_items val =
-  if head val == "arr" then head (tail val)
+  let v = dyn val
+  if head v == "arr" then head (tail v)
   else []
 
 -- Serialize JSON value to string.  Split into per-tag helpers because
@@ -169,13 +176,14 @@ json_items val =
 -- plus a multi-line lambda inside `map`, defeated the parser; flat
 -- helpers parse cleanly and read better anyway.
 json_encode val =
-  let tag = head val
-  if tag == "str" then json_encode_str val
-  else if tag == "num" then json_encode_num val
-  else if tag == "bool" then json_encode_bool val
+  let v = dyn val
+  let tag = head v
+  if tag == "str" then json_encode_str v
+  else if tag == "num" then json_encode_num v
+  else if tag == "bool" then json_encode_bool v
   else if tag == "null" then "null"
-  else if tag == "arr" then json_encode_arr val
-  else if tag == "obj" then json_encode_obj val
+  else if tag == "arr" then json_encode_arr v
+  else if tag == "obj" then json_encode_obj v
   else "null"
 
 -- A string goes out with its quote, backslash and control characters escaped (until
@@ -185,9 +193,10 @@ json_encode_str val = cat ["\"", json_escape (head (tail val)), "\""]
 -- A parsed number carries its source token at index 2; writing that back keeps 1.5 as 1.5.
 -- A number built by hand, ["num", n], is written from its integer.
 json_encode_num val =
-  let rest = tail (tail val)
-  if rest == [] then show (head (tail val))
-  else if head rest == "" then show (head (tail val))
+  let v = dyn val
+  let rest = tail (tail v)
+  if rest == [] then show (head (tail v))
+  else if head rest == "" then show (head (tail v))
   else head rest
 
 json_encode_bool val =

@@ -52,7 +52,7 @@ import "stdlib/https_strict.rail"
 
 hss_fail msg =
   let z = arr_new 0 0
-  let r = arr_new 12 0
+  let r = arr_new 12 (dyn 0)
   let _ = arr_set r 0 (0 - 1)
   let _ = arr_set r 1 z
   let _ = arr_set r 2 z
@@ -122,10 +122,10 @@ hss_open_after_flight fd host store strict priv ch_msg ch_msg_len sh_msg sh_msg_
     else hss_build_handle fd host c_hs fsm
 
 hss_build_handle fd host c_hs fsm =
-  let c_ap = arr_get fsm 0
-  let s_ap = arr_get fsm 1
-  let cf_msg = arr_get fsm 2
-  let cf_len = arr_get fsm 3
+  let c_ap = arr_get (dyn fsm) 0
+  let s_ap = arr_get (dyn fsm) 1
+  let cf_msg = arr_get (dyn fsm) 2
+  let cf_len = arr_get (dyn fsm) 3
   let c_hs_key = tls13_derive_key c_hs
   let c_hs_iv = tls13_derive_iv c_hs
   let c_ap_key = tls13_derive_key c_ap
@@ -137,7 +137,7 @@ hss_build_handle fd host c_hs fsm =
   let cf_rec = tls13_record_encrypt c_hs_key c_hs_iv 0 22 cf_msg cf_len
   let pending = arr_get cf_rec 0
   let pending_n = arr_get cf_rec 1
-  let s = arr_new 12 0
+  let s = arr_new 12 (dyn 0)
   let _ = arr_set s 0 fd
   let _ = arr_set s 1 c_ap_key
   let _ = arr_set s 2 c_ap_iv
@@ -402,7 +402,7 @@ hss_is_crlf buf n i =
 
 hss_recv_finalize chunks total seq ok =
   let buf = hss_chunks_to_buf chunks total
-  let r = arr_new 4 0
+  let r = arr_new 4 (dyn 0)
   let _ = arr_set r 0 buf
   let _ = arr_set r 1 total
   let _ = arr_set r 2 seq
@@ -430,8 +430,8 @@ hss_split_status_body buf total =
 
 hss_clear_pending s =
   let z = arr_new 0 0
-  let _ = arr_set s 10 z
-  let _ = arr_set s 11 0
+  let _ = arr_set (dyn s) 10 z
+  let _ = arr_set (dyn s) 11 0
   s
 
 hss_advance_seqs s new_c new_s =
@@ -440,30 +440,30 @@ hss_advance_seqs s new_c new_s =
   s
 
 hss_invalidate s msg =
-  let _ = arr_set s 7 0
-  let _ = arr_set s 8 msg
+  let _ = arr_set (dyn s) 7 0
+  let _ = arr_set (dyn s) 8 msg
   s
 
 -- ── Public request functions ──────────────────────────────────────────
 
 https_session_get s path =
-  if arr_get s 7 == 0 then (0, "session invalid", s)
-  else hss_issue s (hss_build_get (arr_get s 9) path)
+  if arr_get (dyn s) 7 == 0 then (0, "session invalid", s)
+  else hss_issue s (hss_build_get (arr_get (dyn s) 9) path)
 
 https_session_post s path ctype body hdrs =
-  if arr_get s 7 == 0 then (0, "session invalid", s)
-  else hss_issue s (hss_build_post (arr_get s 9) path ctype body hdrs)
+  if arr_get (dyn s) 7 == 0 then (0, "session invalid", s)
+  else hss_issue s (hss_build_post (arr_get (dyn s) 9) path ctype body hdrs)
 
 hss_issue s req_str =
-  let fd = arr_get s 0
-  let c_ap_key = arr_get s 1
-  let c_ap_iv = arr_get s 2
-  let s_ap_key = arr_get s 3
-  let s_ap_iv = arr_get s 4
-  let c_seq = arr_get s 5
-  let s_seq = arr_get s 6
-  let pending = arr_get s 10
-  let pending_n = arr_get s 11
+  let fd = arr_get (dyn s) 0
+  let c_ap_key = arr_get (dyn s) 1
+  let c_ap_iv = arr_get (dyn s) 2
+  let s_ap_key = arr_get (dyn s) 3
+  let s_ap_iv = arr_get (dyn s) 4
+  let c_seq = arr_get (dyn s) 5
+  let s_seq = arr_get (dyn s) 6
+  let pending = arr_get (dyn s) 10
+  let pending_n = arr_get (dyn s) 11
   let req_buf = string_to_bytes req_str
   let req_len = length req_str
   let app_rec = tls13_record_encrypt c_ap_key c_ap_iv c_seq 23 req_buf req_len
@@ -471,13 +471,13 @@ hss_issue s req_str =
   let wire_n = arr_get app_rec 1
   let _ = hss_send_one fd pending pending_n wire wire_n
   let _ = hss_clear_pending s
-  let _ = arr_set s 5 (c_seq + 1)
+  let _ = arr_set (dyn s) 5 (c_seq + 1)
   let rr = hss_recv fd s_ap_key s_ap_iv s_seq
   let buf = arr_get rr 0
   let total = arr_get rr 1
   let new_s_seq = arr_get rr 2
   let ok = arr_get rr 3
-  let _ = arr_set s 6 new_s_seq
+  let _ = arr_set (dyn s) 6 new_s_seq
   if ok == 0 then
     let _ = hss_invalidate s "response read failed"
     (0, "response read failed", s)

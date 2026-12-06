@@ -440,7 +440,7 @@ main =
 ## 14. Pattern Matching with Guards
 
 ```rail
-type Expr = | Num n | Add a b | Mul a b
+type Expr = | Num n | Add Expr Expr | Mul Expr Expr
 
 eval expr = match expr
   | Num n -> n

@@ -91,7 +91,7 @@ cv_extract_p256_pubkey cert cert_len =
             -- Uncompressed EC point: 0x04 || X(32) || Y(32). Skip 0x04.
             let _ = sha_copy_bytes cert x (pk_off + 1) 0 32
             let _ = sha_copy_bytes cert y (pk_off + 33) 0 32
-            let r = arr_new 3 0
+            let r = arr_new 3 (dyn 0)
             let _ = arr_set r 0 x
             let _ = arr_set r 1 y
             let _ = arr_set r 2 1
@@ -108,7 +108,7 @@ cv_check_p256_params cert params_off =
 
 cv_pk_fail _ =
   let z = arr_new 32 0
-  let r = arr_new 3 0
+  let r = arr_new 3 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 z
   let _ = arr_set r 2 0
@@ -326,7 +326,7 @@ cv_rsa_assemble cert nt et =
   let e_off = arr_get et 1
   let e_len = arr_get et 2
   let e_int = cv_read_int_be cert e_off e_len
-  let r = arr_new 4 0
+  let r = arr_new 4 (dyn 0)
   let _ = arr_set r 0 n_bytes
   let _ = arr_set r 1 n_len
   let _ = arr_set r 2 e_int
@@ -340,7 +340,7 @@ cv_rib_at buf off len acc =
 
 cv_rk_fail _ =
   let z = arr_new 0 0
-  let r = arr_new 4 0
+  let r = arr_new 4 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 0
   let _ = arr_set r 2 0

@@ -47,7 +47,7 @@ cvp384_extract_xy cert fields =
     let y = arr_new 48 0
     let _ = sha_copy_bytes cert x (pk_off + 1) 0 48
     let _ = sha_copy_bytes cert y (pk_off + 49) 0 48
-    let r = arr_new 3 0
+    let r = arr_new 3 (dyn 0)
     let _ = arr_set r 0 x
     let _ = arr_set r 1 y
     let _ = arr_set r 2 1
@@ -55,7 +55,7 @@ cvp384_extract_xy cert fields =
 
 cvp384_fail _ =
   let z = arr_new 48 0
-  let r = arr_new 3 0
+  let r = arr_new 3 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 z
   let _ = arr_set r 2 0

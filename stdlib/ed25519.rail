@@ -205,7 +205,7 @@ ed_build_point x y =
   let _ = x25519_gf_set1 Z
   let T = x25519_gf_new 0
   let _ = x25519_gf_mul T x y
-  let r = arr_new 5 0
+  let r = arr_new 5 (dyn 0)
   let _ = arr_set r 0 x
   let _ = arr_set r 1 y
   let _ = arr_set r 2 Z
@@ -215,7 +215,7 @@ ed_build_point x y =
 
 ed_decode_fail _ =
   let z = x25519_gf_new 0
-  let r = arr_new 5 0
+  let r = arr_new 5 (dyn 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 z
   let _ = arr_set r 2 z
@@ -277,7 +277,7 @@ ed_pow_bytes_iter out base e bit_total =
 -- Uses a = -1.
 
 ed_point_new _ =
-  let r = arr_new 5 0
+  let r = arr_new 5 (dyn 0)
   let _ = arr_set r 0 (x25519_gf_new 0)
   let _ = arr_set r 1 (x25519_gf_new 0)
   let _ = arr_set r 2 (x25519_gf_new 0)
@@ -356,7 +356,7 @@ ed_point_add out P Q =
   let _ = x25519_gf_mul (arr_get out 1) G H
   let _ = x25519_gf_mul (arr_get out 3) E H
   let _ = x25519_gf_mul (arr_get out 2) F G
-  let _ = arr_set out 4 1
+  let _ = arr_set (dyn out) 4 1
   out
 
 -- Scalar-mult: out = k*P where k is a LE byte array of len n_bytes.

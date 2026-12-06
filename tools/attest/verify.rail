@@ -109,7 +109,7 @@ dup_keys pairs =
     let (k, _) = head pairs
     if key_in (tail pairs) k == 1 then 1 else dup_keys (tail pairs)
 
-obj_dup v = if head v == "obj" then dup_keys (head (tail v)) else 0
+obj_dup v0 = let v = dyn v0 in if head v == "obj" then dup_keys (head (tail v)) else 0
 
 -- 1 when witness.version is absent or the plain integer 1; else 0.
 witness_version witness =
@@ -121,7 +121,8 @@ witness_version witness =
 
 -- 1 when the block names a post-quantum signature at all (either field), so a
 -- block with one of the two and not the other is judged, and fails.
-has_pq witness =
+has_pq witness0 =
+  let witness = dyn witness0
   if head witness != "obj" then 0
   else if key_in (head (tail witness)) "pq_sig" == 1 then 1
   else key_in (head (tail witness)) "pq_alg"

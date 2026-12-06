@@ -20,6 +20,13 @@ type Node =
   | NIf Node Node Node
   | NMatch Node [Arm]
   | NErr str str
+  | NAt int Node
+  | NSrc str Node
+
+-- NAt and NSrc exist only between the parser and the type gate. NAt carries where an
+-- expression starts (line * 4096 + column) and NSrc, at the root of an imported function's
+-- body, the file it came from; tools/types.rail reads both to place its errors. at_strip_decls
+-- removes them, and every other pass reads the stripped tree (pprog_ast returns it).
 
 -- a match arm: constructor (or `#int:5`, `#str:x`, `_`), the names it binds, the body, a guard
 type Arm = | Arm str [str] Node Guard
@@ -47,9 +54,17 @@ ast_is_err d = match d
 ast_flat n = match n
   | NApp f a -> ast_flat_app f a
   | NVar v -> (v, [])
+  -- a parenthesized head is no node of its own: `(f a) b` is `f a b` with or without positions
+  | NAt p x -> ast_flat x
+  | NSrc f x -> ast_flat x
   | _ -> ("_expr", [])
 ast_flat_app f a = let (nm, args) = ast_flat f in (nm, append args [a])
 ast_app_fn n = match n
+  | NApp f a -> ast_app_fn f
+  | NAt p x -> ast_app_fn_at n x
+  | NSrc f x -> ast_app_fn_at n x
+  | _ -> n
+ast_app_fn_at n x = match at_peel x
   | NApp f a -> ast_app_fn f
   | _ -> n
 -- `\a b -> e` is NLam a (NLam b e): the parameters and the innermost body
@@ -77,6 +92,8 @@ nd_tag n = match n
   | NIf c t e -> "?"
   | NMatch s arms -> "M"
   | NErr m p -> "E"
+  | NAt p n -> nd_tag n
+  | NSrc f n -> nd_tag n
 -- the string in first position: a literal's text, a variable's name, an operator, a lambda's
 -- parameter, a let's name, an error's message
 nd_s1 n = match n
@@ -169,6 +186,8 @@ ast_key n = match n
   | NIf c t e -> cat ["?", ast_key c, ast_key t, ast_key e]
   | NMatch s arms -> cat ["M", show (length arms), ast_key s, ast_key_arms arms]
   | NErr m p -> cat [ast_key_s "E" m, ast_key_s "p" p]
+  | NAt p n -> ast_key n
+  | NSrc f n -> ast_key n
 ast_key_s tag s = cat [tag, show (length s), ":", s]
 ast_keys ns = if ns == [] then "" else cat [ast_key (head ns), ast_keys (tail ns)]
 ast_key_ss ss = if ss == [] then "" else cat [ast_key_s "s" (head ss), ast_key_ss (tail ss)]
@@ -205,3 +224,48 @@ ast_decls_have_guard ds =
 ast_decl_has_guard d = match d
   | DFn n ps b -> ast_has_guard b
   | _ -> false
+
+-- ── positions (NAt, NSrc) ──
+-- the node under any position wrappers
+at_peel n = match n
+  | NAt p x -> at_peel x
+  | NSrc f x -> at_peel x
+  | _ -> n
+-- the position a node carries (0 when it has none)
+at_pos n = match n
+  | NAt p x -> p
+  | NSrc f x -> at_pos x
+  | _ -> 0
+at_strip n = match n
+  | NAt p x -> at_strip x
+  | NSrc f x -> at_strip x
+  | NOp o l r -> NOp o (at_strip l) (at_strip r)
+  | NApp f a -> NApp (at_strip f) (at_strip a)
+  | NLam p b -> NLam p (at_strip b)
+  | NList es -> NList (at_strip_l es)
+  | NTup es -> NTup (at_strip_l es)
+  | NLet x v b -> NLet x (at_strip v) (at_strip b)
+  | NLetTup xs v b -> NLetTup xs (at_strip v) (at_strip b)
+  | NIf c t e -> NIf (at_strip c) (at_strip t) (at_strip e)
+  | NMatch s arms -> NMatch (at_strip s) (at_strip_arms arms)
+  | _ -> n
+at_strip_l ns = if ns == [] then [] else cons (at_strip (head ns)) (at_strip_l (tail ns))
+at_strip_arms arms = if arms == [] then [] else cons (at_strip_arm (head arms)) (at_strip_arms (tail arms))
+at_strip_arm a = match a
+  | Arm c bs b g -> Arm c bs (at_strip b) (at_strip_guard g)
+at_strip_guard g = match g
+  | NoGuard -> NoGuard
+  | Guard n -> Guard (at_strip n)
+at_strip_decls ds = if ds == [] then [] else cons (at_strip_decl (head ds)) (at_strip_decls (tail ds))
+at_strip_decl d = match d
+  | DFn n ps b -> DFn n ps (at_strip b)
+  | _ -> d
+-- an imported file's functions carry its path at the root of their bodies (a function that
+-- already carries one came through a deeper import and keeps it)
+at_src_decls path ds = if ds == [] then [] else cons (at_src_decl path (head ds)) (at_src_decls path (tail ds))
+at_src_decl path d = match d
+  | DFn n ps b -> DFn n ps (at_src_node path b)
+  | _ -> d
+at_src_node path b = match b
+  | NSrc f x -> b
+  | _ -> NSrc path b
