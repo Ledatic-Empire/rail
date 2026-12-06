@@ -62,7 +62,10 @@ The comments marked PERF are load-bearing: every empty check is `== []`, never
 `length xs == 0`, because `length` walks the list and the self-compile tokenizes 551K
 characters. The two forms give identical tokens, so the fixed point did not move.
 
-Defined here: `is_digit`, `is_alpha`, `kw_list`, `tc`, `tc2`, `tc3`, `strip_nl_pp`, `tokenize`, `tokenize_with_pos`.
+A token is `(tag, text, position)`. The position (line * 4096 + column) is zipped in by
+`tok_zip` after the layout passes, so the parser can say where an expression starts.
+
+Defined here: `is_digit`, `is_alpha`, `kw_list`, `tc`, `tc2`, `tc3`, `strip_nl_pp`, `tokenize`, `tokenize_with_pos`, `tok_zip`.
 
 ## 2. Parser: tokens to the typed syntax tree
 
@@ -82,7 +85,14 @@ program: imports first, each resolved by `resolve_bare_import`, their declaratio
 ahead of the program's own by `import_merge`, which drops a declaration imported twice along
 two paths (a diamond) and keeps a genuinely different one so a real conflict still fails.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `pprog_ast`, `import_merge`.
+The parser has two products. `pprog_at` is the program with positions: `pe` wraps every
+expression it parses in `NAt` (the position of its first token), and an imported function's
+body carries `NSrc` (the file it came from). Only the type gate reads that tree.
+`pprog_ast` is the same program with the wrappers stripped (`at_strip_decls`,
+`tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
+is the proof that no wrapper reaches code generation.
+
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `pprog_ast`, `pprog_at`, `import_merge`.
 
 ## 3. Codegen support: names, literals, float classification
 
@@ -241,20 +251,19 @@ asks whether a name occurs free in a subtree. `opt_decls` applies `opt` to the p
 
 Defined here: `runtime_asm`, `uses_var`, `is_map_app`, `opt`, `opt_op`, `opt_fold`, `opt_app`, `opt_decls`.
 
-## 12. Checks: exhaustiveness, patterns, constructor values, type warnings, parse errors
+## 12. Checks: exhaustiveness, patterns, constructor values, parse errors
 
 Compile-time errors, each a count returned to `compile_checked` (section 13).
 `check_exhaustiveness` walks every `match` and names the constructors no arm covers
 (`build_ctor_siblings` gives each constructor its siblings); a non-exhaustive match is an
 error, not a warning. `check_patterns` rejects a pattern that names no declared
 constructor or the wrong number of fields. `ctor_values` rewrites a constructor used as a
-value (`map Some xs`) into a lambda. `tc_infer` and `tc_check_decls` are the older forward
-checker, which prints warnings (head of a non-list, arithmetic on a non-number, a wrong
-arity, a call of a non-function); the types that decide representation are
-`tools/types.rail`. `ce_decls` collects the parser's error nodes and `report_errors`
+value (`map Some xs`) into a lambda. Types are checked by the type gate (section 13,
+`tools/types.rail`); the forward checker that printed warnings here was removed on
+2026-12-05. `ce_decls` collects the parser's error nodes and `report_errors`
 prints them as `file:line:col: error: message`.
 
-Defined here: `build_ctor_siblings`, `check_match_exhaustive`, `check_exhaustiveness`, `check_patterns`, `ctor_values`, `tc_infer`, `tc_check_decls`, `ce_node`, `ce_decls`, `report_errors`.
+Defined here: `build_ctor_siblings`, `check_match_exhaustive`, `check_exhaustiveness`, `check_patterns`, `ctor_values`, `ce_node`, `ce_decls`, `report_errors`.
 
 ## 13. Program drivers: compile_checked and build
 
@@ -266,16 +275,24 @@ from the other. `compile_checked` runs `inject_parse_float` (the text of
 `tools/decimal64.rail` is added, as an import would be, to a program that names
 `parse_float`), then `ctor_values`, `opt_decls`, `get_arities`, the three error checks
 and `check_arities` (a direct call must pass exactly the declared count; Rail has no
-currying), then `tc_check_decls`, then `compile_funcs`, and concatenates the header, the
+currying), then `type_gate`, then `compile_funcs`, and concatenates the header, the
 functions, `runtime_asm`, `rt_data`, the constructor tables and the GC descriptor table
 into one assembly string.
+
+`type_gate` is the type checker's door (2026-12-05). It hands the program as parsed, with
+positions, to `hm_type_errors` (`tools/types.rail`): one round of inference over what the
+programmer wrote, before the optimizer and before any synthesized function joins the
+program. Every clash between two concrete types is printed as `file:line:col: error: in
+<fn>: <what>` and the build stops. The rules are in [TYPES.md](TYPES.md). `dyn_erase_decls`
+then removes each `dyn x` (the marker for a dynamically typed value) after `get_arities`
+has read it, so the code generators never see one. The x86-64 driver calls the same gate.
 
 `build` is the one link path: the assembly goes to a mktemp path and `lk_link_file`
 assembles, lays out, binds, signs and writes the Mach-O at the requested prefix. On a Linux
 host it goes through `build_native_linux` instead. `trim` and `strip_trailing_ws` tidy
 shell results.
 
-Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_native_linux`, `trim`, `strip_trailing_ws`.
+Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_native_linux`, `trim`, `strip_trailing_ws`.
 
 ## 14. Test harness: the suite
 

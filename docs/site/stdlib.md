@@ -1646,6 +1646,15 @@ import "stdlib/<name>.rail"
 ### `ed_decode_sign_and_build x y sign_bit`
 
 
+### `ed_flag v`
+
+> A point is five arrays: X, Y, Z, T (field elements, written in place) and a one-cell array
+> that holds 1 for a decoded point and 0 for a failed decode. Until 2026-12-06 the fifth slot
+> held the int itself, which made the point an array of two types.
+
+### `ed_flag_of p`
+
+
 ### `ed_build_point x y`
 
 
@@ -2186,6 +2195,15 @@ import "stdlib/<name>.rail"
 ### `ht_has ht key`
 
 
+### `ht_get_or ht key dflt`
+
+> ht_get answers "" for an absent key, so it is for tables of strings; a table of any other
+> type is read with ht_get_or, which takes the answer for an absent key (2026-12-06: until
+> then ht_get was used on tables of ints too and the "" was a string among them).
+
+### `ht_find_pair_or pairs key dflt`
+
+
 ### `ht_find_pair pairs key`
 
 
@@ -2558,6 +2576,27 @@ import "stdlib/<name>.rail"
 
 ### `hc_body_state_init sha_st fp cbuf cbuf_size chunked`
 
+> The state is a tuple: the ints by the indices above (in an int array, written in place), a
+> one-cell array for len_acc, the sha256 state and the C buffer. Until 2026-12-06 it was one
+> array of ten slots of four types.
+
+### `hc_bs_int st k`
+
+
+### `hc_bs_set_int st k v`
+
+
+### `hc_bs_acc st`
+
+
+### `hc_bs_set_acc st v`
+
+
+### `hc_bs_sha st`
+
+
+### `hc_bs_cbuf st`
+
 
 ### `hc_emit_raw_bulk frag off n body_state`
 
@@ -2604,6 +2643,30 @@ import "stdlib/<name>.rail"
 
 
 ## `stdlib/https_session.rail`
+
+### `hss_new _`
+
+> A session is three arrays indexed alike by the slot numbers above: the ints (fd, the two
+> sequence numbers, valid, pending_n), the byte arrays (the four keys and IVs, pending) and
+> the strings (err, host). Until 2026-12-06 it was one array of twelve slots of three types.
+
+### `hss_i s k`
+
+
+### `hss_set_i s k v`
+
+
+### `hss_a s k`
+
+
+### `hss_set_a s k v`
+
+
+### `hss_s s k`
+
+
+### `hss_set_s s k v`
+
 
 ### `hss_fail msg`
 
@@ -2865,7 +2928,8 @@ import "stdlib/<name>.rail"
 
 ### `json_get obj key`
 
-> Get value from JSON object by key
+> Get value from JSON object by key (JNull for an absent key, and for a value that is not
+> an object)
 
 ### `json_lookup pairs key`
 
@@ -2878,47 +2942,42 @@ import "stdlib/<name>.rail"
 
 > Get int value (truncated integer part of the number)
 
+### `json_num_text val`
+
+> A number's source text ("" for any other value, and for a number built by hand)
+
 ### `json_float val`
 
 > Get float value.  Re-parses the raw numeric token captured at parse
 > time, so fractional/exponent fields ("0.0003", "1.5", "1e5") survive.
-> Falls back to the integer slot promoted to float for older two-element
-> ["num", n] values.
+> A number built by hand (JNum n "") is its integer promoted to float.
 
 ### `json_items val`
 
 > Get array items
 
-### `json_encode val`
+### `json_kind val`
 
-> Serialize JSON value to string.  Split into per-tag helpers because
-> a single `if/then/else` chain with let-bindings under several arms,
-> plus a multi-line lambda inside `map`, defeated the parser; flat
-> helpers parse cleanly and read better anyway.
+> What kind of value this is: "obj" "arr" "str" "num" "bool" "null"
+
+### `json_pairs val`
+
+> an object's pairs, in order ([] for any other value)
+
+### `json_bool val`
+
 
 ### `json_escape s`
 
 > A string goes out with its quote, backslash and control characters escaped (until
 > 2026-11-18 it went out raw, so a quote inside a value produced text no parser reads back).
 
-### `json_encode_str val`
+### `json_encode val`
 
-
-### `json_encode_num val`
-
-> A parsed number carries its source token at index 2; writing that back keeps 1.5 as 1.5.
-> A number built by hand, ["num", n], is written from its integer.
-
-### `json_encode_bool val`
-
-
-### `json_encode_arr val`
-
+> Serialize a JSON value to a string. A parsed number is written from its source token, which
+> keeps 1.5 as 1.5; a number built by hand is written from its integer.
 
 ### `json_encode_pair p`
-
-
-### `json_encode_obj val`
 
 
 
@@ -4239,7 +4298,7 @@ import "stdlib/<name>.rail"
 
 ### `par_parse_all_loop chunks acc`
 
-> Parse the driver's aggregated output into a list of [ec, out] pairs.
+> Parse the driver's aggregated output into a list of (ec, out) pairs.
 
 ### `par_parse_all text n`
 
@@ -4275,6 +4334,10 @@ import "stdlib/<name>.rail"
 
 > Cap the trust store at this many certs. macOS /etc/ssl/cert.pem is
 > ~170 entries, so 256 is comfortable headroom.
+
+### `pem_empty_trust_store _`
+
+> a store with no roots (and marked not loaded), for a caller that does no chain check
 
 ### `pem_load_trust_store path`
 
@@ -5290,6 +5353,20 @@ import "stdlib/<name>.rail"
 
 ### `sh_scan_new _`
 
+> The state is a pair: a one-cell array holding the share, and the flags (index 1 saw
+> version 1.3, 2 well formed, 3 saw key_share; index 0 is unused so the numbers above hold).
+
+### `sh_st_share r`
+
+
+### `sh_st_set_share r v`
+
+
+### `sh_st_flag r k`
+
+
+### `sh_st_set_flag r k v`
+
 
 ### `sh_scan_bad r`
 
@@ -5460,6 +5537,90 @@ import "stdlib/<name>.rail"
 > Save a vocab to disk as a single file: one character per line.
 > The vocab is regenerable from the corpus via build_vocab, so saving
 > is optional — useful only when the corpus itself is not stored.
+
+
+## `stdlib/tuple.rail`
+
+### `t2_0 t`
+
+
+### `t2_1 t`
+
+
+### `t3_0 t`
+
+
+### `t3_1 t`
+
+
+### `t3_2 t`
+
+
+### `t4_0 t`
+
+
+### `t4_1 t`
+
+
+### `t4_2 t`
+
+
+### `t4_3 t`
+
+
+### `t5_0 t`
+
+
+### `t5_1 t`
+
+
+### `t5_2 t`
+
+
+### `t5_3 t`
+
+
+### `t5_4 t`
+
+
+### `t6_0 t`
+
+
+### `t6_1 t`
+
+
+### `t6_2 t`
+
+
+### `t6_3 t`
+
+
+### `t6_4 t`
+
+
+### `t6_5 t`
+
+
+### `t7_0 t`
+
+
+### `t7_1 t`
+
+
+### `t7_2 t`
+
+
+### `t7_3 t`
+
+
+### `t7_4 t`
+
+
+### `t7_5 t`
+
+
+### `t7_6 t`
+
 
 
 ## `stdlib/x25519.rail`

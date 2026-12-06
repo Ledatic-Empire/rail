@@ -3,7 +3,7 @@
 -- Demonstrates: ADTs (type), pattern matching (match), recursive evaluation,
 --               nested constructors
 
-type Expr = | Num x | Add a b | Mul a b | Neg a
+type Expr = | Num x | Add Expr Expr | Mul Expr Expr | Neg Expr
 
 eval e = match e
   | Num x -> x

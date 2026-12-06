@@ -18,6 +18,8 @@
 -- they don't collide. This avoids the Rail import-diamond pitfall
 -- where transitively including bytes.rail twice would duplicate every
 -- symbol via textual re-emit.
+-- the records this module returns are tuples; tN_K reads field K of an N-tuple
+import "stdlib/tuple.rail"
 import "stdlib/chacha20.rail"
 import "stdlib/poly1305.rail"
 
@@ -92,10 +94,7 @@ aead_encrypt key nonce aad aad_len pt pt_len =
   let mac_len = aead_mac_input_len aad_len pt_len
   let mac_in = aead_build_mac_input aad aad_len ct pt_len
   let tag = poly1305_mac pk mac_in mac_len
-  let result = arr_new 3 0
-  let _ = arr_set result 0 ct
-  let _ = arr_set result 1 tag
-  let _ = arr_set result 2 pt_len
+  let result = (ct, tag, pt_len)
   result
 
 -- ── Decrypt (with tag verification) ───────────────────────────────────────
@@ -121,8 +120,5 @@ aead_decrypt key nonce aad aad_len ct ct_len tag =
   let expected = poly1305_mac pk mac_in mac_len
   let valid = aead_tags_match tag expected
   let pt = chacha20_encrypt key nonce 1 ct ct_len
-  let result = arr_new 3 0
-  let _ = arr_set result 0 pt
-  let _ = arr_set result 1 valid
-  let _ = arr_set result 2 ct_len
+  let result = (pt, valid, ct_len)
   result

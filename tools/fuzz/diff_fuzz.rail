@@ -86,20 +86,20 @@ rand_in s lo hi =
 type Expr =
   | Lit n
   | Var nm
-  | Add l r
-  | Sub l r
-  | Mul l r
-  | Div l r
-  | Mod l r
-  | Let nm bound body
-  | IfLt ll lr te ee
+  | Add Expr Expr
+  | Sub Expr Expr
+  | Mul Expr Expr
+  | Div Expr Expr
+  | Mod Expr Expr
+  | Let nm Expr Expr
+  | IfLt Expr Expr Expr Expr
   | FLit f
-  | FAdd l r
-  | FSub l r
-  | FMul l r
-  | FDiv l r
-  | FIfLt ll lr te ee
-  | UCall fnm args
+  | FAdd Expr Expr
+  | FSub Expr Expr
+  | FMul Expr Expr
+  | FDiv Expr Expr
+  | FIfLt Expr Expr Expr Expr
+  | UCall fnm [Expr]
   | StdLen xs
   | StdHead xs
   | StdSumFold xs

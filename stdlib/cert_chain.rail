@@ -16,6 +16,7 @@
 --   cc_walk_chain store certs lens count -> 1/0
 
 -- The modules whose names this one uses (2026-10-30): it compiles when imported alone.
+import "stdlib/tuple.rail"
 import "stdlib/asn1.rail"
 import "stdlib/pem.rail"
 import "stdlib/sha256.rail"
@@ -65,8 +66,9 @@ cc_check_issuer store certs lens count i cur cur_len =
     else cc_try_inter store certs lens count i cur cur_len
 
 cc_verify_against_root store cur cur_len ridx =
-  let store_certs = arr_get store 0
-  let store_lens = arr_get store 1
+  let rec = store
+  let store_certs = t7_0 rec
+  let store_lens = t7_1 rec
   let root = arr_get store_certs ridx
   let root_len = arr_get store_lens ridx
   -- A trust anchor outside its own validity window does not anchor (2026-11-19). Until then the

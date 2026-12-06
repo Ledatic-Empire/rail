@@ -270,6 +270,22 @@ A top-level definition whose name is a builtin's (`range a b = ...`) is a compil
 2026-11-18 it compiled and every call still reached the builtin. The one exception is the
 `cat` helper many programs carry (`cat xs = join "" xs`), which is the builtin's own meaning.
 
+### `dyn`
+
+`dyn x` is `x`, read by the type checker as dynamically typed from there on. It compiles to
+nothing. The compiler refuses a program whose types clash (docs/TYPES.md); `dyn` is how a
+program says that a value's type is only known when it runs: a list that mixes tags and
+payloads, an array used as a record, a lookup that answers `""` for a missing key.
+
+```rail
+let rec = dyn store          -- an array whose slots hold different types
+let n = arr_get rec 2        -- an int here
+let certs = arr_get rec 0    -- an array there
+```
+
+Whatever is read out of a `dyn` value is `dyn` too, and a `dyn` value is accepted anywhere, so
+nothing downstream of it is checked until it meets a typed slot.
+
 ### `error`, `is_error`, `err_msg`, `try`
 
 `error "msg"` makes an error value. Outside `try` it does not stop the program at once: the

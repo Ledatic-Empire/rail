@@ -15,6 +15,7 @@
 -- ── PEM block iterator ────────────────────────────────────────────
 
 -- The modules whose names this one uses (2026-10-30): it compiles when imported alone.
+import "stdlib/tuple.rail"
 import "stdlib/asn1.rail"
 import "stdlib/b64.rail"
 import "stdlib/sha256.rail"
@@ -46,6 +47,9 @@ pem_extract_loop s acc =
 -- ~170 entries, so 256 is comfortable headroom.
 pem_max_certs _ = 256
 
+-- a store with no roots (and marked not loaded), for a caller that does no chain check
+pem_empty_trust_store _ = (arr_new 0 (arr_new 0 0), arr_new 0 0, 0, 0, arr_new 0 0, arr_new 0 0, arr_new 0 (arr_new 0 0))
+
 pem_load_trust_store path =
   let s = read_file path
   let blocks = pem_extract_blocks s
@@ -63,14 +67,7 @@ pem_load_trust_store path =
   let sub_lens = arr_new n 0
   let spki_hashes = arr_new n 0
   let _ = pem_precompute certs lens sub_offs sub_lens spki_hashes n 0
-  let r = arr_new 7 0
-  let _ = arr_set r 0 certs
-  let _ = arr_set r 1 lens
-  let _ = arr_set r 2 n
-  let _ = arr_set r 3 1
-  let _ = arr_set r 4 sub_offs
-  let _ = arr_set r 5 sub_lens
-  let _ = arr_set r 6 spki_hashes
+  let r = (certs, lens, n, 1, sub_offs, sub_lens, spki_hashes)
   r
 
 pem_precompute certs lens sub_offs sub_lens spki_hashes n i =
@@ -100,8 +97,8 @@ pem_decode_into certs lens blocks i n =
   else
     let b64s = head blocks
     let dec = b64_decode_to_arr b64s
-    let _ = arr_set certs i (arr_get dec 0)
-    let _ = arr_set lens i (arr_get dec 1)
+    let _ = arr_set certs i (t2_0 dec)
+    let _ = arr_set lens i (t2_1 dec)
     pem_decode_into certs lens (tail blocks) (i + 1) n
 
 -- ── Subject lookup ─────────────────────────────────────────────────
@@ -111,10 +108,12 @@ pem_decode_into certs lens blocks i n =
 -- loop is just a byte-equal comparison — no per-cert DER reparse.
 
 ts_find_by_subject store name_buf name_off name_len =
-  let certs = arr_get store 0
-  let n = arr_get store 2
-  let sub_offs = arr_get store 4
-  let sub_lens = arr_get store 5
+  -- the store is an array used as a record: its slots hold different types
+  let rec = store
+  let certs = t7_0 rec
+  let n = t7_2 rec
+  let sub_offs = t7_4 rec
+  let sub_lens = t7_5 rec
   ts_find_loop certs n sub_offs sub_lens name_buf name_off name_len 0
 
 ts_find_loop certs n sub_offs sub_lens name_buf name_off name_len i =
@@ -133,8 +132,9 @@ ts_find_loop certs n sub_offs sub_lens name_buf name_off name_len i =
 -- GTS R4 presented with GlobalSign as its issuer) still terminate.
 
 ts_has_spki_hash store h32 =
-  let n = arr_get store 2
-  let hashes = arr_get store 6
+  let rec = store
+  let n = t7_2 rec
+  let hashes = t7_6 rec
   ts_hsh_loop hashes n h32 0
 
 ts_hsh_loop hashes n target i =

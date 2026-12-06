@@ -43,15 +43,19 @@ type Ty =
   | TArr Ty
   | TTup [Ty]
   | TFn [Ty] Ty
-  | TAdt str
+  | TAdt str [Ty]
   | TClash
   | TNone
 
 -- a generalized fn (its quantified variables, its type, its index; -1 for a foreign fn), or
 -- one whose group is being inferred
 type Scheme = | Forall [int] Ty int | Mono Ty int | NoScheme
--- a constructor: its type's name, its fields' declared types, its number
-type Ctor = | Ctor str [Ty] int | NoCtor
+-- a constructor: its type's name, its fields' declared types, its number, and how many
+-- parameters its type has. A declared type is parametric: each placeholder name among its
+-- fields (`| Some v`, `| Pair a b`) is a parameter, written in the field types as the
+-- variables 0 .. np-1, which every use of a constructor replaces with fresh ones
+-- (hm_ctor_inst). `Some 3` is `Opt int`.
+type Ctor = | Ctor str [Ty] int int | NoCtor
 -- an argument's flow into a parameter: callee kind ("u" user fn, "b" builtin whose result
 -- depends on its arguments, "k" one whose result is fixed, "c" closure, "f" constructor),
 -- callee index, call site, argument index, parameter type, argument type, enclosing fn
@@ -71,36 +75,44 @@ type BodyRec = | BodyRec int Ty Ty
 -- the count of forced items, the number of call sites and of lambdas
 type Forces = | Forces (arr [int]) (arr int) (arr int) (arr int) (arr [int]) int int int
 -- bindings of type variables (TNone = unbound), their owners, counters, the current fn's name,
--- errors, flows, events, body records, the round's forces, the user fns, their types
-type Store = | Store (arr Ty) (arr [int]) (arr int) (arr str) (arr [str]) (arr [Flow]) (arr [Event]) (arr [BodyRec]) (arr Forces) (arr Decl) (arr Ty)
+-- errors, flows, events, body records, the round's forces, the user fns, their types, and the
+-- class of each type variable (0 any type, 1 a number, 2 a number or a string)
+type Store = | Store (arr Ty) (arr [int]) (arr int) (arr str) (arr [str]) (arr [Flow]) (arr [Event]) (arr [BodyRec]) (arr Forces) (arr Decl) (arr Ty) (arr int)
 
 -- ── the store ──
 -- counters: 0 next var id, 1 heterogeneous count, 2 call-site counter, 3 lambda counter,
--- 4 bad flows nothing owns, 5 current fn index, 6 user fn count, 7 constructor count
+-- 4 bad flows nothing owns, 5 current fn index, 6 user fn count, 7 constructor count,
+-- 8 the position of the expression being inferred (line * 4096 + column, 0 unknown),
+-- 9 set when a variable that must be a number was bound to something else and nobody has
+-- reported it yet.
+-- names: 0 the current fn, 1 the file its body came from ("" = the program's own file),
+-- 2 the program's file, 3 what the unreported binding of counter 9 was
 hm_cap = 400000
 hm_base = 32
 hm_binds st = match st
-  | Store b o n nm e f v bd fc fa ft -> b
+  | Store b o n nm e f v bd fc fa ft cl -> b
 hm_owners_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> o
+  | Store b o n nm e f v bd fc fa ft cl -> o
 hm_ints st = match st
-  | Store b o n nm e f v bd fc fa ft -> n
+  | Store b o n nm e f v bd fc fa ft cl -> n
 hm_name_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> nm
+  | Store b o n nm e f v bd fc fa ft cl -> nm
 hm_errs_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> e
+  | Store b o n nm e f v bd fc fa ft cl -> e
 hm_flows_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> f
+  | Store b o n nm e f v bd fc fa ft cl -> f
 hm_events_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> v
+  | Store b o n nm e f v bd fc fa ft cl -> v
 hm_bodies_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> bd
+  | Store b o n nm e f v bd fc fa ft cl -> bd
 hm_forces_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> fc
+  | Store b o n nm e f v bd fc fa ft cl -> fc
 hm_fns_a st = match st
-  | Store b o n nm e f v bd fc fa ft -> fa
+  | Store b o n nm e f v bd fc fa ft cl -> fa
 hm_fntys st = match st
-  | Store b o n nm e f v bd fc fa ft -> ft
+  | Store b o n nm e f v bd fc fa ft cl -> ft
+hm_cls_a st = match st
+  | Store b o n nm e f v bd fc fa ft cl -> cl
 
 hm_int st i = arr_get (hm_ints st) i
 hm_set_int st i v = arr_set (hm_ints st) i v
@@ -113,13 +125,16 @@ hm_fn_count st = hm_int st 6
 hm_ctor_count st = hm_int st 7
 
 hm_new_store _ =
-  let st = Store (arr_new hm_cap TNone) (arr_new hm_cap []) (arr_new 8 0) (arr_new 1 "") (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 (hm_no_forces 0)) (arr_new 1 (DErr "" "")) (arr_new 1 TNone)
+  let st = Store (arr_new hm_cap TNone) (arr_new hm_cap []) (arr_new 12 0) (arr_new 4 "") (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 (hm_no_forces 0)) (arr_new 1 (DErr "" "")) (arr_new 1 TNone) (arr_new hm_cap 0)
   let _ = hm_reset st
   st
 hm_reset st =
   let _ = hm_set_int st 0 hm_base
   let _ = arr_set (hm_errs_a st) 0 []
   let _ = arr_set (hm_name_a st) 0 ""
+  let _ = arr_set (hm_name_a st) 1 ""
+  let _ = hm_set_int st 8 0
+  let _ = hm_set_int st 9 0
   let _ = hm_set_int st 1 0
   let _ = arr_set (hm_flows_a st) 0 []
   let _ = arr_set (hm_events_a st) 0 []
@@ -136,6 +151,7 @@ hm_fresh st =
     let _ = hm_set_int st 0 (n + 1)
     let _ = arr_set (hm_binds st) n TNone
     let _ = arr_set (hm_owners_a st) n []
+    let _ = arr_set (hm_cls_a st) n 0
     TVar n
 -- an owner code: 4k+1 is lambda k's parameters, 4k+2 the result of call site k (an arr_new),
 -- 0 - (fi * 64 + i + 1) parameter i of user fn fi (constructor fields have no variables to own:
@@ -151,7 +167,44 @@ hm_owners st id = arr_get (hm_owners_a st) id
 hm_binding st id = arr_get (hm_binds st) id
 hm_set_binding st id t = arr_set (hm_binds st) id t
 
-hm_err st msg = let _ = arr_set (hm_errs_a st) 0 (cons (cat ["in ", arr_get (hm_name_a st) 0, ": ", msg]) (hm_errors st)) in 0
+-- an error, placed: file:line:col: error: in <fn>: <what>
+hm_err st msg =
+  let _ = hm_set_int st 9 0
+  let _ = arr_set (hm_errs_a st) 0 (cons (cat [hm_where st, "error: in ", arr_get (hm_name_a st) 0, ": ", msg]) (hm_errors st))
+  0
+
+-- ── classes: a variable that must be a number, or a number or a string ──
+-- `x - 1`, `x *. y` and `1.5 + x` need x to be a number without saying which; `x + y` and
+-- `x < y` need numbers or strings. The variable carries that as its class: binding it to
+-- another variable hands the class on, instantiating a function's type copies it, and binding
+-- it to a type outside the class is a type error. Who called hm_unify reports it in their own
+-- words (it returns false); a binding nobody answers for is reported where its expression ends.
+hm_cls st id = arr_get (hm_cls_a st) id
+hm_cls_merge st id c =
+  let cur = hm_cls st id
+  if c == 0 then 0 else if cur == 0 then arr_set (hm_cls_a st) id c else if c < cur then arr_set (hm_cls_a st) id c else 0
+hm_mark st t c = let x = hm_prune st t in if hm_head x == "tv" then hm_cls_merge st (hm_var_id x) c else 0
+hm_cls_name c = if c == 1 then "a number" else "a number or a string"
+-- may a variable of class c be bound to t
+hm_cls_into st c t =
+  let x = hm_prune st t
+  let h = hm_head x
+  if h == "tv" then let _ = hm_cls_merge st (hm_var_id x) c in true
+  else if h == "dyn" then true
+  else if h == "int" then true
+  else if h == "float" then true
+  else if h == "str" then (if c == 2 then true else hm_cls_bad st c x)
+  else hm_cls_bad st c x
+hm_cls_bad st c x =
+  let _ = arr_set (hm_name_a st) 3 (cat [hm_show st x, " where ", hm_cls_name c, " is expected"])
+  let _ = hm_set_int st 9 1
+  false
+hm_flush st = if hm_int st 9 == 0 then 0 else hm_err st (arr_get (hm_name_a st) 3)
+hm_where st =
+  let f0 = arr_get (hm_name_a st) 1
+  let f = if f0 == "" then arr_get (hm_name_a st) 2 else f0
+  let p = hm_int st 8
+  if p <= 0 then cat [f, ": "] else cat [f, ":", show (p / 4096), ":", show (p % 4096), ": "]
 hm_event st ev = arr_set (hm_events_a st) 0 (cons ev (hm_events st))
 hm_record_flow st fl = arr_set (hm_flows_a st) 0 (cons fl (hm_flows st))
 
@@ -169,7 +222,7 @@ hm_head t = match t
   | TArr e -> "arr"
   | TTup ts -> "tup"
   | TFn ps r -> "fn"
-  | TAdt n -> "adt"
+  | TAdt n ts -> "adt"
   | TClash -> "clash"
   | TNone -> "none"
 hm_var_id t = match t
@@ -186,8 +239,11 @@ hm_tys t = match t
 hm_ret t = match t
   | TFn ps r -> r
   | _ -> TDyn
+hm_adt_args t = match t
+  | TAdt n ts -> ts
+  | _ -> []
 hm_adt_name t = match t
-  | TAdt n -> n
+  | TAdt n ts -> n
   | _ -> ""
 
 hm_prune st t = match t
@@ -215,6 +271,7 @@ hm_occurs st id t =
   else if h == "arr" then hm_occurs st id (hm_elem x)
   else if h == "tup" then hm_occurs_l st id (hm_tys x)
   else if h == "fn" then (if hm_occurs_l st id (hm_tys x) then true else hm_occurs st id (hm_ret x))
+  else if h == "adt" then hm_occurs_l st id (hm_adt_args x)
   else false
 hm_occurs_l st id ts = if ts == [] then false else if hm_occurs st id (head ts) then true else hm_occurs_l st id (tail ts)
 
@@ -234,6 +291,7 @@ hm_dynify st t esc =
     let _ = if esc then hm_escape_l st (hm_tys x) else 0
     let _ = hm_dynify_l st (hm_tys x) esc
     hm_dynify st (hm_ret x) esc
+  else if h == "adt" then hm_dynify_l st (hm_adt_args x) esc
   else 0
 -- whoever holds an array that reached dyn may store anything into it
 hm_arr_escape st e =
@@ -246,11 +304,21 @@ hm_escape_l st ps = if ps == [] then 0 else let _ = (if hm_concrete (hm_head (hm
 
 hm_bind st v t =
   let id = hm_var_id v
-  if hm_occurs st id t then let _ = hm_set_binding st id TDyn in true
+  if hm_var_id (hm_prune st t) == id then let _ = hm_set_binding st id TDyn in true
+  else if hm_occurs st id t then
+    -- a type that would contain itself. The variable becomes dyn, which is what codegen
+    -- needs, and the gate is told: a field that holds its own type names it (`| Node Tree
+    -- int Tree`), and a value nested to no fixed depth is `dyn`.
+    let _ = arr_set (hm_name_a st) 3 (cat [hm_show st t, ", a type that would have to contain itself (a field that holds its own type names it, `| Node Tree int Tree`; a value nested to no fixed depth is `dyn`)"])
+    let _ = hm_set_binding st id TDyn
+    let _ = hm_set_int st 9 1
+    false
   else
+    let c = hm_cls st id
+    let ok = if c == 0 then true else hm_cls_into st c t
     let _ = hm_set_binding st id t
     let _ = if hm_head t == "tv" then hm_merge_owners st id (hm_var_id t) else 0
-    true
+    ok
 hm_merge_owners st from to =
   let o = hm_owners st from
   if o == [] then 0 else arr_set (hm_owners_a st) to (append o (hm_owners st to))
@@ -272,7 +340,7 @@ hm_unify st a b =
   else if hx == "arr" then hm_unify st (hm_elem x) (hm_elem y)
   else if hx == "tup" then hm_unify_l st (hm_tys x) (hm_tys y)
   else if hx == "fn" then (if hm_unify_l st (hm_tys x) (hm_tys y) then hm_unify st (hm_ret x) (hm_ret y) else false)
-  else if hx == "adt" then hm_adt_name x == hm_adt_name y
+  else if hx == "adt" then (if hm_adt_name x == hm_adt_name y then hm_unify_l st (hm_adt_args x) (hm_adt_args y) else false)
   else true
 hm_unify_l st xs ys = if xs == [] then ys == [] else if ys == [] then false else if hm_unify st (head xs) (head ys) then hm_unify_l st (tail xs) (tail ys) else false
 
@@ -299,7 +367,11 @@ hm_lub st a b =
     let ps = hm_lub_l st (hm_tys x) (hm_tys y)
     let r = hm_lub st (hm_ret x) (hm_ret y)
     if hm_any_clash ps then TClash else if hm_head r == "clash" then TClash else TFn ps r
-  else if hx == "adt" then (if hm_adt_name x == hm_adt_name y then x else TClash)
+  else if hx == "adt" then
+    if hm_adt_name x != hm_adt_name y then TClash
+    else
+      let ts = hm_lub_l st (hm_adt_args x) (hm_adt_args y)
+      if hm_any_clash ts then TClash else TAdt (hm_adt_name x) ts
   else x
 hm_lub_list t = if hm_head t == "clash" then t else TList t
 hm_lub_l st xs ys =
@@ -327,7 +399,11 @@ hm_join st res t what node =
 hm_lub_into st res cur t what node =
   let l = hm_lub st res t
   if hm_head l == "clash" then
-    let _ = (if what == "" then hm_set_int st 1 (hm_int st 1 + 1) else hm_err st (cat [what, " `", hm_ast node, "` is ", hm_show st t, " where ", hm_show st res, " is expected"]))
+    -- an int and a float may meet in a merge (the merged value is a number, so dyn below)
+    let slot = str_starts_with "#" what
+    let _ = (if what == "#" then hm_set_int st 1 (hm_int st 1 + 1)
+             else if hm_num_mix st cur t then (if slot then hm_set_int st 1 (hm_int st 1 + 1) else 0)
+             else hm_err st (cat [if slot then str_sub what 1 (length what - 1) else what, " `", hm_ast node, "` is ", hm_show st t, " where ", hm_show st res, " is expected", if slot then " (a container of mixed types is written with `dyn`)" else ""]))
     let _ = hm_dynify st cur true
     let _ = hm_dynify st t true
     hm_setroot st res TDyn
@@ -344,7 +420,7 @@ hm_same st a b =
   else if hx == "arr" then hm_same st (hm_elem x) (hm_elem y)
   else if hx == "tup" then hm_same_l st (hm_tys x) (hm_tys y)
   else if hx == "fn" then (if hm_same_l st (hm_tys x) (hm_tys y) then hm_same st (hm_ret x) (hm_ret y) else false)
-  else if hx == "adt" then hm_adt_name x == hm_adt_name y
+  else if hx == "adt" then (if hm_adt_name x == hm_adt_name y then hm_same_l st (hm_adt_args x) (hm_adt_args y) else false)
   else true
 hm_same_l st xs ys = if xs == [] then ys == [] else if ys == [] then false else if hm_same st (head xs) (head ys) then hm_same_l st (tail xs) (tail ys) else false
 
@@ -362,9 +438,12 @@ hm_show_n st t names =
     let ps = hm_tys x
     let pstr = if ps == [] then "()" else if tail ps == [] then hm_show_arg st (head ps) names else cat ["(", join ", " (hm_show_l st ps names), ")"]
     cat [pstr, " -> ", hm_show_n st (hm_ret x) names]
-  else if h == "adt" then hm_adt_name x
+  else if h == "adt" then (if hm_adt_args x == [] then hm_adt_name x else cat [hm_adt_name x, " ", join " " (hm_show_targs st (hm_adt_args x) names)])
   else h
 hm_show_arg st t names = let x = hm_prune st t in if hm_head x == "fn" then cat ["(", hm_show_n st x names, ")"] else hm_show_n st x names
+-- a declared type's arguments: one that is itself several words is parenthesized
+hm_show_targs st ts names = if ts == [] then [] else cons (hm_show_targ (hm_show_n st (head ts) names)) (hm_show_targs st (tail ts) names)
+hm_show_targ r = if str_contains " " r == false then r else if str_starts_with "[" r then r else if str_starts_with "(" r then r else cat ["(", r, ")"]
 hm_show_l st ts names = if ts == [] then [] else cons (hm_show_n st (head ts) names) (hm_show_l st (tail ts) names)
 hm_var_name id names = hm_vn id names 0
 hm_vn id names i = if names == [] then cat ["t", show id] else if head names == id then hm_letter i else hm_vn id (tail names) (i + 1)
@@ -379,7 +458,7 @@ hm_ast_node node d = match node
   | NStr v -> cat ["\"", v, "\""]
   | NBool v -> v
   | NVar v -> v
-  | NOp o l r -> cat [hm_ast_n l (d - 1), " ", o, " ", hm_ast_n r (d - 1)]
+  | NOp o l r -> cat [hm_ast_operand l (d - 1), " ", o, " ", hm_ast_operand r (d - 1)]
   | NApp f a -> hm_ast_app node d
   | NList es -> "[..]"
   | NTup es -> "(..)"
@@ -390,9 +469,14 @@ hm_ast_node node d = match node
   | NLetTup xs v b -> "TD"
   | NNull -> "NULL"
   | NErr m p -> "E"
+  | NAt p n -> hm_ast_node n d
+  | NSrc f n -> hm_ast_node n d
+hm_ast_operand a0 d = let a = at_peel a0 in match a
+  | NOp o l r -> cat ["(", hm_ast_n a d, ")"]
+  | _ -> hm_ast_n a d
 hm_ast_app node d = let (f, args) = ast_flat node in cat [if f == "_expr" then "(..)" else f, " ", join " " (hm_ast_args args (d - 1))]
 hm_ast_args args d = if args == [] then [] else cons (hm_ast_paren (head args) d) (hm_ast_args (tail args) d)
-hm_ast_paren a d = match a
+hm_ast_paren a0 d = let a = at_peel a0 in match a
   | NApp f x -> cat ["(", hm_ast_n a d, ")"]
   | NOp o l r -> cat ["(", hm_ast_n a d, ")"]
   | _ -> hm_ast_n a d
@@ -473,6 +557,23 @@ hm_bi2 st n a b i f s bo d =
   else if n == "spawn_thread" then TFn [TFn [a] b, a] i
   else if n == "join_thread" then TFn [i] d
   else if n == "args" then TFn [] (TList s)
+  -- `dyn x`: x, read as dynamically typed from here on
+  else if n == "dyn" then TFn [d] d
+  else hm_bi3 n a i s d
+-- handles (a channel, a fiber, a mutex, a counted block) are ptr; what travels through a
+-- channel or comes back from a fiber is only known at run time
+hm_bi3 n a i s d =
+  if n == "alloc_stats_snapshot" then TFn [a] (TArr i)
+  else if n == "channel" then TFn [a] TPtr
+  else if n == "send" then TFn [TPtr, d] d
+  else if n == "recv" then TFn [TPtr] d
+  else if n == "spawn" then TFn [d] TPtr
+  else if n == "fiber_await" then TFn [TPtr] d
+  else if n == "mutex_new" then TFn [a] TPtr
+  else if n == "mutex_lock" || n == "mutex_unlock" then TFn [TPtr] i
+  else if n == "rc_alloc" then TFn [i] TPtr
+  else if n == "rc_retain" || n == "rc_release" then TFn [TPtr] i
+  else if n == "float_arr_to_f32_file" || n == "float_arr_from_f32_file" then TFn [s, TFarr, i] i
   else if n == "read_line" then TFn [a] s
   else TNone
 
@@ -501,14 +602,17 @@ hm_sch_ids sch = match sch
   | Forall ids t fi -> ids
   | _ -> []
 hm_ctor_type c = match c
-  | Ctor n fts ci -> n
+  | Ctor n fts ci np -> n
   | NoCtor -> ""
 hm_ctor_decl_fields c = match c
-  | Ctor n fts ci -> fts
+  | Ctor n fts ci np -> fts
   | NoCtor -> []
 hm_ctor_index c = match c
-  | Ctor n fts ci -> ci
+  | Ctor n fts ci np -> ci
   | NoCtor -> 0 - 1
+hm_ctor_np c = match c
+  | Ctor n fts ci np -> np
+  | NoCtor -> 0
 
 hm_free st t acc =
   let x = hm_prune st t
@@ -518,6 +622,7 @@ hm_free st t acc =
   else if h == "arr" then hm_free st (hm_elem x) acc
   else if h == "tup" then hm_free_l st (hm_tys x) acc
   else if h == "fn" then hm_free st (hm_ret x) (hm_free_l st (hm_tys x) acc)
+  else if h == "adt" then hm_free_l st (hm_adt_args x) acc
   else acc
 hm_free_l st ts acc = if ts == [] then acc else hm_free_l st (tail ts) (hm_free st (head ts) acc)
 hm_has x xs = if xs == [] then false else if head xs == x then true else hm_has x (tail xs)
@@ -526,7 +631,12 @@ hm_inst st sch = match sch
   | Mono t fi -> t
   | Forall ids t fi -> hm_subst st t (hm_fresh_map st ids)
   | NoScheme -> TDyn
-hm_fresh_map st ids = if ids == [] then [] else cons (head ids, hm_fresh st) (hm_fresh_map st (tail ids))
+hm_fresh_map st ids =
+  if ids == [] then []
+  else
+    let v = hm_fresh st
+    let _ = hm_mark st v (hm_cls st (head ids))
+    cons (head ids, v) (hm_fresh_map st (tail ids))
 hm_subst st t m =
   let x = hm_prune st t
   let h = hm_head x
@@ -535,6 +645,7 @@ hm_subst st t m =
   else if h == "arr" then TArr (hm_cell st (hm_subst st (hm_elem x) m))
   else if h == "tup" then TTup (hm_subst_l st (hm_tys x) m)
   else if h == "fn" then TFn (hm_subst_l st (hm_tys x) m) (hm_subst st (hm_ret x) m)
+  else if h == "adt" then (if hm_adt_args x == [] then x else TAdt (hm_adt_name x) (hm_subst_l st (hm_adt_args x) m))
   else x
 -- a fresh variable holding t (a widenable slot)
 hm_cell st t = if hm_head t == "tv" then t else let v = hm_fresh st in let _ = (if hm_head v == "tv" then hm_set_binding st (hm_var_id v) t else 0) in v
@@ -588,6 +699,17 @@ hm_infer st env cx node = match node
   | NLam p b -> hm_lambda st env cx node
   | NApp f a -> hm_app st env cx node
   | NMatch s arms -> hm_match st env cx s arms
+  | NAt p n -> hm_at st env cx p n
+  | NSrc f n -> let _ = arr_set (hm_name_a st) 1 f in hm_infer st env cx n
+
+-- the position errors are placed at: the innermost expression being inferred
+hm_at st env cx p n =
+  let old = hm_int st 8
+  let _ = hm_set_int st 8 p
+  let t = hm_infer st env cx n
+  let _ = hm_flush st
+  let _ = hm_set_int st 8 old
+  t
 
 hm_let st env cx x v b =
   let vt = hm_infer st env cx v
@@ -600,10 +722,18 @@ hm_bind_all ns ts env = if ns == [] then env else hm_bind_all (tail ns) (tail ts
 hm_lambda st env cx node =
   let k = hm_int st 3 + 1
   let _ = hm_set_int st 3 k
-  let (ps, body) = ast_lam_params node
+  let (ps, body) = hm_lam_params node
   let pts = if hm_forced_lam st k then hm_dyn_n (length ps) else hm_owned_l st ps (k * 4 + 1)
   let bt = hm_infer st (hm_bind_all ps pts env) cx body
   TFn pts bt
+-- `\a b -> e` and `\a -> \b -> e` are one two-parameter lambda (ast_lam_params), also when
+-- a position wrapper sits between the two
+hm_lam_params n = match n
+  | NLam p b -> hm_lam_more p b (at_peel b)
+  | _ -> ([], n)
+hm_lam_more p b inner = match inner
+  | NLam q c -> let (ps, body) = hm_lam_params inner in (cons p ps, body)
+  | _ -> ([p], b)
 hm_owned_l st xs code = if xs == [] then [] else cons (hm_fresh_owned st code) (hm_owned_l st (tail xs) code)
 
 -- a name as a value: local, then global (a nullary global IS its value), builtin, constructor
@@ -620,7 +750,8 @@ hm_var st env cx n =
         let ar = length (hm_ctor_decl_fields c)
         -- a constructor named as a value builds through a closure the flow checks cannot see,
         -- so its fields are forced
-        if ar == 0 then TAdt (hm_ctor_type c) else let _ = hm_event st (EAllFields (hm_ctor_index c)) in TFn (hm_dyn_n ar) (TAdt (hm_ctor_type c))
+        if ar == 0 then let (fts, adt) = hm_ctor_inst st c in adt
+        else let _ = hm_event st (EAllFields (hm_ctor_index c)) in TFn (hm_dyn_n ar) (hm_ctor_dyn c)
       else
         let bt = hm_bi st n
         if hm_found bt then (if hm_tys bt == [] then (if hm_head bt == "fn" then hm_ret bt else bt) else bt)
@@ -658,26 +789,61 @@ hm_app_ty st env cx node fname args ats k =
       let sch = hm_scheme fname genv
       if hm_is_scheme sch then
         let fi = hm_sch_fi sch
+        let _ = if fi < 0 then hm_foreign_args st ats node 1 else 0
         hm_call st (hm_inst st sch) ats node (if fi >= 0 then "u" else "k") fi k
       else
         let c = hm_ctor fname ctors
         if hm_is_ctor c then hm_ctor_app st c ats node k
-        else if fname == "arr_new" then hm_arr_new st args ats k
-        else if fname == "arr_get" then hm_arr_elem st ats
-        else if fname == "arr_set" then hm_arr_set st ats
-        else if fname == "arr_len" then let _ = hm_arr_elem st ats in TInt
+        else if fname == "arr_new" then let _ = hm_int_arg st ats 0 node "length" in hm_arr_new st args ats k
+        else if fname == "arr_get" then let _ = hm_int_arg st ats 1 node "index" in hm_arr_elem st ats node
+        else if fname == "arr_set" then let _ = hm_int_arg st ats 1 node "index" in hm_arr_set st args ats node
+        else if fname == "arr_len" then let _ = hm_arr_elem st ats node in TInt
         else
           let bt = hm_bi st fname
           if hm_found bt then hm_call st bt ats node (if hm_free st (hm_ret bt) [] == [] then "k" else "b") (0 - 1) k
           else let _ = hm_dynify_l st ats true in TDyn
 
+-- A foreign function's parameters have no Rail types, but C takes numbers, strings, pointers
+-- and arrays: a list, a tuple, a closure or a constructed value is a Rail heap object whose
+-- layout no C function reads.
+hm_foreign_args st ats node i =
+  if ats == [] then 0
+  else
+    let h = hm_head (hm_prune st (head ats))
+    let bad = if h == "list" then true else if h == "tup" then true else if h == "fn" then true else h == "adt"
+    let _ = if bad then hm_err st (cat ["argument ", show i, " of `", hm_ast node, "` is ", hm_show st (head ats), ", which a foreign function cannot take (C takes numbers, strings, pointers and arrays)"]) else 0
+    hm_foreign_args st (tail ats) node (i + 1)
+
 -- a construction: each argument flows into its field's declared type (ck "f": a bad flow
 -- forces that field to dyn); an undeclared field is dyn, so its argument escapes into it
 hm_ctor_app st c ats node k =
-  let fts = hm_ctor_fields st c
-  let _ = if length fts == length ats then hm_args st fts ats node 1 "f" (hm_ctor_index c) k else hm_dynify_l st ats true
-  TAdt (hm_ctor_type c)
-hm_ctor_fields st c = hm_cf_go st (hm_ctor_index c) (hm_ctor_decl_fields c) 0
+  let (fts, adt) = hm_ctor_inst st c
+  let nf = length fts
+  let na = length ats
+  if nf == na then
+    let _ = hm_args st fts (hm_heads st fts) ats node 1 "f" (hm_ctor_index c) k
+    adt
+  else if na < nf then
+    -- a constructor given fewer arguments than it has fields is a closure over the rest
+    -- (ctor_values builds it); the arguments it was given flow into their fields, the others
+    -- arrive through the closure, where the flow checks cannot see them
+    let given = hm_take na fts
+    let _ = hm_args st given (hm_heads st given) ats node 1 "f" (hm_ctor_index c) k
+    let _ = hm_event st (EAllFields (hm_ctor_index c))
+    TFn (hm_dyn_n (nf - na)) (hm_ctor_dyn c)
+  else
+    let _ = hm_dynify_l st ats true
+    hm_ctor_dyn c
+hm_take n xs = if n <= 0 then [] else if xs == [] then [] else cons (head xs) (hm_take (n - 1) (tail xs))
+-- one use of constructor c: its fields' types and its type, the type's parameters replaced
+-- by fresh variables (a forced field is dyn)
+hm_ctor_inst st c =
+  let vs = hm_fresh_l st (hm_dyn_n (hm_ctor_np c))
+  let fts = hm_subst_l st (hm_ctor_decl_fields c) (hm_param_map vs 0)
+  (hm_cf_go st (hm_ctor_index c) fts 0, TAdt (hm_ctor_type c) vs)
+hm_param_map vs i = if vs == [] then [] else cons (i, head vs) (hm_param_map (tail vs) (i + 1))
+-- c's type with nothing known about its parameters (a value built through a closure)
+hm_ctor_dyn c = TAdt (hm_ctor_type c) (hm_dyn_n (hm_ctor_np c))
 hm_cf_go st ci fts i = if fts == [] then [] else cons (if hm_forced_field st ci i then TDyn else head fts) (hm_cf_go st ci (tail fts) (i + 1))
 
 -- apply a function type to argument types; arity is checked elsewhere, so a count
@@ -686,9 +852,12 @@ hm_call st ft ats node ck cf k =
   let x = hm_prune st ft
   if hm_head x == "fn" then
     let ps = hm_tys x
-    if length ps != length ats then TDyn
+    if length ps != length ats then
+      -- check_arities counts the calls of top-level names; a closure's count is known only here
+      let _ = if ck == "c" then hm_err st (cat ["`", hm_ast node, "` passes ", show (length ats), " argument", if length ats == 1 then "" else "s", " to a function of ", show (length ps)]) else 0
+      TDyn
     else
-      let _ = hm_args st ps ats node 1 ck cf k
+      let _ = hm_args st ps (hm_heads st ps) ats node 1 ck cf k
       hm_ret x
   else if hm_head x == "tv" then
     let r = hm_fresh st
@@ -696,16 +865,28 @@ hm_call st ft ats node ck cf k =
     r
   else if hm_head x == "dyn" then let _ = hm_dynify_l st ats true in TDyn
   else
-    let _ = hm_err st (cat ["`", hm_ast node, "` calls a ", hm_show st x, ", not a function"])
+    let _ = hm_err st (cat ["`", hm_ast node, "` calls a value of type ", hm_show st x, ", not a function"])
     let _ = hm_event st (EAll (hm_int st 5))
     TDyn
 
-hm_args st ps ats node i ck cf k =
+-- phs: the shape each parameter had before any argument of this call was looked at
+hm_args st ps phs ats node i ck cf k =
   if ps == [] then 0
   else
-    let _ = if hm_unify st (head ps) (head ats) then 0 else hm_err st (cat ["argument ", show i, " of `", hm_ast node, "` is ", hm_show st (head ats), " but ", hm_show st (head ps), " is expected"])
+    let _ = if hm_unify st (head ps) (head ats) then 0 else if hm_promotes st (head phs) (head ps) (head ats) then 0 else hm_err st (cat ["argument ", show i, " of `", hm_ast node, "` is ", hm_arg_clash st (head ps) (head ats)])
     let _ = hm_record_flow st (Flow ck cf k (i - 1) (head ps) (head ats) (hm_int st 5))
-    hm_args st (tail ps) (tail ats) node (i + 1) ck cf k
+    hm_args st (tail ps) (tail phs) (tail ats) node (i + 1) ck cf k
+-- "<given> but <wanted> is expected"; when the parameter is a variable that had to be a number,
+-- the class says what was wanted (the variable itself is bound to what was given by now)
+hm_arg_clash st p a = if hm_int st 9 == 1 then arr_get (hm_name_a st) 3 else cat [hm_show st a, " but ", hm_show st p, " is expected"]
+hm_heads st ts = if ts == [] then [] else cons (hm_head (hm_prune st (head ts))) (hm_heads st (tail ts))
+-- Numbers promote: an int is accepted where the callee's own type says float, and where the
+-- callee leaves the parameter open (`add x y = x + y`) an int and a float may meet, as they
+-- may in `x + y` itself. A float where the callee's own type says int is an error.
+hm_promotes st ph p a =
+  if ph == "tv" then hm_num_mix st p a
+  else if hm_head (hm_prune st p) == "float" then hm_head (hm_prune st a) == "int"
+  else false
 
 -- An array is mutable and shared: its element type is a variable that a store may widen
 -- (a join, so a store of another kind makes it dyn), and a read returns that variable
@@ -716,26 +897,38 @@ hm_arr_new st args ats k =
   if length ats != 2 then TDyn
   else
     let e = hm_fresh_owned st (k * 4 + 2)
-    let _ = if hm_is_zero (head (tail args)) then 0 else hm_widen st e (head (tail ats))
+    let _ = if hm_is_zero (head (tail args)) then 0 else hm_widen st e (head (tail ats)) "" NNull
     TArr e
-hm_is_zero node = match node
+-- argument i of an array builtin is an int (a length, an index)
+hm_int_arg st ats i node what =
+  if length ats <= i then 0
+  else
+    let t = hm_nth ats i
+    if hm_unify st t TInt then 0 else hm_err st (cat [what, " of `", hm_ast node, "` is ", hm_show st t, ", not an int"])
+hm_nth xs i = if i <= 0 then head xs else hm_nth (tail xs) (i - 1)
+hm_is_zero node = match at_peel node
   | NInt v -> v == "0"
   | NNull -> true
   | _ -> false
 -- the element variable of the array argument (binding an unknown argument to a fresh array)
-hm_arr_elem st ats =
+hm_arr_elem st ats node =
   if ats == [] then TDyn
   else
     let at = hm_prune st (head ats)
     if hm_head at == "arr" then hm_elem at
     else if hm_head at == "tv" then let e = hm_fresh st in let _ = hm_bind st at (TArr e) in e
-    else TDyn
-hm_arr_set st ats =
+    else if hm_head at == "dyn" then TDyn
+    else let _ = hm_err st (cat ["`", hm_ast node, "` reads ", hm_show st at, " as an array"]) in TDyn
+-- a store of another type than the array holds is a type error (the element still widens to
+-- dyn, for codegen). A stored 0 is an int like any other: `arr_new n 0` leaves the element type
+-- open because nothing has been stored yet, but a record that keeps an array in one slot and
+-- a 0 in the next holds two types.
+hm_arr_set st args ats node =
   if length ats != 3 then TDyn
   else
-    let e = hm_arr_elem st ats
+    let e = hm_arr_elem st ats node
     let v = head (tail (tail ats))
-    let _ = if hm_head e == "dyn" then hm_dynify st v true else hm_widen st e v
+    let _ = if hm_head e == "dyn" then hm_dynify st v true else hm_widen st e v "stored value" (head (tail (tail args)))
     TInt
 
 -- numeric/string operators. Rail promotes an int into a float context (0.0 +. n with n an
@@ -745,15 +938,28 @@ hm_op st env cx node op l r =
   let base = op_base op
   let lt = hm_infer st env cx l
   let rt = hm_infer st env cx r
-  if base == "&&" || base == "||" then TBool
+  if base == "&&" || base == "||" then
+    let _ = hm_cond st lt (cat ["left side of `", hm_ast node, "`"])
+    let _ = hm_cond st rt (cat ["right side of `", hm_ast node, "`"])
+    TBool
   else if base == "==" || base == "!=" then
-    let _ = if hm_unify st lt rt then 0 else (if hm_num_mix st lt rt then 0 else hm_err st (cat ["`", hm_ast node, "` compares ", hm_show st lt, " with ", hm_show st rt, " (always false)"]))
+    -- 0 is Rail's null: any value may be compared with a literal 0
+    let _ = if hm_unify st lt rt then 0 else if hm_num_mix st lt rt then 0 else if hm_is_zero l || hm_is_zero r then 0 else hm_err st (cat ["`", hm_ast node, "` compares ", hm_show st lt, " with ", hm_show st rt, if hm_bool_int st lt rt then " (a bool is not a number)" else " (never equal)"])
     TBool
   else if base == "<" || base == ">" || base == "<=" || base == ">=" then
     let _ = hm_arith_operands st lt rt node op
     TBool
   else hm_arith_operands st lt rt node op
 
+hm_bool_int st a b =
+  let x = hm_head (hm_prune st a)
+  let y = hm_head (hm_prune st b)
+  if x == "bool" then y == "int" else if x == "int" then y == "bool" else false
+-- a condition (of an if, a guard, a side of && or ||) is a bool; an int is accepted
+hm_cond st t what =
+  let ct = hm_prune st t
+  if hm_head ct == "int" then 0 else if hm_unify st ct TBool then 0 else hm_err st (cat [what, " is ", hm_show st ct, ", not a bool"])
+hm_is_order op = let b = op_base op in if b == "<" then true else if b == ">" then true else if b == "<=" then true else b == ">="
 hm_num_mix st a b =
   let x = hm_prune st a
   let y = hm_prune st b
@@ -769,18 +975,25 @@ hm_arith_operands st lt rt node op =
   -- a float operand makes the result a float whatever the other side holds (the runtime
   -- converts it, a string to 0.0); an int beside dyn is an int or, when dyn holds a float
   -- or a string, a float
-  if hx == "dyn" then (if dotted then TFloat else if hy == "float" then TFloat else TDyn)
-  else if hy == "dyn" then (if dotted then TFloat else if hx == "float" then TFloat else TDyn)
+  let c = if dotted then 1 else hm_op_class op
+  if hx == "dyn" then let _ = hm_mark st y c in (if dotted then TFloat else if hy == "float" then TFloat else TDyn)
+  else if hy == "dyn" then let _ = hm_mark st x c in (if dotted then TFloat else if hx == "float" then TFloat else TDyn)
   else if hm_num_mix st x y then TFloat
   else if dotted then hm_float_operands st x y node
-  else if hx == "float" then (if hy == "tv" then TFloat else hm_arith_same st lt rt node op)
-  else if hy == "float" then (if hx == "tv" then TFloat else hm_arith_same st lt rt node op)
+  -- beside a float the other side is a number, whatever the operator
+  else if hx == "float" then (if hy == "tv" then let _ = hm_mark st y 1 in TFloat else hm_arith_same st lt rt node op)
+  else if hy == "float" then (if hx == "tv" then let _ = hm_mark st x 1 in TFloat else hm_arith_same st lt rt node op)
   else hm_arith_same st lt rt node op
+-- what an operator's operands may be: + and the orderings take numbers or strings, the rest numbers
+hm_op_class op = if op_base op == "+" then 2 else if hm_is_order op then 2 else 1
 -- a dotted operator: the result is float, an operand may be float or int (or unknown)
 hm_float_operands st x y node =
   let bad = if hm_numeric_or_var (hm_head x) then (if hm_numeric_or_var (hm_head y) then false else true) else true
   if bad then let _ = hm_err st (cat ["`", hm_ast node, "` does float arithmetic on ", hm_show st x, " and ", hm_show st y]) in TFloat
-  else TFloat
+  else
+    let _ = hm_mark st x 1
+    let _ = hm_mark st y 1
+    TFloat
 hm_numeric_or_var h = if h == "int" then true else if h == "float" then true else h == "tv"
 -- the result is the operands' own type, linked to them (a variable, not a copy of what it
 -- holds), so what later narrows an operand narrows the result too
@@ -790,14 +1003,14 @@ hm_arith_same st lt rt node op =
     let hr = hm_head r
     if hr == "int" then hm_repr st lt
     else if hr == "float" then hm_repr st lt
-    else if hr == "str" then (if op == "+" then hm_repr st lt else let _ = hm_err st (cat ["`", hm_ast node, "` does arithmetic on strings"]) in TDyn)
-    else if hr == "tv" then r
-    else let _ = hm_err st (cat ["`", hm_ast node, "` does arithmetic on ", hm_show st r]) in TDyn
+    -- strings concatenate with + and have an order
+    else if hr == "str" then (if op == "+" then hm_repr st lt else if hm_is_order op then hm_repr st lt else let _ = hm_err st (cat ["`", hm_ast node, "` does arithmetic on strings"]) in TDyn)
+    else if hr == "tv" then let _ = hm_mark st r (hm_op_class op) in r
+    else let _ = hm_err st (cat ["`", hm_ast node, if hm_is_order op then "` orders " else "` does arithmetic on ", hm_show st r, if hm_is_order op then " (only numbers and strings have an order)" else ""]) in TDyn
   else let _ = hm_err st (cat ["`", hm_ast node, "` mixes ", hm_show st lt, " and ", hm_show st rt]) in TDyn
 
 hm_if st env cx c t e =
-  let ct = hm_prune st (hm_infer st env cx c)
-  let _ = if hm_head ct == "int" then 0 else if hm_unify st ct TBool then 0 else hm_err st (cat ["condition `", hm_ast c, "` is ", hm_show st ct])
+  let _ = hm_cond st (hm_infer st env cx c) (cat ["condition `", hm_ast c, "`"])
   let res = hm_fresh st
   let _ = hm_join st res (hm_infer st env cx t) "then-branch" t
   let _ = hm_join st res (hm_infer st env cx e) "else-branch" e
@@ -817,10 +1030,12 @@ hm_list_elems st env cx elems e =
   if elems == [] then 0
   else
     let t = hm_infer st env cx (head elems)
-    let _ = hm_widen st e t
+    let _ = hm_widen st e t "list element" (head elems)
     hm_list_elems st env cx (tail elems) e
--- a container slot that holds values of different kinds is dyn (counted, not an error)
-hm_widen st e t = hm_join st e t "" NNull
+-- A container slot holds one type. A value of another type is a type error (the slot becomes
+-- dyn all the same, which is what codegen needs); an int beside a float is a number and is
+-- only counted. A list or array of mixed types is written with `dyn` on an element.
+hm_widen st e t what node = hm_join st e t (cat ["#", what]) node
 
 hm_match st env cx s arms =
   let scrut = hm_infer st env cx s
@@ -841,17 +1056,17 @@ hm_arm_go st env cx ctor binds body guard scrut res =
           else if str_starts_with "#bool:" ctor then hm_scrut st scrut TBool ctor
           else if ctor == "_" then 0
           else
-            let c = hm_ctor ctor ctors
-            if hm_is_ctor c then hm_scrut st scrut (TAdt (hm_ctor_type c)) ctor else 0
-  -- a constructor's binds take its fields' declared types
+            0
+  -- a constructor's binds take its fields' types, at this scrutinee's parameters
   let c = if str_starts_with "#" ctor then NoCtor else hm_ctor ctor ctors
-  let fts = if hm_is_ctor c then hm_ctor_fields st c else []
+  let (fts, adt) = if hm_is_ctor c then hm_ctor_inst st c else ([], TDyn)
+  let _ = if hm_is_ctor c then hm_scrut st scrut adt ctor else 0
   let env2 = hm_bind_all binds (if length fts == length binds then fts else hm_dyn_n (length binds)) env
   let _ = hm_guard st env2 cx guard
   hm_join st res (hm_infer st env2 cx body) "match arm" body
 hm_guard st env cx g = match g
   | NoGuard -> 0
-  | Guard n -> let _ = hm_infer st env cx n in 0
+  | Guard n -> hm_cond st (hm_infer st env cx n) (cat ["guard `", hm_ast n, "`"])
 hm_scrut st scrut t ctor = if hm_unify st scrut t then 0 else let _ = hm_event st (EAll (hm_int st 5)) in hm_err st (cat ["pattern ", ctor, " matched against a ", hm_show st scrut])
 
 -- ── the call graph and its strongly-connected groups (Tarjan), callees first ──
@@ -866,6 +1081,8 @@ hm_refs node acc = match node
   | NTup es -> hm_refs_l es acc
   | NLam p b -> hm_refs b acc
   | NMatch s arms -> hm_refs_arms arms (hm_refs s acc)
+  | NAt p n -> hm_refs n acc
+  | NSrc f n -> hm_refs n acc
   | _ -> acc
 hm_refs_l ns acc = if ns == [] then acc else hm_refs_l (tail ns) (hm_refs (head ns) acc)
 hm_refs_arms arms acc = if arms == [] then acc else hm_refs_arms (tail arms) (hm_refs_arm (head arms) acc)
@@ -942,35 +1159,80 @@ hm_tj_pop ts n v acc =
 -- (arr t), a tuple); a placeholder name (`| Box v`) declares nothing and is dyn.
 hm_ctors decls =
   let names = hm_ty_names decls []
-  hm_ctors_go decls names [] 0
+  hm_ctors_go decls names (hm_np_table decls names []) [] 0
 hm_ty_names decls acc = if decls == [] then acc else hm_ty_names (tail decls) (hm_ty_name (head decls) acc)
 hm_ty_name d acc = match d
   | DType n vs -> cons n acc
   | _ -> acc
-hm_ctors_go decls names acc ci =
+-- a type's parameters: the placeholder names among its fields, in order of first appearance.
+-- A placeholder is a lowercase name that is neither a base type nor a declared one.
+hm_ty_params vs names acc = if vs == [] then reverse acc else hm_ty_params (tail vs) names (hm_variant_params (head vs) names acc)
+hm_variant_params v names acc = match v
+  | Variant c idx ar mask fs -> if length fs == ar then hm_fields_params fs names acc else acc
+hm_fields_params fs names acc = if fs == [] then acc else hm_fields_params (tail fs) names (hm_field_params (head fs) names acc)
+hm_field_params f names acc = match f
+  | FList g -> hm_field_params g names acc
+  | FArr g -> hm_field_params g names acc
+  | FTup gs -> hm_fields_params gs names acc
+  | FName t -> if hm_is_placeholder t names then (if hm_has t acc then acc else cons t acc) else acc
+hm_is_base t = if t == "int" then true else if t == "float" then true else if t == "str" then true else if t == "bool" then true else t == "dyn"
+hm_is_placeholder t names =
+  if hm_is_base t then false else if hm_has t names then false else if t == "_" then false else if t == "" then false
+  else let k = char_to_int (head (chars t)) in if k == 95 then true else if k < 97 then false else k <= 122
+-- (type name, how many parameters): at most 32, the variables below hm_base
+hm_np_table decls names acc = if decls == [] then acc else hm_np_table (tail decls) names (hm_np_decl (head decls) names acc)
+hm_np_decl d names acc = match d
+  | DType n vs -> let k = length (hm_ty_params vs names []) in cons (n, if k > hm_base then hm_base else k) acc
+  | _ -> acc
+hm_ctors_go decls names nps acc ci =
   if decls == [] then acc
   else
-    let (acc2, ci2) = hm_decl_ctors (head decls) names acc ci
-    hm_ctors_go (tail decls) names acc2 ci2
-hm_decl_ctors d names acc ci = match d
-  | DType n vs -> hm_ctor_list n vs names acc ci
+    let (acc2, ci2) = hm_decl_ctors (head decls) names nps acc ci
+    hm_ctors_go (tail decls) names nps acc2 ci2
+hm_decl_ctors d names nps acc ci = match d
+  | DType n vs -> hm_ctor_list n vs names nps (hm_ty_params vs names []) acc ci
   | _ -> (acc, ci)
-hm_ctor_list tyname vs names acc ci =
+hm_ctor_list tyname vs names nps params acc ci =
   if vs == [] then (acc, ci)
   else
-    let (c, fts) = hm_variant_fields (head vs) names
-    hm_ctor_list tyname (tail vs) names (cons (c, Ctor tyname fts ci) acc) (ci + 1)
-hm_variant_fields v names = match v
-  | Variant c idx ar mask fs -> (c, if length fs == ar then hm_field_types fs names else hm_dyn_n ar)
-hm_field_types fs names = if fs == [] then [] else cons (hm_field_type (head fs) names) (hm_field_types (tail fs) names)
-hm_field_type f names = match f
-  | FList g -> TList (hm_field_type g names)
-  | FArr g -> TArr (hm_field_type g names)
-  | FTup gs -> TTup (hm_field_types gs names)
-  | FName t -> hm_name_type t names
-hm_name_type t names =
+    let (c, fts) = hm_variant_fields (head vs) names nps tyname params
+    hm_ctor_list tyname (tail vs) names nps params (cons (c, Ctor tyname fts ci (hm_find tyname nps 0)) acc) (ci + 1)
+hm_variant_fields v names nps self params = match v
+  | Variant c idx ar mask fs -> (c, if length fs == ar then hm_field_types fs names nps self params else hm_dyn_n ar)
+hm_field_types fs names nps self params = if fs == [] then [] else cons (hm_field_type (head fs) names nps self params) (hm_field_types (tail fs) names nps self params)
+hm_field_type f names nps self params = match f
+  | FList g -> TList (hm_field_type g names nps self params)
+  | FArr g -> TArr (hm_field_type g names nps self params)
+  | FTup gs -> TTup (hm_field_types gs names nps self params)
+  | FName t -> hm_name_type t names nps self params
+-- a field's type by name: a base type, the type being declared (at its own parameters), another
+-- declared type (nothing is said about its parameters, so they are dyn), a parameter of this
+-- type, or dyn
+hm_name_type t names nps self params =
   if t == "int" then TInt else if t == "float" then TFloat else if t == "str" then TStr
-  else if t == "bool" then TBool else if hm_has t names then TAdt t else TDyn
+  else if t == "bool" then TBool
+  else if t == self then TAdt t (hm_tvars 0 (hm_find self nps 0))
+  else if hm_has t names then TAdt t (hm_dyn_n (hm_find t nps 0))
+  else
+    let i = hm_pos t params 0
+    if i < 0 then TDyn else if i >= hm_base then TDyn else TVar i
+hm_tvars i n = if i >= n then [] else cons (TVar i) (hm_tvars (i + 1) n)
+hm_pos x xs i = if xs == [] then 0 - 1 else if head xs == x then i else hm_pos x (tail xs) (i + 1)
+
+-- a field that names a type nothing declares (`| Node Tre int`): refused, not read as dyn
+hm_decl_errors decls names fname acc = if decls == [] then reverse acc else hm_decl_errors (tail decls) names fname (hm_decl_err (head decls) names fname acc)
+hm_decl_err d names fname acc = match d
+  | DType n vs -> hm_vs_errs vs names fname n acc
+  | _ -> acc
+hm_vs_errs vs names fname tn acc = if vs == [] then acc else hm_vs_errs (tail vs) names fname tn (hm_v_errs (head vs) names fname tn acc)
+hm_v_errs v names fname tn acc = match v
+  | Variant c idx ar mask fs -> if length fs == ar then hm_fs_errs fs names fname tn c acc else acc
+hm_fs_errs fs names fname tn c acc = if fs == [] then acc else hm_fs_errs (tail fs) names fname tn c (hm_f_errs (head fs) names fname tn c acc)
+hm_f_errs f names fname tn c acc = match f
+  | FList g -> hm_f_errs g names fname tn c acc
+  | FArr g -> hm_f_errs g names fname tn c acc
+  | FTup gs -> hm_fs_errs gs names fname tn c acc
+  | FName t -> if hm_is_base t then acc else if hm_has t names then acc else if hm_is_placeholder t names then acc else if t == "_" then acc else cons (cat [fname, ": error: in type ", tn, ": constructor ", c, " has a field of type '", t, "', which no declaration defines"]) acc
 
 hm_foreign decls acc =
   if decls == [] then acc
@@ -1011,11 +1273,15 @@ hm_group_bodies st genv ctors comp mem =
     let d = arr_get (hm_fns_a st) fi
     let nm = hm_fn_name d
     let _ = arr_set (hm_name_a st) 0 nm
+    let _ = arr_set (hm_name_a st) 1 ""
+    let _ = hm_set_int st 8 0
     let _ = hm_set_int st 5 fi
     let ft = hm_sch_ty (hm_scheme nm mem)
     let env = hm_bind_all (hm_fn_params d) (hm_tys ft) []
     let bt = hm_infer st env (genv, ctors) (hm_fn_body d)
-    let _ = if hm_unify st (hm_ret ft) bt then 0 else hm_err st (cat ["the body's type ", hm_show st bt, " disagrees with its uses ", hm_show st (hm_ret ft)])
+    let _ = hm_set_int st 8 (at_pos (hm_fn_body d))
+    let _ = hm_flush st
+    let _ = if hm_unify st (hm_ret ft) bt then 0 else if hm_num_mix st (hm_ret ft) bt then 0 else hm_err st (cat ["the body's type ", hm_show st bt, " disagrees with its uses ", hm_show st (hm_ret ft)])
     let _ = arr_set (hm_bodies_a st) 0 (cons (BodyRec fi (hm_ret ft) bt) (hm_bodies st))
     hm_group_bodies st genv ctors (tail comp) mem
 hm_group_gen st mem = if mem == [] then [] else let (nm, sch) = head mem in let t = hm_sch_ty sch in cons (nm, Forall (reverse (hm_free st t [])) t (hm_sch_fi sch)) (hm_group_gen st (tail mem))
@@ -1038,7 +1304,7 @@ hm_prepare st decls =
   (st2, (hm_tarjan n adj, ctors, hm_foreign decls []))
 -- the same store with the program's fns and their types
 hm_with_fns st fa ft = match st
-  | Store b o n nm e f v bd fc x y -> Store b o n nm e f v bd fc fa ft
+  | Store b o n nm e f v bd fc x y cl -> Store b o n nm e f v bd fc fa ft cl
 hm_fill fa fns i = if fns == [] then 0 else let _ = arr_set fa i (head fns) in hm_fill fa (tail fns) (i + 1)
 hm_groups st genv ctors sccs = if sccs == [] then genv else hm_groups st (hm_group st genv ctors (head sccs)) ctors (tail sccs)
 hm_round st pre =
@@ -1081,7 +1347,8 @@ hm_flow st src dst sctx dctx =
       let pb = hm_flow_back st dp sp dc sc
       let rb = hm_flow st (hm_ret s) (hm_ret d) sc dc
       if pb then true else rb
-  else if hs == "adt" then (if hm_adt_name s == hm_adt_name d then false else hm_bad_at st dc)
+  -- a declared type's fields cannot be stored into, so its parameters flow one way
+  else if hs == "adt" then (if hm_adt_name s == hm_adt_name d then hm_flow_l st (hm_adt_args s) (hm_adt_args d) sc dc else hm_bad_at st dc)
   else false
 hm_ctx st t ctx = let os = hm_chain_owners st t [] in if os == [] then ctx else os
 hm_flow_l st ss ds sc dc =
@@ -1332,6 +1599,7 @@ hm_static_h st x h =
   else if h == "arr" then hm_static st (hm_elem x)
   else if h == "tup" then hm_static_l st (hm_tys x)
   else if h == "fn" then (if hm_static_l st (hm_tys x) then hm_static st (hm_ret x) else false)
+  else if h == "adt" then hm_static_l st (hm_adt_args x)
   else true
 hm_static_l st ts = if ts == [] then true else if hm_static st (head ts) then hm_static_l st (tail ts) else false
 
@@ -1364,15 +1632,27 @@ hm_count_results st sa fi nf nr nrs = if fi >= nf then (nr, nrs) else hm_count_r
 
 types_file path =
   let src = read_file path
-  let decls = ctor_values (pprog_ast (tokenize src))
+  let wdecls = pprog_at (tokenize src)
+  let decls = ctor_values (at_strip_decls wdecls)
   let (st, pre) = hm_prepare (hm_new_store 0) decls
   let genv = hm_round st pre
   let fns = hm_fns decls
   let _ = print (cat ["--- ", path, " ---"])
   let (k, ns) = hm_report st fns genv 0 0
-  let errs = reverse (hm_errors st)
+  let errs = hm_type_errors wdecls path
   let _ = print (cat ["functions: ", show k, ", fully static: ", show ns, ", type errors: ", show (length errs), ", heterogeneous literals: ", show (hm_int st 1)])
-  let _ = hm_print_all "error: " errs
+  let _ = hm_print_all "" errs
   let _ = print (hm_codegen_summary (opt_decls (inject_auth_fns (inject_grad_fns decls))))
   if errs == [] then 0 else 1
 hm_print_all pre xs = if xs == [] then 0 else let _ = print (cat [pre, head xs]) in hm_print_all pre (tail xs)
+
+-- ── the gate ──
+-- The type errors of a program, each placed at file:line:col: every clash between two concrete
+-- types that the first round of inference finds (later rounds run with slots forced to dyn,
+-- which would hide them). decls is the program as parsed, positions included (pprog_at);
+-- fname is the file its own functions are reported in.
+hm_type_errors decls fname =
+  let (st, pre) = hm_prepare (hm_new_store 0) decls
+  let _ = arr_set (hm_name_a st) 2 fname
+  let _ = hm_round st pre
+  append (hm_decl_errors decls (hm_ty_names decls []) fname []) (reverse (hm_errors st))

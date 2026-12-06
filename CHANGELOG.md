@@ -5,6 +5,68 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Added
+- **A type checker that gates the build** (2026-12-05). The inference in `tools/types.rail`
+  decided representations and gave advice; now a clash between two concrete types is a compile
+  error at `file:line:col`, in the file that holds it, through every driver (ARM64, Linux,
+  x86-64, the suite, the self-compile). Written in Rail; the compiler checks itself on every
+  self-compile and is at its fixed point. What it took:
+  - **Positions.** A token is `(tag, text, position)`. The parser wraps each expression in its
+    position (`NAt`) and an imported function's body in its file (`NSrc`); `pprog_at` returns
+    that tree for the gate and `pprog_ast` the stripped one every other pass reads.
+  - **Rules** (`docs/TYPES.md`). Refused: a value of one type where another is taken,
+    arithmetic or ordering on what is not a number or string, a float where an int is taken, an
+    equality that can never hold, a non-bool condition, guard or side of `&&`/`||`, branches of
+    different types, a list or array of mixed types, a non-int index, a call of a non-function,
+    a closure given the wrong count. Accepted because the language defines it: an int where a
+    float is expected, a comparison with a literal 0 (null), strings under `+` and the
+    orderings. A type variable carries a class where an operator needs a number without saying
+    which, so `sq x = x * x` refuses `sq "ab"`.
+  - **`dyn x`**, a new builtin that compiles to nothing: the one way to say a value is
+    dynamically typed. Nothing becomes `dyn` in silence any more.
+  - **Declared types are parametric** (2026-12-06). A placeholder name among a type's fields
+    is a parameter of the type: `type Opt = | Some v | None` is `Opt a`, `Some 3` is
+    `Opt int`, `unwrap : (Opt a, a) -> a`, and `unb (B "a") - 1` is refused (the field was
+    `dyn` and it printed a number). A field that holds its own type names it
+    (`| Node Tree v Tree`); as a placeholder it would make a type that contains itself, which
+    is refused with that advice, as is a field type nothing declares. In this tree that meant
+    naming the recursive fields of `Map` (`stdlib/map.rail`) and of three `Expr` types
+    (`examples/calculator.rail`, `tools/fuzz/diff_fuzz.rail`, one fuzz repro).
+  - **The last unchecked boundaries.** A `foreign` call refuses a list, a tuple, a closure or
+    a constructed value (C cannot read one). `channel`, `spawn`, `mutex_new` and `rc_alloc`
+    return `ptr` handles and `send`, `recv`, `fiber_await`, `mutex_lock`, `mutex_unlock`,
+    `rc_retain`, `rc_release` take one; what a channel or a fiber hands back stays `dyn`.
+  - **Tests** t340 to t382 (366/366): 34 programs that compiled before, each refused with its
+    message, line and column pinned; the promotions, `dyn` and one declared type at several
+    parameters accepted; the x86 driver; an import's own file. With the gate switched off 40
+    tests fail (measured).
+  - **Removed**: the forward checker that printed `WARNING [typecheck]` (`tc_infer`,
+    `tc_check_decls`) and the literal-evidence check (`check_literals`), both subsumed.
+  - **Programs that compiled and are now refused in this tree, fixed in the same change**:
+    `tools/lsp_server.rail` called its own parameter `json_str` (a string);
+    `tools/test/ftell_read_smoke.rail` read `read_file_bytes`' string as an array and had died
+    by signal since 2026-11-18; `asm_ranges_bad`, `tools/verify/neon_enc.rail` and
+    `tools/v5/asm_gate.rail` passed the assembler `[]` for its label table;
+    `tools/v5/elf_asm.rail` kept labels as a flat list of names and numbers (now pairs, output
+    byte-identical on a sample). Eleven suite tests that relied on a clash say `dyn` now
+    (t90, t195, t221, t224, t243, t310) or expect the gate's message (t227, t295, t297, t320,
+    t321).
+  - **The standard library is typed throughout: no `dyn` in `stdlib/`** (2026-12-06). It built
+    60 records in arrays of mixed types. They are tuples now (`stdlib/tuple.rail`, new, has
+    `tN_K` for field K of an N-tuple), and four records that are written in place are
+    single-typed arrays behind accessors: the Ed25519 point (its flag is a one-cell array),
+    the ServerHello scan, the chunked-body state and the HTTPS session (`hs_valid`, `hs_fd`,
+    `hs_err`, `hs_host` as before). A JSON value is the declared type `Json` (`JObj`,
+    `JArr`, `JStr`, `JNum`, `JBool`, `JNull`) with `json_kind`, `json_pairs`, `json_bool` and
+    `json_num_text` added; `json_get` answers `JNull` for a value that is not an object.
+    `ht_get` is for tables of strings and `ht_get_or ht key default` reads any table.
+    `parallel_shell` returns `(exit_code, stdout)` pairs. Checked beyond the suite: a live
+    TLS 1.3 request and a two-request session against a public host return the same
+    statuses and sizes as master's stack; `tools/attest/verify_selftest.sh` 63 of 63;
+    `tools/verify/check.sh` passes its attestation and known-answer sections.
+    **This changes what stdlib functions return**: a caller that read a result with
+    `arr_get r 0` reads it with `t2_0 r` or `let (a, b) = r`, and a caller that took a JSON
+    value apart as a list uses the accessors. The compiler says where, by line and column.
+
 - **The ML-DSA signature is added to the witness block, not a new format** (2026-12-05). The
   version 2 block of the entries below is withdrawn before any release used it. Reason, measured
   by reading every consumer: one script on the witness feeds the fleet status, the frames, the
@@ -98,6 +160,18 @@ All notable changes to Rail are documented here.
   Recoverable from git history.
 
 ### Fixed
+- **Three float arguments that are not statically float reach the callee whole**
+  (2026-12-05, t363). `norm_float_reg` saved x0 in x3 and let `_rail_fval` overwrite x2, so
+  converting one argument destroyed the third or fourth: `fma32 3 3 3` was 10, and a foreign
+  float function of three arguments given ints read a wrong one. x0 and x2 now wait in x16 and
+  x17. The x86-64 backend converts each argument in its own register and never had the defect;
+  `tools/fuzz/known/x86_float_args_three_ints.rail` holds it to that on an x86-64 host. Found by asking what the gate's "an int is accepted where a float is expected" costs at
+  run time.
+- **`\\x -> ..` is a parse error** (2026-12-05, t362). A second backslash where a lambda's
+  parameter belongs sent `plam` into itself without consuming a token until the stack ran
+  out; `tools/fleet/poll_nodes.rail` had never compiled for that reason.
+- **A refused program fails its suite test instead of ending the suite** (2026-12-05).
+  `run_test` linked the empty assembly of a refused program and the runner died by signal.
 - **Two stdlib names were defined in two modules** (2026-11-27, round 4). `json.rail` carried its own
   copy of `drop` (identical to `list.rail`'s) and now imports `list.rail`; `tokenizer.rail`'s
   `contains_char cs c` (a list scan, the opposite argument order and meaning to `string.rail`'s

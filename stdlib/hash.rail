@@ -9,7 +9,7 @@
 --
 -- API:
 --   set_new / set_add / set_contains       — string set (blocklists)
---   ht_new / ht_put / ht_get / ht_has      — key→value map
+--   ht_new / ht_put / ht_get / ht_get_or / ht_has   (key to value map)
 
 hash_buckets = 8192
 hash_mask = 2147483647
@@ -63,6 +63,17 @@ ht_get ht key =
 ht_has ht key =
   let i = ht_idx key
   ht_pair_exists (arr_get ht i) key
+
+-- ht_get answers "" for an absent key, so it is for tables of strings; a table of any other
+-- type is read with ht_get_or, which takes the answer for an absent key (2026-12-06: until
+-- then ht_get was used on tables of ints too and the "" was a string among them).
+ht_get_or ht key dflt = ht_find_pair_or (arr_get ht (ht_idx key)) key dflt
+ht_find_pair_or pairs key dflt =
+  if length pairs == 0 then dflt
+  else
+    let (k, v) = head pairs
+    if k == key then v
+    else ht_find_pair_or (tail pairs) key dflt
 
 ht_find_pair pairs key =
   if length pairs == 0 then ""

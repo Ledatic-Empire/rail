@@ -23,6 +23,9 @@
 
 -- ── Constants ─────────────────────────────────────────────────────────────
 
+-- the records this module returns are tuples; tN_K reads field K of an N-tuple
+import "stdlib/tuple.rail"
+
 x25519_limb_count = 16
 x25519_a24 = 121665   -- (A-2)/4 for curve y^2 = x^3 + A*x^2 + x, A=486662
 
@@ -341,7 +344,5 @@ x25519 scalar u =
 x25519_safe scalar u =
   let q = arr_new 32 0
   let ok = x25519_scalarmult q scalar u
-  let r = arr_new 2 0
-  let _ = arr_set r 0 q
-  let _ = arr_set r 1 ok
+  let r = (q, ok)
   r

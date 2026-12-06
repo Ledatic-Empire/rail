@@ -22,6 +22,7 @@
 -- ServerHello parsing (5b.2), record layer wrap/unwrap (5b.3), and the
 -- full handshake state machine (5b.4-7).
 
+import "stdlib/tuple.rail"
 import "stdlib/tls13.rail"
 
 -- ── Buffer write helpers ─────────────────────────────────────────────────
@@ -177,9 +178,7 @@ tls13_client_hello random session_id pub sni =
   let o = ch_w_u24 buf o body_len
   -- ClientHello body
   let _ = ch_write_body buf o random session_id pub sni_bytes sni_len
-  let result = arr_new 2 0
-  let _ = arr_set result 0 buf
-  let _ = arr_set result 1 record_total
+  let result = (buf, record_total)
   result
 
 -- ── Buffer read helpers ─────────────────────────────────────────────────
@@ -219,11 +218,7 @@ sh_copy buf off n =
 
 sh_fail _ =
   let z = arr_new 32 0
-  let r = arr_new 4 0
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 0
-  let _ = arr_set r 2 z
-  let _ = arr_set r 3 0
+  let r = (z, 0, z, 0)
   r
 
 -- Walk the extensions. A TLS 1.3 ServerHello may carry only what sets up the key schedule
@@ -232,14 +227,20 @@ sh_fail _ =
 -- repeat, or a length that runs past the block makes the message malformed.
 -- State r: [0] share, [1] saw version 1.3, [2] well formed, [3] saw key_share.
 
+-- The state is a pair: a one-cell array holding the share, and the flags (index 1 saw
+-- version 1.3, 2 well formed, 3 saw key_share; index 0 is unused so the numbers above hold).
 sh_scan_new _ =
-  let r = arr_new 4 0
-  let _ = arr_set r 0 (arr_new 32 0)
-  let _ = arr_set r 2 1
-  r
+  let share = arr_new 1 (arr_new 32 0)
+  let flags = arr_new 4 0
+  let _ = arr_set flags 2 1
+  (share, flags)
+sh_st_share r = arr_get (t2_0 r) 0
+sh_st_set_share r v = arr_set (t2_0 r) 0 v
+sh_st_flag r k = arr_get (t2_1 r) k
+sh_st_set_flag r k v = arr_set (t2_1 r) k v
 
 sh_scan_bad r =
-  let _ = arr_set r 2 0
+  let _ = sh_st_set_flag r 2 0
   r
 
 sh_scan buf off end r =
@@ -252,20 +253,20 @@ sh_scan buf off end r =
     let next = body_off + ext_len
     if next > end then sh_scan_bad r
     else if ext_type == 51 then
-      if arr_get r 3 == 1 then sh_scan_bad r
+      if sh_st_flag r 3 == 1 then sh_scan_bad r
       else if ext_len != 36 then sh_scan_bad r
       else if sh_r_u16 buf body_off != 29 then sh_scan_bad r
       else if sh_r_u16 buf (body_off + 2) != 32 then sh_scan_bad r
       else
-        let _ = arr_set r 0 (sh_copy buf (body_off + 4) 32)
-        let _ = arr_set r 3 1
+        let _ = sh_st_set_share r (sh_copy buf (body_off + 4) 32)
+        let _ = sh_st_set_flag r 3 1
         sh_scan buf next end r
     else if ext_type == 43 then
-      if arr_get r 1 == 1 then sh_scan_bad r
+      if sh_st_flag r 1 == 1 then sh_scan_bad r
       else if ext_len != 2 then sh_scan_bad r
       else if sh_r_u16 buf body_off != 772 then sh_scan_bad r
       else
-        let _ = arr_set r 1 1
+        let _ = sh_st_set_flag r 1 1
         sh_scan buf next end r
     else sh_scan_bad r
 
@@ -297,15 +298,11 @@ tls13_parse_server_hello buf len =
           if ext_end != lim then sh_fail 0
           else
             let st = sh_scan buf ext_start ext_end (sh_scan_new 0)
-            if arr_get st 2 == 0 then sh_fail 0
-            else if arr_get st 1 == 0 then sh_fail 0
-            else if arr_get st 3 == 0 then sh_fail 0
+            if sh_st_flag st 2 == 0 then sh_fail 0
+            else if sh_st_flag st 1 == 0 then sh_fail 0
+            else if sh_st_flag st 3 == 0 then sh_fail 0
             else
-              let result = arr_new 4 0
-              let _ = arr_set result 0 (sh_copy buf 6 32)
-              let _ = arr_set result 1 (sh_r_u16 buf cs_off)
-              let _ = arr_set result 2 (arr_get st 0)
-              let _ = arr_set result 3 1
+              let result = ((sh_copy buf 6 32), (sh_r_u16 buf cs_off), (sh_st_share st), 1)
               result
 
 -- RFC 8446 4.1.3: the ServerHello's legacy_session_id_echo must be the ClientHello's
@@ -382,10 +379,7 @@ tls13_parse_encrypted_extensions buf body_off body_len =
 --   [2] = valid (1 = OK, 0 = malformed)
 
 tls13_cert_malformed _ =
-  let f = arr_new 3 0
-  let _ = arr_set f 0 (arr_new 0 0)
-  let _ = arr_set f 1 0
-  let _ = arr_set f 2 0
+  let f = ((arr_new 0 0), 0, 0)
   f
 
 -- Every length here is the peer's, read before anything is authenticated, so each is
@@ -410,10 +404,7 @@ tls13_parse_certificate buf body_off body_len =
         if cert_len + 3 > list_len then tls13_cert_malformed 0
         else
           let cert_data = sh_copy buf (entry_off + 3) cert_len
-          let result = arr_new 3 0
-          let _ = arr_set result 0 cert_data
-          let _ = arr_set result 1 cert_len
-          let _ = arr_set result 2 1
+          let result = (cert_data, cert_len, 1)
           result
 
 -- ── CertificateVerify (msg_type 0x0f) ───────────────────────────────────
@@ -431,29 +422,17 @@ tls13_parse_certificate buf body_off body_len =
 tls13_parse_certificate_verify buf body_off body_len =
   let z = arr_new 0 0
   if body_len < 4 then
-    let f = arr_new 4 0
-    let _ = arr_set f 0 0
-    let _ = arr_set f 1 z
-    let _ = arr_set f 2 0
-    let _ = arr_set f 3 0
+    let f = (0, z, 0, 0)
     f
   else
     let sig_alg = sh_r_u16 buf body_off
     let sig_len = sh_r_u16 buf (body_off + 2)
     if sig_len + 4 > body_len then
-      let f = arr_new 4 0
-      let _ = arr_set f 0 0
-      let _ = arr_set f 1 z
-      let _ = arr_set f 2 0
-      let _ = arr_set f 3 0
+      let f = (0, z, 0, 0)
       f
     else
       let sig = sh_copy buf (body_off + 4) sig_len
-      let result = arr_new 4 0
-      let _ = arr_set result 0 sig_alg
-      let _ = arr_set result 1 sig
-      let _ = arr_set result 2 sig_len
-      let _ = arr_set result 3 1
+      let result = (sig_alg, sig, sig_len, 1)
       result
 
 -- ── Finished (msg_type 0x14) ────────────────────────────────────────────
@@ -466,17 +445,11 @@ tls13_parse_certificate_verify buf body_off body_len =
 tls13_parse_finished buf body_off body_len =
   if body_len == 32 then
     let vd = sh_copy buf body_off 32
-    let result = arr_new 3 0
-    let _ = arr_set result 0 vd
-    let _ = arr_set result 1 32
-    let _ = arr_set result 2 1
+    let result = (vd, 32, 1)
     result
   else
     let z = arr_new 0 0
-    let f = arr_new 3 0
-    let _ = arr_set f 0 z
-    let _ = arr_set f 1 0
-    let _ = arr_set f 2 0
+    let f = (z, 0, 0)
     f
 
 -- ── Multi-cert chain parse (Layer 9b) ───────────────────────────────
@@ -499,11 +472,7 @@ tls13_parse_cert_chain buf body_off body_len =
     let count = tls13_cc_loop buf entry_off entry_end certs lens 0
     if count < 0 then tls13_cc_fail 0
     else
-      let r = arr_new 4 0
-      let _ = arr_set r 0 certs
-      let _ = arr_set r 1 lens
-      let _ = arr_set r 2 count
-      let _ = arr_set r 3 1
+      let r = (certs, lens, count, 1)
       r
 
 tls13_cc_loop buf off end certs lens i =
@@ -521,10 +490,5 @@ tls13_cc_loop buf off end certs lens i =
     tls13_cc_loop buf next end certs lens (i + 1)
 
 tls13_cc_fail _ =
-  let z = arr_new 0 0
-  let r = arr_new 4 0
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 z
-  let _ = arr_set r 2 0
-  let _ = arr_set r 3 0
+  let r = (arr_new 0 (arr_new 0 0), arr_new 0 0, 0, 0)
   r

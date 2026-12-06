@@ -12,6 +12,7 @@
 -- sha512 hash already loaded (typical via tls13_client.rail).
 
 -- The modules whose names this one uses (2026-10-30): it compiles when imported alone.
+import "stdlib/tuple.rail"
 import "stdlib/asn1.rail"
 import "stdlib/ecdsa_p384.rail"
 import "stdlib/sha256.rail"
@@ -47,29 +48,23 @@ cvp384_extract_xy cert fields =
     let y = arr_new 48 0
     let _ = sha_copy_bytes cert x (pk_off + 1) 0 48
     let _ = sha_copy_bytes cert y (pk_off + 49) 0 48
-    let r = arr_new 3 0
-    let _ = arr_set r 0 x
-    let _ = arr_set r 1 y
-    let _ = arr_set r 2 1
+    let r = (x, y, 1)
     r
 
 cvp384_fail _ =
   let z = arr_new 48 0
-  let r = arr_new 3 0
-  let _ = arr_set r 0 z
-  let _ = arr_set r 1 z
-  let _ = arr_set r 2 0
+  let r = (z, z, 0)
   r
 
 -- Verify lower's signature (ECDSA-with-SHA384) using upper's P-384 pubkey.
 cv_chain_p384 tbs tbs_len sig sig_len upper upper_len =
   let pk = cv_extract_p384_pubkey upper upper_len
-  if arr_get pk 2 == 0 then 0
+  if t3_2 pk == 0 then 0
   else cvp384_verify tbs tbs_len sig sig_len pk
 
 cvp384_verify tbs tbs_len sig sig_len pk =
-  let px = arr_get pk 0
-  let py = arr_get pk 1
+  let px = t3_0 pk
+  let py = t3_1 pk
   let parsed = asn1_parse_ecdsa_sig_max sig sig_len 0 sig_len 48
   if arr_get parsed 4 == 0 then 0
   else cvp384_run tbs tbs_len sig parsed px py

@@ -113,7 +113,8 @@ import "stdlib/hash.rail"
 | `hash_int` | `int -> int` | Hash an integer (converts to string first). |
 | `ht_new` | `_ -> hashtable` | Create a new hash table (64 buckets). |
 | `ht_put` | `ht key value -> hashtable` | Insert/update a key-value pair. |
-| `ht_get` | `ht key -> string` | Look up a value by key. Returns "" if not found. |
+| `ht_get` | `ht key -> string` | Look up a value in a table of strings. Returns "" if not found. |
+| `ht_get_or` | `ht key default -> value` | Look up a value in a table of any type; the default answers for an absent key. |
 
 ### Example
 
@@ -132,7 +133,7 @@ main =
 
 ## json
 
-**Pure Rail JSON parser.** Parses JSON into a tagged list representation, with accessors and serialization.
+**Pure Rail JSON parser.** Parses JSON into a `Json` value, with accessors and serialization.
 
 ```rail
 import "stdlib/json.rail"
@@ -140,27 +141,34 @@ import "stdlib/json.rail"
 
 ### Representation
 
-JSON values are represented as tagged lists:
+A JSON value is a declared type (since 2026-12-06; before that it was a list whose head was a
+tag, which no type describes):
 
-| JSON | Rail representation |
-|------|-------------------|
-| `"hello"` | `["str", "hello"]` |
-| `42` | `["num", 42]` |
-| `true` | `["bool", true]` |
-| `null` | `["null"]` |
-| `[1, 2]` | `["arr", [["num", 1], ["num", 2]]]` |
-| `{"k": "v"}` | `["obj", [("k", ["str", "v"])]]` |
+```rail
+type Json =
+  | JObj [(str, Json)]
+  | JArr [Json]
+  | JStr str
+  | JNum int str      -- the integer part and the source text ("" when built by hand)
+  | JBool bool
+  | JNull
+```
 
 ### Functions
 
-| Function | Signature | Description |
-|----------|-----------|-------------|
-| `parse_json` | `string -> json_value` | Parse a JSON string into a Rail value. |
-| `json_get` | `obj key -> json_value` | Get a value from a JSON object by key. |
-| `json_str` | `json_value -> string` | Extract a string value (returns "" for non-strings). |
-| `json_int` | `json_value -> int` | Extract an integer value (returns 0 for non-numbers). |
-| `json_items` | `json_value -> [json_value]` | Extract array items (returns [] for non-arrays). |
-| `json_encode` | `json_value -> string` | Serialize a JSON value back to a string. |
+| Function | Type | Description |
+|----------|------|-------------|
+| `parse_json` | `str -> Json` | Parse a JSON string. |
+| `json_get` | `(Json, str) -> Json` | A field of an object; `JNull` for an absent key or a value that is not an object. |
+| `json_str` | `Json -> str` | The string ("" for any other value). |
+| `json_int` | `Json -> int` | The integer part of a number (0 for any other value). |
+| `json_float` | `Json -> float` | The number, read from its source text. |
+| `json_num_text` | `Json -> str` | A number's source text. |
+| `json_bool` | `Json -> bool` | The boolean (false for any other value). |
+| `json_items` | `Json -> [Json]` | An array's items ([] for any other value). |
+| `json_pairs` | `Json -> [(str, Json)]` | An object's pairs, in order. |
+| `json_kind` | `Json -> str` | "obj", "arr", "str", "num", "bool" or "null". |
+| `json_encode` | `Json -> str` | Serialize back to a string. |
 
 ### Example
 

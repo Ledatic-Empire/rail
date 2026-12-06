@@ -22,11 +22,7 @@ main =
   let lines = str_split "\n" src
 
   -- Pass 1: section sizes + label-section-offset table.
-  let p1 = ea_pass1 lines
-  let text_size = head p1
-  let data_size = head (tail p1)
-  let bss_size  = head (tail (tail p1))
-  let labels_se = head (tail (tail (tail p1)))
+  let (text_size, data_size, bss_size, labels_se) = ea_pass1 lines
   let _ = print (cat ["text=", show text_size, " data=", show data_size, " bss=", show bss_size])
 
   -- Layout: choose phnum first (text only vs text+data+bss).

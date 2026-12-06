@@ -26,6 +26,7 @@
 -- ── 32-bit op helpers ────────────────────────────────────────────────
 
 -- The modules whose names this one uses (2026-10-30): it compiles when imported alone.
+import "stdlib/tuple.rail"
 import "stdlib/bytes.rail"
 import "stdlib/sha256.rail"
 
@@ -306,9 +307,7 @@ s5_pad_bytes buf n =
   let _ = arr_set out (total - 3) (bit_and (shr bits 16) 255)
   let _ = arr_set out (total - 2) (bit_and (shr bits 8)  255)
   let _ = arr_set out (total - 1) (bit_and bits 255)
-  let r = arr_new 2 0
-  let _ = arr_set r 0 out
-  let _ = arr_set r 1 total
+  let r = (out, total)
   r
 
 s5_run_blocks h padded total k off =
@@ -344,8 +343,8 @@ sha512_bytes buf n =
   let h = s5_load_h s5_h512_hex
   let k = s5_load_k 0
   let p = s5_pad_bytes buf n
-  let padded = arr_get p 0
-  let total = arr_get p 1
+  let padded = t2_0 p
+  let total = t2_1 p
   let _ = s5_run_blocks h padded total k 0
   s5_state_to_bytes h
 
@@ -353,8 +352,8 @@ sha384_bytes buf n =
   let h = s5_load_h s5_h384_hex
   let k = s5_load_k 0
   let p = s5_pad_bytes buf n
-  let padded = arr_get p 0
-  let total = arr_get p 1
+  let padded = t2_0 p
+  let total = t2_1 p
   let _ = s5_run_blocks h padded total k 0
   let full = s5_state_to_bytes h
   -- SHA-384 truncates to first 48 bytes.

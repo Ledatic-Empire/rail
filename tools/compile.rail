@@ -293,32 +293,44 @@ lm_loop ts ps depth fresh st tacc pacc =
 
 layout_match ts ps = lm_loop ts ps 0 1 [] [] []
 
+-- A token is (tag, text, position): the position is line * 4096 + column, zipped in from the
+-- lexer's position list once the layout passes are done, so the parser can say where an
+-- expression starts (the type gate's errors, 2026-12-05).
 tokenize src =
-  let (toks, pos) = tc (chars src) [] [] 1 1
-  let (toks1, pos1) = strip_nl_pp toks pos
-  let (toks2, _) = layout_match toks1 pos1
-  toks2
+  let (toks, pos) = tokenize_with_pos src
+  toks
 
 tokenize_with_pos src =
   let (toks, pos) = tc (chars src) [] [] 1 1
   let (toks1, pos1) = strip_nl_pp toks pos
-  layout_match toks1 pos1
+  let (toks2, pos2) = layout_match toks1 pos1
+  (tok_zip toks2 pos2 [], pos2)
+tok_zip ts ps acc =
+  if ts == [] then rev acc
+  else if ps == [] then rev acc
+  else
+    let (tg, v) = head ts
+    let (ln, col) = head ps
+    tok_zip (tail ts) (tail ps) (cons (tg, v, ln * 4096 + (if col > 4095 then 4095 else col)) acc)
 
 -- ===========================================================================
 -- PARSER: tokens to the typed syntax tree
 -- ===========================================================================
 tt t =
-  let (tg, _) = t
+  let (tg, _, _) = t
   tg
 tv t =
-  let (_, v) = t
+  let (_, v, _) = t
   v
+tp t =
+  let (_, _, p) = t
+  p
 -- PERF: cu/ad use `ts == []`, NOT `length ts == 0`. The parser threads the
 -- shrinking token list and calls cu/ad once per token; `length` re-walks the
 -- entire remainder each call -> O(tokens^2) (~1.5e10 on compile.rail's ~100K
 -- tokens; _rail_length was the #1 self-compile hotspot, 3.4x the next leaf).
 -- `== []` is O(1) and yields byte-identical tokens -> fixed point preserved.
-cu ts = if ts == [] then ("eof", "") else head ts
+cu ts = if ts == [] then ("eof", "", 0) else head ts
 ct ts = tt (cu ts)
 cv ts = tv (cu ts)
 ad ts = if ts == [] then [] else tail ts
@@ -375,6 +387,10 @@ pa ts =
 -- Desugars  \a b c -> e  into nested  \a -> \b -> \c -> e  (["F" a ["F" b ...]]),
 -- which collect_lam_params re-flattens to a multi-param closure at codegen.
 plam ts =
+  -- a lambda's `\` is followed by a name; anything else used to recurse here without consuming
+  -- a token until the stack ran out (`\\x -> ..`, tools/fleet/poll_nodes.rail, 2026-12-05)
+  if ct ts != "id" then (NErr (cat ["expected a parameter name after '\\' in a lambda, got '", cv ts, "' (", show (length ts), " toks left)"]) (show (length ts)), ts)
+  else
   let (p, r) = xp "id" ts
   if ct r == "ar" then
     let (b, r2) = pe (ad r)
@@ -485,8 +501,13 @@ ppir l ts =
     ppir (NApp r2 l) r3
   else (l, ts)
 
+-- Every expression the parser enters here is wrapped in the position of its first token
+-- (NAt, tools/ast.rail); pprog_ast strips the wrappers again.
 pe ts =
   let ts2 = sn ts
+  let (e, r) = pe0 ts2
+  (NAt (tp (cu ts2)) e, r)
+pe0 ts2 =
   let tg = ct ts2
   let v = cv ts2
   if tg == "kw" then
@@ -587,7 +608,7 @@ pat_literal c bs =
 -- makes unique. Until 2026-09-23 the name was read as a constructor that does not exist: the
 -- arm never matched, or crashed on a tag load, or bound nothing.
 mk_match scrut arms r = if arms_have_var_pat arms then mk_match_bound scrut arms r else NMatch scrut arms
-mk_match_bound scrut arms r = match scrut
+mk_match_bound scrut arms r = match at_peel scrut
   | NVar v -> NMatch scrut (bind_var_pats arms v)
   | _ -> mk_match_fresh scrut arms (cat ["__m", show (length r)])
 mk_match_fresh scrut arms uid = NLet uid scrut (NMatch (NVar uid) (bind_var_pats arms uid))
@@ -845,18 +866,21 @@ resolve_bare_import name =
     let cmd = cat ["f='", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f='", bindir, "/stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f='stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=\"$HOME/.rail/packages/", name, "/", name, ".rail\"; test -f \"$f\" && echo \"$f\" && exit 0; echo _NOT_FOUND"]
     trim (shell cmd)
 
-pprog_ast ts =
+-- pprog_at: the program with positions (NAt, NSrc), for the type gate. pprog_ast: the same
+-- program with them stripped, which is what every other pass reads.
+pprog_ast ts = at_strip_decls (pprog_at ts)
+pprog_at ts =
   let ts2 = sn ts
   if ct ts2 == "eof" then []
   else if ct ts2 == "dir" then
     if cv ts2 == "generate" then
       let (desc, r) = xp "str" (ad ts2)
       let gen_decls = gen_compile_time desc
-      append gen_decls (pprog_ast r)
+      append gen_decls (pprog_at r)
     else if cv ts2 == "grad" then
       let (gnm, r) = xp "id" (ad ts2)
-      cons (DGradMark gnm) (pprog_ast r)
-    else pprog_ast (ad ts2)
+      cons (DGradMark gnm) (pprog_at r)
+    else pprog_at (ad ts2)
   else if ct ts2 == "kw" then
     if cv ts2 == "import" then
       let r = ad ts2
@@ -867,20 +891,20 @@ pprog_ast ts =
         -- import would have defined, and the program died at load with the names unbound).
         let (path0, r2) = xp "str" r
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_ast r2)
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_at r2)
         else
           let imp_src = read_file path
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
-          let imp_decls = relocate_import_errs (filter_exports_ast (pprog_ast imp_toks)) path imp_pos (length imp_toks) (show (length r2))
+          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_at imp_toks)) path imp_pos (length imp_toks) (show (length r2)))
           -- Check for "as Name" qualifier
           let r3 = sn r2
           if ct r3 == "id" then
             if cv r3 == "as" then
               let (qname, r4) = xp "id" (ad r3)
               let prefixed = prefix_decls_ast (append qname "_") imp_decls
-              import_merge prefixed (pprog_ast r4)
-            else import_merge imp_decls (pprog_ast r2)
-          else import_merge imp_decls (pprog_ast r2)
+              import_merge prefixed (pprog_at r4)
+            else import_merge imp_decls (pprog_at r2)
+          else import_merge imp_decls (pprog_at r2)
       else if ct (sn r) == "id" then
         -- Bare: import math | import math as M
         let (name, r2) = xp "id" r
@@ -888,17 +912,17 @@ pprog_ast ts =
         let _ = if str_starts_with "_NOT_FOUND" path then print (cat ["Error: cannot resolve import '", name, "' (searched ./, stdlib/, ~/.rail/packages/)"]) else 0
         let imp_src = read_file path
         let imp_toks = tokenize imp_src
-        let imp_decls = filter_exports_ast (pprog_ast imp_toks)
+        let imp_decls = at_src_decls path (filter_exports_ast (pprog_at imp_toks))
         -- Check for "as Name" qualifier
         let r3 = sn r2
         if ct r3 == "id" then
           if cv r3 == "as" then
             let (qname, r4) = xp "id" (ad r3)
             let prefixed = prefix_decls_ast (append qname "_") imp_decls
-            import_merge prefixed (pprog_ast r4)
-          else import_merge imp_decls (pprog_ast r2)
-        else import_merge imp_decls (pprog_ast r2)
-      else pprog_ast r
+            import_merge prefixed (pprog_at r4)
+          else import_merge imp_decls (pprog_at r2)
+        else import_merge imp_decls (pprog_at r2)
+      else pprog_at r
     else if cv ts2 == "link" then
       -- link "path.s": the program carries that assembly (2026-11-04). The file is read like a
       -- quoted import (the current directory, then beside the compiler), assembled by Rail's own
@@ -906,19 +930,19 @@ pprog_ast ts =
       -- starting with "-" (link "-lsqlite3") stays what it was: parsed, not acted on.
       let r = ad ts2
       let (path0, r2) = xp "str" r
-      if str_starts_with "-" path0 then pprog_ast r2
+      if str_starts_with "-" path0 then pprog_at r2
       else
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_ast r2)
-        else cons (DLink path) (pprog_ast r2)
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_at r2)
+        else cons (DLink path) (pprog_at r2)
     else
       let (d, r) = pdcl ts2
-      if ast_is_err d then cons d (pprog_ast (sks ts2))
-      else cons d (pprog_ast r)
+      if ast_is_err d then cons d (pprog_at (sks ts2))
+      else cons d (pprog_at r)
   else
     let (d, r) = pdcl ts2
-    if ast_is_err d then cons d (pprog_ast (sks ts2))
-    else cons d (pprog_ast r)
+    if ast_is_err d then cons d (pprog_at (sks ts2))
+    else cons d (pprog_at r)
 
 -- An import's declarations go ahead of the rest of the program, minus any later declaration
 -- identical to one of them: a library imported along two paths (a diamond) is defined once.
@@ -1438,7 +1462,8 @@ get_opc_inline op lc =
 -- EXPRESSION CODEGEN: builtins, nodes, match arms
 -- ===========================================================================
 cg_bi fname args env ar lc sl tp fs =
-  if fname == "print" then
+  if fname == "dyn" then cg (head args) env ar lc sl tp fs
+  else if fname == "print" then
     let (aa, lc1, sl1) = cg (head args) env ar lc sl false fs
     let arg_float = is_float (head args) env
     if arg_float then
@@ -2314,7 +2339,14 @@ cg_push_call_args fname i args env ar lc sl fs =
 
 -- After cg_pop_regs: argument i (in x<i>) must be raw float bits; convert it
 -- unless it is statically float. Used by float_arr_set/new and foreign calls.
-norm_float_reg i = if i == 0 then unbox_float_asm else cat ["    mov x3, x0\n    mov x0, x", show i, "\n    bl _rail_fval\n    fmov x", show i, ", d0\n    mov x0, x3\n"]
+-- _rail_fval reads x0 and writes x2 and d0, and x0..x14 may all hold arguments, so x0 and x2
+-- wait in x16 and x17 (never arguments). Until 2026-12-05 x0 waited in x3 and x2 was not saved:
+-- converting argument 0 or 1 destroyed a third argument still to be converted, and converting
+-- any argument destroyed a fourth (`fma32 3 3 3` was 10).
+norm_float_reg i =
+  if i == 0 then "    mov x17, x2\n    bl _rail_fval\n    fmov x0, d0\n    mov x2, x17\n"
+  else if i == 2 then "    mov x16, x0\n    mov x0, x2\n    bl _rail_fval\n    fmov x2, d0\n    mov x0, x16\n"
+  else cat ["    mov x16, x0\n    mov x17, x2\n    mov x0, x", show i, "\n    bl _rail_fval\n    fmov x", show i, ", d0\n    mov x0, x16\n    mov x2, x17\n"]
 
 norm_float_args args env ar i =
   if length args == 0 then ""
@@ -5039,7 +5071,7 @@ opt_decl d = match d
   | _ -> d
 
 -- ===========================================================================
--- CHECKS: exhaustiveness, patterns, constructor values, type warnings, parse errors
+-- CHECKS: exhaustiveness, patterns, constructor values, parse errors
 -- ===========================================================================
 build_ctor_siblings decls =
   if length decls == 0 then []
@@ -5265,201 +5297,6 @@ cvals_apply f i n = if i >= n then f else cvals_apply (NApp f (NVar (cat ["__ca"
 -- \__c(given) .. \__c(ar-1) -> app __c(given) .. __c(ar-1)
 cvals_lambda app i ar = if i >= ar then app else NLam (cat ["__c", show i]) (cvals_lambda (NApp app (NVar (cat ["__c", show i]))) (i + 1) ar)
 
-tc_lookup name tenv =
-  if length tenv == 0 then "any"
-  else
-    let (k, v) = head tenv
-    if k == name then v
-    else tc_lookup name (tail tenv)
-
-tc_builtin_ret fname =
-  if fname == "head" then ("list", "any", 1)
-  else if fname == "tail" then ("list", "list", 1)
-  else if fname == "reverse" then ("list", "list", 1)
-  else if fname == "range" then ("int", "list", 1)
-  else if fname == "length" then ("any", "int", 1)
-  else if fname == "show" then ("any", "string", 1)
-  else if fname == "print" then ("any", "int", 1)
-  else if fname == "read_file" then ("string", "string", 1)
-  else if fname == "read_file_bytes" then ("string", "any", 1)
-  else if fname == "shell" then ("string", "string", 1)
-  else if fname == "chars" then ("string", "list", 1)
-  else if fname == "char_to_int" then ("string", "int", 1)
-  else if fname == "char_from_int" then ("int", "string", 1)
-  else if fname == "show_float_exact" then ("float", "string", 1)
-  else if fname == "bit_and" then ("int", "int", 2)
-  else if fname == "bit_or" then ("int", "int", 2)
-  else if fname == "bit_xor" then ("int", "int", 2)
-  else if fname == "shl" then ("int", "int", 2)
-  else if fname == "shr" then ("int", "int", 2)
-  else if fname == "rotr" then ("int", "int", 2)
-  else if fname == "rotl" then ("int", "int", 2)
-  else if fname == "byte_at" then ("any", "int", 2)
-  else if fname == "byte_set" then ("any", "int", 3)
-  else if fname == "not" then ("bool", "bool", 1)
-  else if fname == "to_float" then ("int", "float", 1)
-  else if fname == "parse_float" then ("string", "float", 1)
-  else if fname == "parse_int" then ("string", "int", 1)
-  else if fname == "to_int" then ("float", "int", 1)
-  else if fname == "round32" then ("float", "float", 1)
-  else if fname == "f32_bits" then ("float", "int", 1)
-  else tc_builtin_ret2 fname
-
-tc_builtin_ret2 fname =
-  if fname == "cons" then ("any", "list", 2)
-  else if fname == "append" then ("any", "any", 2)
-  else if fname == "write_file" then ("string", "int", 2)
-  else if fname == "split" then ("string", "list", 2)
-  else if fname == "join" then ("string", "string", 2)
-  else if fname == "map" then ("fun", "list", 2)
-  else if fname == "filter" then ("fun", "list", 2)
-  else if fname == "fold" then ("fun", "any", 3)
-  else ("any", "any", 0 - 1)
-
-tc_infer node tenv fname_ctx = match node
-  | NInt v -> "int"
-  | NFloat v -> "float"
-  | NStr v -> "string"
-  | NBool v -> "bool"
-  | NVar v -> tc_lookup v tenv
-  | NList es -> "list"
-  | NTup es -> "tuple"
-  | NLam p b -> "fun"
-  | NOp o l r -> tc_infer_op node tenv fname_ctx
-  | NIf c t e -> tc_infer_if node tenv fname_ctx
-  | NLet x v b -> tc_infer_let node tenv fname_ctx
-  | NLetTup xs v b -> tc_infer_td node tenv fname_ctx
-  | NApp f a -> tc_infer_app node tenv fname_ctx
-  | _ -> "any"
-
-tc_infer_op node tenv fname_ctx =
-  let op = op_base (nd_s1 node)
-  -- a dotted op (+. -. <. ...) converts both sides to float, so its result is float and a
-  -- comparison through it never mismatches (2026-11-24: `d >. 0.5` after
-  -- `let d = m -. (int_to_float f)` warned "mismatched types 'int' and 'float'")
-  let dotted = op_is_dotted (nd_s1 node)
-  let lt = if dotted then "float" else tc_infer (nd_n2 node) tenv fname_ctx
-  let rt = if dotted then "float" else tc_infer (nd_n3 node) tenv fname_ctx
-  if op == "+" then
-    if lt == "string" || rt == "string" then "string"
-    else if lt == "float" || rt == "float" then "float"
-    else "int"
-  else if op == "-" || op == "*" || op == "/" || op == "%" then
-    let _ = if lt == "string" then print (cat ["  WARNING [typecheck] in ", fname_ctx, ": arithmetic '", op, "' on string value"]) else 0
-    let _ = if rt == "string" then print (cat ["  WARNING [typecheck] in ", fname_ctx, ": arithmetic '", op, "' on string value"]) else 0
-    let _ = if lt == "list" then print (cat ["  WARNING [typecheck] in ", fname_ctx, ": arithmetic '", op, "' on list value"]) else 0
-    let _ = if rt == "list" then print (cat ["  WARNING [typecheck] in ", fname_ctx, ": arithmetic '", op, "' on list value"]) else 0
-    let _ = if lt == "bool" then print (cat ["  WARNING [typecheck] in ", fname_ctx, ": arithmetic '", op, "' on bool value"]) else 0
-    let _ = if rt == "bool" then print (cat ["  WARNING [typecheck] in ", fname_ctx, ": arithmetic '", op, "' on bool value"]) else 0
-    if lt == "float" || rt == "float" then "float" else "int"
-  else if op == "&&" || op == "||" then "bool"
-  else if op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=" then
-    let _ = if op == "<" || op == ">" || op == "<=" || op == ">=" then
-      if lt != "any" then
-        if rt != "any" then
-          if lt != rt then
-            print (cat ["  WARNING [typecheck] in ", fname_ctx, ": comparison '", op, "' on mismatched types '", lt, "' and '", rt, "'"])
-          else 0
-        else 0
-      else 0
-    else 0
-    "bool"
-  else "any"
-
-tc_infer_if node tenv fname_ctx =
-  let _ = tc_infer (nd_n1 node) tenv fname_ctx
-  let then_t = tc_infer (nd_n2 node) tenv fname_ctx
-  let else_t = tc_infer (nd_n3 node) tenv fname_ctx
-  if then_t == else_t then then_t
-  else if then_t == "any" then else_t
-  else if else_t == "any" then then_t
-  else "any"
-
-tc_infer_let node tenv fname_ctx =
-  let nm = nd_s1 node
-  let val_t = tc_infer (nd_n2 node) tenv fname_ctx
-  let tenv2 = cons (nm, val_t) tenv
-  tc_infer (nd_n3 node) tenv2 fname_ctx
-
-tc_infer_td node tenv fname_ctx =
-  let names = nd_names node
-  let _ = tc_infer (nd_n2 node) tenv fname_ctx
-  let tenv2 = tc_add_names names tenv
-  tc_infer (nd_n3 node) tenv2 fname_ctx
-
-tc_add_names names tenv =
-  if length names == 0 then tenv
-  else tc_add_names (tail names) (cons (head names, "any") tenv)
-
-tc_infer_app node tenv fname_ctx =
-  let (fname, fargs) = ast_flat node
-  let nargs = length fargs
-  if fname == "_expr" then
-    let fn_node = ast_app_fn node
-    if nd_tag fn_node == "F" then "any"
-    else
-      let fn_t = tc_infer fn_node tenv fname_ctx
-      let _ = if fn_t != "any" then
-        if fn_t != "fun" then
-          print (cat ["  WARNING [typecheck] in ", fname_ctx, ": calling non-function value of type '", fn_t, "'"])
-        else 0
-      else 0
-      "any"
-  else
-    let (exp_arg_t, ret_t, bi_arity) = tc_builtin_ret fname
-    if bi_arity != (0 - 1) then
-      -- Check arity for builtins
-      let _ = if bi_arity != nargs then
-        if bi_arity > 0 then
-          print (cat ["  WARNING [typecheck] in ", fname_ctx, ": '", fname, "' expects ", show bi_arity, " argument(s), got ", show nargs])
-        else 0
-      else 0
-      -- Check first argument type for single-arg builtins that expect list
-      let _ = if nargs >= 1 then
-        if exp_arg_t == "list" then
-          let arg_t = tc_infer (head fargs) tenv fname_ctx
-          if arg_t != "any" then
-            if arg_t != "list" then
-              print (cat ["  WARNING [typecheck] in ", fname_ctx, ": '", fname, "' expects list argument, got '", arg_t, "'"])
-            else 0
-          else 0
-        else 0
-      else 0
-      ret_t
-    else
-      -- User-defined or local variable: check if calling a non-function
-      let var_t = tc_lookup fname tenv
-      let _ = if var_t != "any" then
-        if var_t != "fun" then
-          print (cat ["  WARNING [typecheck] in ", fname_ctx, ": calling non-function '", fname, "' of type '", var_t, "'"])
-        else 0
-      else 0
-      let _ = tc_infer_args fargs tenv fname_ctx
-      "any"
-
-tc_infer_args fargs tenv fname_ctx =
-  if length fargs == 0 then 0
-  else
-    let _ = tc_infer (head fargs) tenv fname_ctx
-    tc_infer_args (tail fargs) tenv fname_ctx
-
-tc_param_env params =
-  if length params == 0 then []
-  else cons (head params, "any") (tc_param_env (tail params))
-
-tc_check_decls decls =
-  if length decls == 0 then 0
-  else
-    let d = head decls
-    if decl_is_fn d then
-      let nm = decl_fn_name d
-      let ps = decl_fn_params d
-      let body = decl_fn_body d
-      let tenv = tc_param_env ps
-      let _ = tc_infer body tenv nm
-      tc_check_decls (tail decls)
-    else tc_check_decls (tail decls)
-
 list_nth lst n =
   if length lst == 0 then (0, 0)
   else if n == 0 then head lst
@@ -5530,7 +5367,8 @@ int_literals_out_of_range toks positions fname acc =
   if toks == [] then acc
   else if positions == [] then acc
   else
-    let (tg, v) = head toks
+    let tg = tt (head toks)
+    let v = tv (head toks)
     if tg == "int" && int_lit_fits v == false then
       let (ln, col) = head positions
       let _ = print (cat [fname, ":", show ln, ":", show col, ": error: integer literal ", v, " does not fit in 63 bits (the largest int is ", int_lit_max, ")"])
@@ -5548,14 +5386,15 @@ import "tools/runtime_arm64_data.rail"
 compile_program_with_file src fname =
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let decls = inject_grad_fns (pprog_ast toks)
+  let wdecls = pprog_at toks
+  let decls = inject_grad_fns (at_strip_decls wdecls)
   let _ = warn_shadowed src fname decls
   let errs = ce_decls decls
   let nerrs = report_errors errs positions ntoks fname + int_literals_out_of_range toks positions fname 0 + float_builtin_redefined decls fname + builtin_redefined decls fname
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
     ""
-  else compile_checked (inject_auth_fns decls)
+  else compile_checked (inject_auth_fns decls) wdecls fname
 
 -- parse_float is tools/decimal64.rail compiled into the program that calls it (Tier 3, step 8,
 -- the run-time half, 2026-10-22). The compiler carries that file's text in the generated
@@ -5578,7 +5417,44 @@ decls_use_name nm decls =
   else if decl_is_fn (head decls) && uses_var (decl_fn_body (head decls)) nm then true
   else decls_use_name nm (tail decls)
 
-compile_checked decls0 =
+-- The type gate (2026-12-05): the program as parsed, positions and all, goes through one round
+-- of inference (tools/types.rail, hm_type_errors) and every clash between two concrete types
+-- is a compile error at its file, line and column. It runs on what the programmer wrote, before
+-- the optimizer and before any synthesized function joins the program. Returns the error count.
+type_gate wdecls fname =
+  let errs = hm_type_errors wdecls fname
+  if errs == [] then 0
+  else
+    let _ = hm_print_all "" errs
+    length errs
+
+-- `dyn x` is x, said to be dynamically typed: the types read it (get_arities runs first), the
+-- code generators never see it.
+dyn_erase n = match n
+  | NApp f a -> dyn_erase_app f (dyn_erase a)
+  | NOp o l r -> NOp o (dyn_erase l) (dyn_erase r)
+  | NLam p b -> NLam p (dyn_erase b)
+  | NList es -> NList (dyn_erase_l es)
+  | NTup es -> NTup (dyn_erase_l es)
+  | NLet x v b -> NLet x (dyn_erase v) (dyn_erase b)
+  | NLetTup xs v b -> NLetTup xs (dyn_erase v) (dyn_erase b)
+  | NIf c t e -> NIf (dyn_erase c) (dyn_erase t) (dyn_erase e)
+  | NMatch sc arms -> NMatch (dyn_erase sc) (dyn_erase_arms arms)
+  | _ -> n
+dyn_erase_app f a = if ast_is_var f "dyn" then a else NApp (dyn_erase f) a
+dyn_erase_l ns = if ns == [] then [] else cons (dyn_erase (head ns)) (dyn_erase_l (tail ns))
+dyn_erase_arms arms = if arms == [] then [] else cons (dyn_erase_arm (head arms)) (dyn_erase_arms (tail arms))
+dyn_erase_arm a = match a
+  | Arm c bs b g -> Arm c bs (dyn_erase b) (dyn_erase_guard g)
+dyn_erase_guard g = match g
+  | NoGuard -> NoGuard
+  | Guard n -> Guard (dyn_erase n)
+dyn_erase_decls ds = if ds == [] then [] else cons (dyn_erase_decl (head ds)) (dyn_erase_decls (tail ds))
+dyn_erase_decl d = match d
+  | DFn n ps b -> if is_in "dyn" (arity_binders b ps) then d else if uses_var b "dyn" then DFn n ps (dyn_erase b) else d
+  | _ -> d
+
+compile_checked decls0 wdecls fname =
   let decls = inject_parse_float decls0
   let td = opt_decls (ctor_values decls)
   let ar = get_arities td
@@ -5586,7 +5462,6 @@ compile_checked decls0 =
   let match_errs = check_exhaustiveness td siblings
   let arity_errs = check_arities td (append (arity_fn_names td) (builtin_arities 0))
   let pat_errs = check_patterns td
-  let lit_errs = check_literals td td
   if match_errs > 0 then
     let _ = print (cat [show match_errs, " non-exhaustive match error(s) -- add missing arms or wildcard _"])
     ""
@@ -5596,13 +5471,14 @@ compile_checked decls0 =
   else if pat_errs > 0 then
     let _ = print (cat [show pat_errs, " pattern error(s)"])
     ""
-  else if lit_errs > 0 then
-    let _ = print (cat [show lit_errs, " type error(s) evident from a literal"])
+  else
+  let ty_errs = type_gate wdecls fname
+  if ty_errs > 0 then
+    let _ = print (cat [show ty_errs, " type error(s)"])
     ""
   else
-  let _ = tc_check_decls td
   let hdr = ".section __TEXT,__text\n.global _main\n.p2align 2\n\n"
-  let (funcs, gc_descs, _) = compile_funcs td ar 0
+  let (funcs, gc_descs, _) = compile_funcs (dyn_erase_decls td) ar 0
   let rt = runtime_asm
   let linked = linked_asm td
   let gc_desc_block = cat ["\n.section __DATA,__data\n.p2align 3\n.global _gc_desc_table_start\n_gc_desc_table_start:\n", gc_descs, ".global _gc_desc_table_end\n_gc_desc_table_end:\n"]
@@ -5633,7 +5509,7 @@ linked_asm decls =
 -- make (the `cat` idiom) keeps its own count. Not listed, so not checked: channel, spawn,
 -- send, recv, the fiber and mutex calls (programs bind the socket `send` and `recv` over
 -- them through the FFI).
-builtin_arity1 = ["alloc_stats_snapshot", "arena_mark", "arena_reset", "arr_len", "cat", "char_from_int", "char_to_int", "chars", "err_msg", "error", "f32_bits", "fabs", "float_arr_len", "float_to_int", "fneg", "fsqrt", "head", "int_to_float", "is_error", "join_thread", "length", "not", "parse_float", "parse_int", "print", "range", "rc_alloc", "rc_release", "rc_retain", "read_file", "read_file_bytes", "read_line", "reverse", "round32", "shell", "show", "show_float", "show_float_exact", "tail", "to_float", "to_int", "sqrt", "sin", "cos", "tanh", "exp", "log", "floor", "ceil"]
+builtin_arity1 = ["alloc_stats_snapshot", "arena_mark", "arena_reset", "arr_len", "cat", "char_from_int", "char_to_int", "chars", "err_msg", "error", "f32_bits", "fabs", "float_arr_len", "float_to_int", "fneg", "fsqrt", "head", "int_to_float", "is_error", "join_thread", "length", "not", "parse_float", "parse_int", "print", "range", "rc_alloc", "rc_release", "rc_retain", "read_file", "read_file_bytes", "read_line", "reverse", "round32", "shell", "show", "show_float", "show_float_exact", "tail", "to_float", "to_int", "sqrt", "sin", "cos", "tanh", "exp", "log", "floor", "ceil", "dyn"]
 builtin_arity2 = ["append", "arr_get", "arr_new", "bit_and", "bit_or", "bit_xor", "byte_at", "cons", "filter", "float_arr_get", "float_arr_new", "join", "map", "rotl", "rotr", "shl", "shr", "spawn_thread", "split", "str_contains", "str_find", "str_split", "write_file", "pow", "atan2", "try"]
 builtin_arity3 = ["arr_set", "byte_set", "float_arr_set", "fma32", "fold", "mul_shr", "str_replace", "str_sub", "float_arr_from_f32_file", "float_arr_to_f32_file"]
 builtin_arity_pairs names n = if names == [] then [] else cons (head names, n) (builtin_arity_pairs (tail names) n)
@@ -5689,8 +5565,7 @@ arity_walk node fns bound fname_ctx = match node
 -- `g 6` ran it with garbage in b. It is entered under "\" + name, a key no function has.
 arity_let_lam x v fns bound =
   if arity_count x bound 0 != 1 then fns
-  else if lit_kind v != "" && nd_tag v != "F" then cons (cat ["\\", x], 0 - 2) fns
-  else if nd_tag v == "I" || nd_tag v == "FL" then cons (cat ["\\", x], 0 - 2) fns
+  else if nd_tag v == "S" || nd_tag v == "L" || nd_tag v == "T" || nd_tag v == "I" || nd_tag v == "FL" then cons (cat ["\\", x], 0 - 2) fns
   else if nd_tag v != "F" then fns
   else
     let (params, _) = ast_lam_params v
@@ -5730,116 +5605,6 @@ arity_walk_guard g fns bound fname_ctx = match g
   | NoGuard -> 0
   | Guard n -> arity_walk n fns bound fname_ctx
 
--- ── Literal-evident type errors (2026-11-18) ─────────────────────────────
--- Not type checking: `rail types` does that and still reports errors on working programs,
--- so it cannot gate a build. This refuses only what the source itself shows to be wrong:
--- arithmetic with a string, list, tuple or lambda LITERAL as an operand (`"a" - 1` printed
--- -1), and such a literal passed to a top-level function in a position whose parameter the
--- function does arithmetic on (`f x = x + 1`, `f "abc"` printed 1). `+` joins strings, so
--- it counts only against a number literal.
-lit_kind node =
-  let tg = nd_tag node
-  if tg == "S" then "a string"
-  else if tg == "L" then "a list"
-  else if tg == "T" then "a tuple"
-  else if tg == "F" then "a function"
-  else ""
-lit_is_num node = nd_tag node == "I" || nd_tag node == "FL"
-lit_arith_only o = o == "-" || o == "*" || o == "/" || o == "%" || o == "+." || o == "-." || o == "*." || o == "/."
-
-lit_op_bad o l r =
-  if lit_arith_only o then (if lit_kind l != "" then lit_kind l else lit_kind r)
-  else if o == "+" then
-    if lit_is_num r && nd_tag l != "F" then lit_kind_nonfn l
-    else if lit_is_num l && nd_tag r != "F" then lit_kind_nonfn r
-    else ""
-  else ""
-lit_kind_nonfn n = lit_kind n
-
--- whether the body does arithmetic directly on the variable p
-lit_numeric p node = match node
-  | NOp o l r -> if lit_numeric_op p o l r then true else if lit_numeric p l then true else lit_numeric p r
-  | NApp f a -> if lit_numeric p f then true else lit_numeric p a
-  | NLet x v b -> if lit_numeric p v then true else lit_numeric p b
-  | NLetTup xs v b -> if lit_numeric p v then true else lit_numeric p b
-  | NIf c t e -> if lit_numeric p c then true else if lit_numeric p t then true else lit_numeric p e
-  | NLam q b -> lit_numeric p b
-  | NList es -> lit_numeric_list p es
-  | NTup es -> lit_numeric_list p es
-  | NMatch sc arms -> if lit_numeric p sc then true else lit_numeric_arms p arms
-  | _ -> false
-lit_numeric_op p o l r =
-  if lit_arith_only o then (if is_var_named l p then true else is_var_named r p)
-  else if o == "+" then (if is_var_named l p then lit_is_num r else if is_var_named r p then lit_is_num l else false)
-  else false
-lit_numeric_list p es = if es == [] then false else if lit_numeric p (head es) then true else lit_numeric_list p (tail es)
-lit_numeric_arms p arms = if arms == [] then false else if lit_numeric p (arm_body (head arms)) then true else lit_numeric_arms p (tail arms)
-
-lit_find_fn nm decls =
-  if decls == [] then []
-  else if decl_is_fn (head decls) && decl_fn_name (head decls) == nm then [head decls]
-  else lit_find_fn nm (tail decls)
-
-lit_report ctx msg =
-  let _ = print (cat ["  error: in ", ctx, ": ", msg])
-  1
-
--- A name bound once in its function, by a let, straight to a string, list or tuple literal
--- is that literal wherever it is read (2026-11-19): `let s = "abc"` then `s - 1` printed
--- -1 and `add1 s` printed 1, one let away from what the check above already refused.
-lit_bind x v bound lits =
-  if arity_count x bound 0 != 1 then lits
-  else if lit_kind v == "" then lits
-  else if nd_tag v == "F" then lits
-  else cons (x, v) lits
-lit_res n lits = match n
-  | NVar v -> lit_lookup v lits n
-  | _ -> n
-lit_lookup v lits dflt =
-  if lits == [] then dflt
-  else
-    let (k, nd) = head lits
-    if k == v then nd else lit_lookup v (tail lits) dflt
-
-lit_walk node decls bound lits ctx = match node
-  | NOp o l r ->
-    let k = lit_op_bad o (lit_res l lits) (lit_res r lits)
-    let via = if k == "" then "" else if lit_op_bad o l r == "" then " (bound by a let)" else ""
-    (if k == "" then 0 else lit_report ctx (cat ["'", o, "' does arithmetic on ", k, " literal", via])) + lit_walk l decls bound lits ctx + lit_walk r decls bound lits ctx
-  | NApp f a -> lit_walk_app node decls bound lits ctx
-  | NLet x v b -> lit_walk v decls bound lits ctx + lit_walk b decls bound (lit_bind x v bound lits) ctx
-  | NLetTup xs v b -> lit_walk v decls bound lits ctx + lit_walk b decls bound lits ctx
-  | NLam q b -> lit_walk b decls bound lits ctx
-  | NIf c t e -> lit_walk c decls bound lits ctx + lit_walk t decls bound lits ctx + lit_walk e decls bound lits ctx
-  | NList es -> lit_walk_list es decls bound lits ctx
-  | NTup es -> lit_walk_list es decls bound lits ctx
-  | NMatch sc arms -> lit_walk sc decls bound lits ctx + lit_walk_arms arms decls bound lits ctx
-  | _ -> 0
-lit_walk_list es decls bound lits ctx = if es == [] then 0 else lit_walk (head es) decls bound lits ctx + lit_walk_list (tail es) decls bound lits ctx
-lit_walk_arms arms decls bound lits ctx = if arms == [] then 0 else lit_walk (arm_body (head arms)) decls bound lits ctx + lit_walk_arms (tail arms) decls bound lits ctx
-lit_walk_app node decls bound lits ctx =
-  let (callee, args) = ast_flat node
-  let hd = ast_app_fn node
-  let inner = if nd_tag hd == "V" then 0 else lit_walk hd decls bound lits ctx
-  let found = if is_in callee bound then [] else lit_find_fn callee decls
-  let bad = if found == [] then 0 else lit_check_args callee (decl_fn_params (head found)) (decl_fn_body (head found)) args lits ctx
-  bad + inner + lit_walk_list args decls bound lits ctx
-lit_check_args callee ps body args lits ctx =
-  if ps == [] then 0
-  else if args == [] then 0
-  else
-    let k = lit_kind (lit_res (head args) lits)
-    let rebound = is_in (head ps) (arity_binders body (tail ps))
-    let bad = if k == "" then 0 else if rebound then 0 else if lit_numeric (head ps) body then lit_report ctx (cat ["'", callee, "' does arithmetic on its parameter '", head ps, "', and is passed ", k, " literal"]) else 0
-    bad + lit_check_args callee (tail ps) body (tail args) lits ctx
-
-check_literals decls all =
-  if decls == [] then 0
-  else
-    let d = head decls
-    if decl_is_fn d then lit_walk (decl_fn_body d) all (arity_binders (decl_fn_body d) (decl_fn_params d)) [] (decl_fn_name d) + check_literals (tail decls) all
-    else check_literals (tail decls) all
-
 check_arities decls fns =
   if decls == [] then 0
   else
@@ -5858,8 +5623,9 @@ check_arities decls fns =
 -- first hooked into this function only and never ran for `rail_native file`).
 compile_program src =
   let toks = tokenize src
-  let decls = inject_grad_fns (pprog_ast toks)
-  compile_checked (inject_auth_fns decls)
+  let wdecls = pprog_at toks
+  let decls = inject_grad_fns (at_strip_decls wdecls)
+  compile_checked (inject_auth_fns decls) wdecls "input"
 
 -- BUILD: assemble, link and sign, in process.
 --
@@ -6023,14 +5789,14 @@ driver_builtin_names_listed _ =
 -- them found two that had never worked, fabs and mutex_new).
 builtins_undocumented names doc =
   if length names == 0 then []
-  else if str_contains (cat ["`", head names]) doc == 1 then builtins_undocumented (tail names) doc
+  else if str_contains (cat ["`", head names]) doc then builtins_undocumented (tail names) doc
   else cons (head names) (builtins_undocumented (tail names) doc)
 
 -- The same list feeds the VS Code grammar's builtin pattern, which until 2026-11-19 named
 -- about 40 functions of an older Rail (prompt_*, agent_loop, embed) and few of these.
 builtins_unhighlighted names pat =
   if length names == 0 then []
-  else if str_contains (cat ["|", head names, "|"]) pat == 1 then builtins_unhighlighted (tail names) pat
+  else if str_contains (cat ["|", head names, "|"]) pat then builtins_unhighlighted (tail names) pat
   else cons (head names) (builtins_unhighlighted (tail names) pat)
 
 driver_builtins_documented _ =
@@ -6048,22 +5814,22 @@ driver_builtins_documented _ =
 -- line (tools/test/asm_ranges/forms.txt: a word, or refuse). Until 2026-11-19 the encoders
 -- masked or dropped an offset, immediate or shift that did not fit, so 66 of these forms
 -- assembled to a different instruction without a word (worklist E4).
-asm_ranges_bad rows =
+asm_ranges_bad rows labels =
   if length rows == 0 then []
   else
     let f = split "\t" (head rows)
-    if length f < 2 then asm_ranges_bad (tail rows)
+    if length f < 2 then asm_ranges_bad (tail rows) labels
     else
       let parts = asm_split_mn_ops (head (tail f))
-      let word = asm_encode_insn (head parts) (head (tail parts)) 0 []
+      let word = asm_encode_insn (head parts) (head (tail parts)) 0 labels
       let ok = if head f == "refuse" then word < 0 else word == str_to_int (head f)
-      if ok then asm_ranges_bad (tail rows)
-      else cons (cat ["`", head (tail f), "` gave ", show word, ", the record says ", head f]) (asm_ranges_bad (tail rows))
+      if ok then asm_ranges_bad (tail rows) labels
+      else cons (cat ["`", head (tail f), "` gave ", show word, ", the record says ", head f]) (asm_ranges_bad (tail rows) labels)
 
 driver_asm_ranges _ =
   let _ = print "  --- asm_ranges ---"
   let rows = split "\n" (read_file "tools/test/asm_ranges/forms.txt")
-  let bad = asm_ranges_bad rows
+  let bad = asm_ranges_bad rows (arr_new asm_nbuckets [])
   let ok = length bad == 0 && length rows > 150
   let _ = print (if ok then "  PASS: every form in tools/test/asm_ranges/forms.txt gets its word or a refusal"
                  else cat ["  FAIL: ", show (length bad), " of ", show (length rows), " rows: ", join "; " bad])
@@ -6203,6 +5969,33 @@ driver_import_error_names_its_file _ =
   let _ = print (if a && b then "  PASS: the import's own file and line are named" else cat ["  FAIL: ", out])
   a && b
 
+-- the type gate's errors carry the file the function was written in
+driver_ty_import_names_its_file _ =
+  let _ = print "  --- ty_import_names_its_file ---"
+  let dir = trim (shell "mktemp -d /tmp/rail_tyimp_XXXXXX")
+  let _ = write_file (cat [dir, "/sub.rail"]) "good x = x + 1\nbad s =\n  let n = length s\n  s - n\n"
+  let _ = write_file (cat [dir, "/top.rail"]) "import \"sub.rail\"\nmain =\n  let _ = print (show (good 1))\n  good \"a\"\n"
+  let out = shell (cat ["d=$(pwd); cd ", dir, " && \"$d/rail_native\" --out-prefix ", dir, "/top.bin top.rail 2>&1; echo rc=$?"])
+  let _ = shell (cat ["rm -rf ", dir])
+  let a = str_contains "top.rail:4:3: error: in main: argument 1 of `good \"a\"` is str but int is expected" out
+  let b = str_contains "rc=1" out && str_contains "1 type error(s)" out
+  let _ = print (if a && b then "  PASS: the error is placed in the file that holds it" else cat ["  FAIL: ", out])
+  a && b
+driver_ty_report _ =
+  let _ = print "  --- ty_report ---"
+  let out = driver_types_run "f s = s - 1\nmain = f \"a\"\n"
+  let ok = str_contains "type errors: 1" out && str_contains ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected" out && str_contains "rc=1" out
+  let _ = print (if ok then "  PASS: rail types reports what the gate refuses" else cat ["  FAIL: ", out])
+  ok
+driver_ty_file_bytes _ =
+  let _ = print "  --- ty_file_bytes ---"
+  let base = trim (shell "mktemp -u /tmp/rail_tyfb_XXXXXX")
+  let out = shell (cat ["./rail_native --out-prefix ", base, " run tools/test/ftell_read_smoke.rail 2>&1; echo \"rc=$?;\""])
+  let _ = shell (cat ["rm -f ", base, "*"])
+  let ok = str_contains "PASS: ftell + read_file_bytes correct" out && str_contains "rc=0;" out
+  let _ = print (if ok then "  PASS: the file's bytes are read through fopen" else cat ["  FAIL: ", out])
+  ok
+
 driver_pattern_errors _ =
   let a = driver_expect_error "pattern_unknown_ctor" "asm" "type C = | Red | Green\nf c = match c\n  | Rde -> 1\n  | Green -> 2\nmain = f Red\n" "'Rde' in a pattern is not a declared constructor"
   let b = driver_expect_error "pattern_extra_binds" "asm" "type O = | Some int | None\nf o = match o\n  | Some a b -> a\n  | None -> 0\nmain = f None\n" "pattern 'Some' binds 2 field(s); Some has 1"
@@ -6277,6 +6070,13 @@ run_test name src expected =
   -- 1GB arena). result is an unboxed bool, so nothing escapes the window.
   let mk = arena_mark 0
   let asm = compile_program src
+  -- a refused program has no assembly: the test fails here (linking nothing used to crash
+  -- the runner and end the suite, 2026-12-05)
+  if length asm == 0 then
+    let _ = arena_reset mk
+    let _ = print "  FAIL: the program was refused"
+    false
+  else
   let path = trim (shell "mktemp -u /tmp/rail_out_XXXXXX")
   let _ = build path asm
   -- Full output to a file, exit status on its own line. Until 2026-09-06 the
@@ -6542,13 +6342,13 @@ run_tests _ =
   let t87 = run_test "arr_set" "main =\n  let a = arr_new 3 0\n  let _ = arr_set a 1 99\n  arr_get a 1" "99"
   let t88 = run_test "arr_len" "main =\n  let a = arr_new 10 0\n  arr_len a" "10"
   let t89 = run_test "arr_sum" "sum a i = if i >= arr_len a then 0 else arr_get a i + sum a (i + 1)\nmain =\n  let a = arr_new 5 10\n  sum a 0" "50"
-  let t90 = run_test "error" "main =\n  let e = error \"oops\"\n  let ok = is_error e\n  let bad = is_error 42\n  ok - bad" "1"
+  let t90 = run_test "error" "main =\n  let e = error \"oops\"\n  let ok = is_error e\n  let bad = is_error 42\n  if ok then (if bad then 0 else 1) else 0" "1"
   let t91 = run_test "thread" "double x = x * 2\nmain =\n  let t = spawn_thread double 21\n  join_thread t" "42"
   let t92 = run_test "thread_par" "add10 x = x + 10\nmain =\n  let t1 = spawn_thread add10 5\n  let t2 = spawn_thread add10 20\n  let a = join_thread t1\n  let b = join_thread t2\n  a + b" "45"
   let t93 = run_test "char_to_int" "main = char_to_int \"A\"" "65"
   let t94 = run_test "set_basic" "import \"stdlib/hash.rail\"\nmain =\n  let s = set_add (set_new 0) \"foo\"\n  if set_contains s \"foo\" then 42 else 0" "42"
   let t95 = run_test "set_absent" "import \"stdlib/hash.rail\"\nmain =\n  let s = set_add (set_new 0) \"foo\"\n  if set_contains s \"bar\" then 1 else 99" "99"
-  let t96 = run_test "ht_map" "import \"stdlib/hash.rail\"\nmain =\n  let h = ht_put (ht_new 0) \"x\" 42\n  ht_get h \"x\"" "42"
+  let t96 = run_test "ht_map" "import \"stdlib/hash.rail\"\nmain =\n  let h = ht_put (ht_new 0) \"x\" 42\n  ht_get_or h \"x\" 0" "42"
   let t97 = run_test "set_many" "import \"stdlib/hash.rail\"\nadd_many s n = if n == 0 then s else add_many (set_add s (join \"\" [\"k\", show n])) (n - 1)\ncheck_all s n = if n == 0 then 1 else if set_contains s (join \"\" [\"k\", show n]) then check_all s (n - 1) else 0\nmain =\n  let s = add_many (set_new 0) 100\n  check_all s 100" "1"
   let t98 = run_test "byte_rw" "foreign malloc size -> ptr\nmain =\n  let p = malloc 16\n  let _ = byte_set p 0 65\n  let _ = byte_set p 1 66\n  let _ = byte_set p 2 67\n  let a = byte_at p 0\n  let b = byte_at p 1\n  let c = byte_at p 2\n  a + b + c" "198"
   -- v2.1 compiler features
@@ -6594,15 +6394,15 @@ run_tests _ =
   -- Track H Layer 3b: Poly1305 MAC (RFC 8439 §2.5.2).
   let t124 = run_test "poly1305_mac" "import \"stdlib/bytes.rail\"\nimport \"stdlib/poly1305.rail\"\nmain =\n  let key = hex_to_bytes \"85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b\"\n  let msg = string_to_bytes \"Cryptographic Forum Research Group\"\n  let tag = poly1305_mac key msg 34\n  let _ = print (bytes_to_hex tag 16)\n  0" "a8061dc1305136c6c22b8baf0c0127a9"
   -- Track H Layer 3b-glue: ChaCha20-Poly1305 AEAD tag (RFC 8439 §2.8.2).
-  let t125 = run_test "aead_tag" "import \"stdlib/bytes.rail\"\nimport \"stdlib/aead.rail\"\nmain =\n  let key = hex_to_bytes \"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\"\n  let nonce = hex_to_bytes \"070000004041424344454647\"\n  let aad = hex_to_bytes \"50515253c0c1c2c3c4c5c6c7\"\n  let pt = string_to_bytes \"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.\"\n  let r = aead_encrypt key nonce aad 12 pt 114\n  let _ = print (bytes_to_hex (arr_get r 1) 16)\n  0" "1ae10b594f09e26a7e902ecbd0600691"
+  let t125 = run_test "aead_tag" "import \"stdlib/bytes.rail\"\nimport \"stdlib/aead.rail\"\nmain =\n  let key = hex_to_bytes \"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\"\n  let nonce = hex_to_bytes \"070000004041424344454647\"\n  let aad = hex_to_bytes \"50515253c0c1c2c3c4c5c6c7\"\n  let pt = string_to_bytes \"Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.\"\n  let r = aead_encrypt key nonce aad 12 pt 114\n  let _ = print (bytes_to_hex (t3_1 r) 16)\n  0" "1ae10b594f09e26a7e902ecbd0600691"
   -- Track H Layer 4: X25519 scalar multiplication (RFC 7748 §5.2 Vector 1).
   let t126 = run_test "x25519_rfc7748_v1" "import \"stdlib/bytes.rail\"\nimport \"stdlib/x25519.rail\"\nmain =\n  let s = hex_to_bytes \"a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4\"\n  let u = hex_to_bytes \"e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c\"\n  let _ = print (bytes_to_hex (x25519 s u) 32)\n  0" "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552"
   -- Track H Layer 5: TLS 1.3 key schedule (RFC 8446 Appendix A.1).
   let t127 = run_test "tls13_key_schedule" "import \"stdlib/tls13.rail\"\nmain =\n  let e = hex_to_bytes \"8bd4054fb55b9d63fdfbacf9f04b9f0d35e6d63f537563efd46272900f89492d\"\n  let h = hex_to_bytes \"860c06edc07858ee8e78f0e7428c58edd6b43f2ca3e6e95f02ed063cf0e1cad8\"\n  let s = tls13_derive_schedule e 32 h h\n  let _ = print (bytes_to_hex (arr_get s 1) 32)\n  0" "b3eddb126e067f35a780b3abf45e2d8f3b1a950738f52e9600746a0e27a55a21"
-  let t128 = run_test "tls13_client_hello" "import \"stdlib/tls13_hs.rail\"\nmain =\n  let z = arr_new 32 0\n  let r = tls13_client_hello z z z \"example.com\"\n  let _ = print (bytes_to_hex (arr_get r 0) (arr_get r 1))\n  0" "16030300a8010000a403030000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000213030100005900000010000e00000b6578616d706c652e636f6d002b0003020304000a00040002001d000d00080006080404030401003300260024001d00200000000000000000000000000000000000000000000000000000000000000000"
-  let t129 = run_test "tls13_parse_server_hello" "import \"stdlib/tls13_hs.rail\"\nmain =\n  let sh = hex_to_bytes \"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304\"\n  let r = tls13_parse_server_hello sh 90\n  let _ = print (cat [show (arr_get r 3), \" \", show (arr_get r 1), \" \", bytes_to_hex (arr_get r 2) 32])\n  0" "1 4865 c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f"
-  let t130 = run_test "tls13_record_roundtrip" "import \"stdlib/tls13.rail\"\nimport \"stdlib/tls13_record.rail\"\nmain =\n  let key = hex_to_bytes \"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\"\n  let iv  = hex_to_bytes \"070000004041424344454647\"\n  let frag = string_to_bytes \"Hello, TLS 1.3!\"\n  let enc = tls13_record_encrypt key iv 0 22 frag 15\n  let wire = arr_get enc 0\n  let wire_len = arr_get enc 1\n  let dec = tls13_record_decrypt key iv 0 wire wire_len\n  let _ = print (cat [bytes_to_hex wire wire_len, \" \", show (arr_get dec 3), \" \", show (arr_get dec 1), \" \", bytes_to_hex (arr_get dec 0) (arr_get dec 2)])\n  0" "1703030020d71e85316ed160ee59b1afca18b22bb8683ce64dc136d5a0b2a318ce895ca9f4 1 22 48656c6c6f2c20544c5320312e3321"
-  let t131 = run_test "tls13_handshake_msg_parsers" "import \"stdlib/tls13_hs.rail\"\nmain =\n  let stream = hex_to_bytes \"0800000200000b00000e0000000a000005616263646500000f00000c08040008414243444546474814000020aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  let m1 = tls13_hs_read_msg stream 0\n  let v1 = tls13_parse_encrypted_extensions stream (arr_get m1 1) (arr_get m1 2)\n  let m2 = tls13_hs_read_msg stream (arr_get m1 3)\n  let cert = tls13_parse_certificate stream (arr_get m2 1) (arr_get m2 2)\n  let m3 = tls13_hs_read_msg stream (arr_get m2 3)\n  let cv = tls13_parse_certificate_verify stream (arr_get m3 1) (arr_get m3 2)\n  let m4 = tls13_hs_read_msg stream (arr_get m3 3)\n  let fin = tls13_parse_finished stream (arr_get m4 1) (arr_get m4 2)\n  let _ = print (cat [show (arr_get m1 0), \" \", show v1, \" \", show (arr_get m2 0), \" \", show (arr_get cert 2), \" \", bytes_to_hex (arr_get cert 0) (arr_get cert 1), \" \", show (arr_get m3 0), \" \", show (arr_get cv 0), \" \", bytes_to_hex (arr_get cv 1) (arr_get cv 2), \" \", show (arr_get m4 0), \" \", show (arr_get fin 2), \" \", bytes_to_hex (arr_get fin 0) (arr_get fin 1)])\n  0" "8 1 11 1 6162636465 15 2052 4142434445464748 20 1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let t128 = run_test "tls13_client_hello" "import \"stdlib/tls13_hs.rail\"\nmain =\n  let z = arr_new 32 0\n  let r = tls13_client_hello z z z \"example.com\"\n  let _ = print (bytes_to_hex (t2_0 r) (t2_1 r))\n  0" "16030300a8010000a403030000000000000000000000000000000000000000000000000000000000000000200000000000000000000000000000000000000000000000000000000000000000000213030100005900000010000e00000b6578616d706c652e636f6d002b0003020304000a00040002001d000d00080006080404030401003300260024001d00200000000000000000000000000000000000000000000000000000000000000000"
+  let t129 = run_test "tls13_parse_server_hello" "import \"stdlib/tls13_hs.rail\"\nmain =\n  let sh = hex_to_bytes \"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304\"\n  let r = tls13_parse_server_hello sh 90\n  let _ = print (cat [show (t4_3 r), \" \", show (t4_1 r), \" \", bytes_to_hex (t4_2 r) 32])\n  0" "1 4865 c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f"
+  let t130 = run_test "tls13_record_roundtrip" "import \"stdlib/tls13.rail\"\nimport \"stdlib/tls13_record.rail\"\nmain =\n  let key = hex_to_bytes \"808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f\"\n  let iv  = hex_to_bytes \"070000004041424344454647\"\n  let frag = string_to_bytes \"Hello, TLS 1.3!\"\n  let enc = tls13_record_encrypt key iv 0 22 frag 15\n  let wire = t2_0 enc\n  let wire_len = t2_1 enc\n  let dec = tls13_record_decrypt key iv 0 wire wire_len\n  let _ = print (cat [bytes_to_hex wire wire_len, \" \", show (t4_3 dec), \" \", show (t4_1 dec), \" \", bytes_to_hex (t4_0 dec) (t4_2 dec)])\n  0" "1703030020d71e85316ed160ee59b1afca18b22bb8683ce64dc136d5a0b2a318ce895ca9f4 1 22 48656c6c6f2c20544c5320312e3321"
+  let t131 = run_test "tls13_handshake_msg_parsers" "import \"stdlib/tls13_hs.rail\"\nmain =\n  let stream = hex_to_bytes \"0800000200000b00000e0000000a000005616263646500000f00000c08040008414243444546474814000020aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  let m1 = tls13_hs_read_msg stream 0\n  let v1 = tls13_parse_encrypted_extensions stream (arr_get m1 1) (arr_get m1 2)\n  let m2 = tls13_hs_read_msg stream (arr_get m1 3)\n  let cert = tls13_parse_certificate stream (arr_get m2 1) (arr_get m2 2)\n  let m3 = tls13_hs_read_msg stream (arr_get m2 3)\n  let cv = tls13_parse_certificate_verify stream (arr_get m3 1) (arr_get m3 2)\n  let m4 = tls13_hs_read_msg stream (arr_get m3 3)\n  let fin = tls13_parse_finished stream (arr_get m4 1) (arr_get m4 2)\n  let _ = print (cat [show (arr_get m1 0), \" \", show v1, \" \", show (arr_get m2 0), \" \", show (t3_2 cert), \" \", bytes_to_hex (t3_0 cert) (t3_1 cert), \" \", show (arr_get m3 0), \" \", show (t4_0 cv), \" \", bytes_to_hex (t4_1 cv) (t4_2 cv), \" \", show (arr_get m4 0), \" \", show (t3_2 fin), \" \", bytes_to_hex (t3_0 fin) (t3_1 fin)])\n  0" "8 1 11 1 6162636465 15 2052 4142434445464748 20 1 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
   -- t132/t133: 3-movk and 4-movk integer literals. Pre-fix, emit_load_int
   -- only handled lo/hi/hi1/hi2 chunks (bits 0-47), and hi2 was unmasked so
   -- it overflowed 16 bits for bit-48+ literals -> `as: immediate must be
@@ -6752,9 +6552,10 @@ run_tests _ =
   let i3 = run_infer_test "list_return" "mklist x = cons x (cons (x + 1) [])\nmain = 0" "mklist" 3
   let i4 = run_infer_test2 "mutual_rec" "evnp n = if n == 0 then 1 else oddp (n - 1)\noddp n = if n == 0 then 0 else evnp (n - 1)\nmain = evnp 10" "evnp" 1 "oddp" 1
   let i5 = run_infer_test "adt_ctor" "type Box = | MkBox v\nwrap x = MkBox x\nmain = 0" "wrap" 3
-  -- Constructor fields are untyped (dyn), so `r * r * 3` may be a float: UNKNOWN. The
-  -- guessing pass this replaced said INT, which a `Circ 1.5` contradicts.
-  let i6 = run_infer_test "match_int" "type Shape = | Circ r | Sq s\narea sh = match sh\n  | Circ r -> r * r * 3\n  | Sq s -> s * s\nmain = 0" "area" 0
+  -- A placeholder field is a parameter of its type (2026-12-06): `r * r * 3` makes this Shape's
+  -- r an int, so area is Shape int a -> int and `area (Circ 1.5)` is refused by the type gate
+  -- (t372). While the field was dyn the answer here was UNKNOWN.
+  let i6 = run_infer_test "match_int" "type Shape = | Circ r | Sq s\narea sh = match sh\n  | Circ r -> r * r * 3\n  | Sq s -> s * s\nmain = 0" "area" 1
   -- ...and the same match over fields declared int is INT.
   let i7 = run_infer_test "match_typed_fields" "type Shape = | Circ int | Sq int\narea sh = match sh\n  | Circ r -> r * r * 3\n  | Sq s -> s * s\nmain = area (Sq 4)" "area" 1
   let s_inf = (if i1 then 1 else 0) + (if i2 then 1 else 0) + (if i3 then 1 else 0) + (if i4 then 1 else 0) + (if i5 then 1 else 0) + (if i6 then 1 else 0) + (if i7 then 1 else 0)
@@ -6781,7 +6582,7 @@ run_tests _ =
   let t176 = run_test "ed25519_reject_tampered" "import \"stdlib/sha256.rail\"\nimport \"stdlib/sha512.rail\"\nimport \"stdlib/x25519.rail\"\nimport \"stdlib/ed25519.rail\"\nmain =\n  let pub = hex_to_bytes \"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a\"\n  let msg = arr_new 0 0\n  let sig_r = hex_to_bytes \"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b\"\n  let _ = arr_set sig_r 0 (bit_and (arr_get sig_r 0 + 1) 255)\n  let sig_s = hex_to_bytes \"e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b\"\n  let _ = arr_set sig_s 32 (bit_and (arr_get sig_s 32 + 1) 255)\n  let _ = print (cat [show (ed25519_verify pub msg 0 sig_r), \" \", show (ed25519_verify pub msg 0 sig_s)])\n  0" "0 0"
   let t177 = run_test "ed25519_sign_rfc8032_t3" "import \"stdlib/sha256.rail\"\nimport \"stdlib/sha512.rail\"\nimport \"stdlib/x25519.rail\"\nimport \"stdlib/ed25519.rail\"\nimport \"stdlib/ed25519_scalar.rail\"\nimport \"stdlib/ed25519_sign.rail\"\nmain =\n  let sk = hex_to_bytes \"c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7\"\n  let msg = hex_to_bytes \"af82\"\n  let pk = ed25519_pk_from_sk sk\n  let sig = ed25519_sign sk msg 2\n  let _ = print (cat [bytes_to_hex pk 32, \":\", bytes_to_hex sig 64])\n  0" "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025:6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
   let s_ed = (if t174 then 1 else 0) + (if t175 then 1 else 0) + (if t176 then 1 else 0) + (if t177 then 1 else 0)
-  let t178 = run_test "tls13_rfc8448_handshake" "import \"stdlib/tls13_client.rail\"\nmain =\n  let ch = hex_to_bytes \"010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001\"\n  let sh = hex_to_bytes \"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304\"\n  let sf = hex_to_bytes \"080000240022000a00140012001d00170018001901000101010201030104001c00024001000000000b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de100000f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718\"\n  let cp = hex_to_bytes \"49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005\"\n  let r = tls13_client_handshake_offline cp ch 196 sh 90 sf 657 0 \"\"\n  let _ = print (cat [show (arr_get r 4), \":\", bytes_to_hex (arr_get r 0) 32, \":\", bytes_to_hex (arr_get r 1) 32, \":\", bytes_to_hex (arr_get r 2) (arr_get r 3)])\n  0" "1:9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5:a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643:14000020a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61"
+  let t178 = run_test "tls13_rfc8448_handshake" "import \"stdlib/tls13_client.rail\"\nmain =\n  let ch = hex_to_bytes \"010000c00303cb34ecb1e78163ba1c38c6dacb196a6dffa21a8d9912ec18a2ef6283024dece7000006130113031302010000910000000b0009000006736572766572ff01000100000a00140012001d0017001800190100010101020103010400230000003300260024001d002099381de560e4bd43d23d8e435a7dbafeb3c06e51c13cae4d5413691e529aaf2c002b0003020304000d0020001e040305030603020308040805080604010501060102010402050206020202002d00020101001c00024001\"\n  let sh = hex_to_bytes \"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304\"\n  let sf = hex_to_bytes \"080000240022000a00140012001d00170018001901000101010201030104001c00024001000000000b0001b9000001b50001b0308201ac30820115a003020102020102300d06092a864886f70d01010b0500300e310c300a06035504031303727361301e170d3136303733303031323335395a170d3236303733303031323335395a300e310c300a0603550403130372736130819f300d06092a864886f70d010101050003818d0030818902818100b4bb498f8279303d980836399b36c6988c0c68de55e1bdb826d3901a2461eafd2de49a91d015abbc9a95137ace6c1af19eaa6af98c7ced43120998e187a80ee0ccb0524b1b018c3e0b63264d449a6d38e22a5fda430846748030530ef0461c8ca9d9efbfae8ea6d1d03e2bd193eff0ab9a8002c47428a6d35a8d88d79f7f1e3f0203010001a31a301830090603551d1304023000300b0603551d0f0404030205a0300d06092a864886f70d01010b05000381810085aad2a0e5b9276b908c65f73a7267170618a54c5f8a7b337d2df7a594365417f2eae8f8a58c8f8172f9319cf36b7fd6c55b80f21a03015156726096fd335e5e67f2dbf102702e608ccae6bec1fc63a42a99be5c3eb7107c3c54e9b9eb2bd5203b1c3b84e0a8b2f759409ba3eac9d91d402dcc0cc8f8961229ac9187b42b4de100000f000084080400805a747c5d88fa9bd2e55ab085a61015b7211f824cd484145ab3ff52f1fda8477b0b7abc90db78e2d33a5c141a078653fa6bef780c5ea248eeaaa785c4f394cab6d30bbe8d4859ee511f602957b15411ac027671459e46445c9ea58c181e818e95b8c3fb0bf3278409d3be152a3da5043e063dda65cdf5aea20d53dfacd42f74f3140000209b9b141d906337fbd2cbdce71df4deda4ab42c309572cb7fffee5454b78f0718\"\n  let cp = hex_to_bytes \"49af42ba7f7994852d713ef2784bcbcaa7911de26adc5642cb634540e7ea5005\"\n  let r = tls13_client_handshake_offline cp ch 196 sh 90 sf 657 0 \"\"\n  let _ = print (cat [show (t6_4 r), \":\", bytes_to_hex (t6_0 r) 32, \":\", bytes_to_hex (t6_1 r) 32, \":\", bytes_to_hex (t6_2 r) (t6_3 r)])\n  0" "1:9e40646ce79a7f9dc05af8889bce6552875afa0b06df0087f792ebb7c17504a5:a11af9f05531f856ad47116b45a950328204b4f44bfb6b3a4b4f1f3fcb631643:14000020a8ec436d677634ae525ac1fcebe11a039ec17694fac6e98527b642f2edd5ce61"
   let t179 = run_test "ecdsa_p256_rfc6979_verify" "import \"stdlib/sha256.rail\"\nimport \"stdlib/ecdsa_p256.rail\"\nmain =\n  let qx = hex_to_bytes \"60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\"\n  let qy = hex_to_bytes \"7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299\"\n  let h = hex_to_bytes \"af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf\"\n  let r = hex_to_bytes \"efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716\"\n  let s = hex_to_bytes \"f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8\"\n  let _ = print (show (ecdsa_p256_verify qx qy h r s))\n  0" "1"
   let t180 = run_test "ecdsa_p256_reject_invalid" "import \"stdlib/sha256.rail\"\nimport \"stdlib/ecdsa_p256.rail\"\nmain =\n  let qx = hex_to_bytes \"60fed4ba255a9d31c961eb74c6356d68c049b8923b61fa6ce669622e60f29fb6\"\n  let qy = hex_to_bytes \"7903fe1008b8bc99a41ae9e95628bc64f2f1b20c2d7e9f5177a3c294d4462299\"\n  let h = hex_to_bytes \"af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1bf\"\n  let r_bad = hex_to_bytes \"efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3717\"\n  let s = hex_to_bytes \"f7cb1c942d657c41d436c7a1b6e29f65f3e900dbb9aff4064dc4ab2f843acda8\"\n  let h_bad = hex_to_bytes \"af2bdbe1aa9b6ec1e2ade1d694f41fc71a831d0268e9891562113d8a62add1be\"\n  let r_good = hex_to_bytes \"efd48b2aacb6a8fd1140dd9cd45e81d69d2c877b56aaf991c34d0ea84eaf3716\"\n  let z = arr_new 32 0\n  let e1 = ecdsa_p256_verify qx qy h r_bad s\n  let e2 = ecdsa_p256_verify qx qy h_bad r_good s\n  let e3 = ecdsa_p256_verify qx qy h z s\n  let e4 = ecdsa_p256_verify qx qy h r_good z\n  let _ = print (cat [show e1, \" \", show e2, \" \", show e3, \" \", show e4])\n  0" "0 0 0 0"
   let t181 = run_test "tls13_cert_verify_sig" "import \"stdlib/tls13_client.rail\"\nmain =\n  let cert = hex_to_bytes \"3082011b3081c1a003020102020101300a06082a8648ce3d04030230173115301306035504030c0c746573742e6578616d706c65301e170d3236303431373031353031395a170d3237303431383031353031395a30173115301306035504030c0c746573742e6578616d706c653059301306072a8648ce3d020106082a8648ce3d03010703420004a2a0b43696b4451b5bdc9a3ae9ba68000f66f317586f19342da4987ca638f19e5b786809e58a7f6bd33c09da3c39e9e176c85286962434b79a8611646e8cd023300a06082a8648ce3d0403020349003046022100f0af1d0eaa7f47a57e80609f979014487bf39b2d06f770a7e9c30704b14f60e7022100b5fa084c52d995ac2f755f216a9bd98e85ff95840ad72f2a7e61478e8760048b\"\n  let sig = hex_to_bytes \"304502203a241f6c75320a14bca59d59696f1b0ec80d0f40557a96a28b95aa863f1ccda00221008508b92136ac6b53b8147b4f21a5150318f9fd61a65edf658d780cee72ddd051\"\n  let ts = hex_to_bytes \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"\n  let _ = print (show (tls13_cert_verify_sig cert 287 1027 sig 71 ts))\n  0" "1"
@@ -6874,7 +6675,7 @@ run_tests _ =
   let t194 = run_test "selfloop_big_constants" "f n acc = if n == 0 then acc else f (n - 1) (acc * 100000)\ng n acc = if n == 0 then acc else g (n - 1) (acc / 100000)\nh n acc = if n == 0 then acc else h (n - 1) (acc + 100000)\nk n acc = if n == 0 then acc else k (n - 1) (100000 - acc)\nmain =\n  let _ = print (show (f 2 1))\n  let _ = print (show (g 1 300000))\n  let _ = print (show (h 2 1))\n  let _ = print (show (k 1 1))\n  0" "10000000000\n3\n200001\n99999"
   -- t195: head/tail walk cons cells only; a string or tuple yields 0 / [] like
   -- an empty list instead of dereferencing bytes as a cons cell (was SIGSEGV).
-  let t195 = run_test "head_tail_non_list" "main =\n  let s = \"abc\"\n  let _ = print (show (head s))\n  let _ = print (show (length (tail s)))\n  let _ = print (show (head (1, 2)))\n  0" "0\n0\n0"
+  let t195 = run_test "head_tail_non_list" "main =\n  let s = dyn \"abc\"\n  let _ = print (show (head s))\n  let _ = print (show (length (tail s)))\n  let _ = print (show (head (dyn (1, 2))))\n  0" "0\n0\n0"
   -- t196: show_float_exact prints %.17g (round-trips the exact double); this is
   -- what tools/fuzz/semantic.py compares bit-exactly against CPython.
   let t196 = run_test "show_float_exact_17g" "main =\n  let _ = print (show_float_exact (0.1 + 0.2))\n  let _ = print (show_float_exact 0.765625)\n  let _ = print (show_float_exact (1.0 /. 3.0))\n  0" "0.30000000000000004\n0.765625\n0.33333333333333331"
@@ -6936,7 +6737,7 @@ run_tests _ =
   -- t221: dyn reaching a typed parameter makes it generic. `inc` is int -> int as written, but a
   -- string from a mixed list reaches it, so it keeps the generic representation and the run-time
   -- `+` (a string beside an int reads as 0.0): 1, not an untagged pointer.
-  let t221 = run_test "dyn_flow_keeps_generic" "inc x = x + 1\nmain =\n  let mixed = [1, \"a\"]\n  let _ = print (show (inc 5))\n  let _ = print (inc (head (tail mixed)))\n  0" "6\n1"
+  let t221 = run_test "dyn_flow_keeps_generic" "inc x = x + 1\nmain =\n  let mixed = [1, dyn \"a\"]\n  let _ = print (show (inc 5))\n  let _ = print (inc (head (tail mixed)))\n  0" "6\n1"
   let t222 = driver_types_codegen 0
   -- t223: a lambda applied where it is written binds its params like a let; a float argument
   -- is raw bits and the param (and the application) must be marked float. The semantic
@@ -6944,13 +6745,14 @@ run_tests _ =
   let t223 = run_test "lambda_applied_float" "main =\n  let _ = print (show (if ((\\x0 -> x0) (65536.0 /. 3.0)) == 21845.333333333332 then 1 else 0))\n  let _ = print (show ((\\x -> x) 2.5))\n  let _ = print (show (head [(\\x -> x) 0.75]))\n  let p = ((\\x -> x) 1.25, 2)\n  let (u, v) = p\n  let _ = print (show u)\n  let _ = print (show (if (\\x -> x) 3.0 < 4.0 then 1 else 0))\n  0" "1\n2.5\n0.75\n1.25\n1"
   -- t224: `%` with a float operand is fmod and leaves raw float bits; is_float did not list it,
   -- so `show (a % 2.0)` read the bits as a pointer. Surfaced by t223's fix (the fuzzer's seed 3).
-  let t224 = run_test "float_mod_is_float" "main =\n  let a = 5.5\n  let _ = print (show (a % 2.0))\n  let _ = print (show ((\\x0 -> ((if 0 < 0 then x0 else 0) % 1)) 3.0))\n  0" "1.5\n0"
+  let t224 = run_test "float_mod_is_float" "main =\n  let a = 5.5\n  let _ = print (show (a % 2.0))\n  let _ = print (show ((\\x0 -> ((if 0 < 0 then x0 else 0) % 1)) (dyn 3.0)))\n  0" "1.5\n0"
   -- t225..t227: typed constructor fields (2026-09-22). A field that names a type is that
   -- type; a match binds it at that type, so `eval` is Expr -> int. A construction that
-  -- passes another type is reported and the field falls back to generic: same output.
+  -- passes another type is a compile error at its line and column (the type gate, 2026-12-05;
+  -- until then it was reported by `rail types` only and the field fell back to generic).
   let t225 = driver_types_fields 0
   let t226 = run_test "adt_typed_fields" "type Expr =\n  | Num int\n  | Add Expr Expr\n  | Neg Expr\n  | Many [Expr]\n  | Name str\neval e = match e\n  | Num n -> n\n  | Add a b -> eval a + eval b\n  | Neg x -> 0 - eval x\n  | Many xs -> sum_all xs 0\n  | Name s -> length s\nsum_all xs acc = if xs == [] then acc else sum_all (tail xs) (acc + eval (head xs))\nmain =\n  let _ = print (show (eval (Add (Num 2) (Neg (Num 5)))))\n  let _ = print (show (eval (Many [Num 1, Name \"abc\", Add (Num 10) (Num 20)])))\n  0" "-3\n34"
-  let t227 = run_test "adt_field_fed_other_type" "type Box = | Box int | Pair float str\nget b = match b\n  | Box v -> v + 1\n  | Pair f s -> 0\nmain =\n  let _ = print (show (get (Box 5)))\n  let _ = print (get (Box \"a\"))\n  let _ = print (show (match Pair 1.5 \"x\" | Pair f s -> f *. 2.0 | Box v -> 0.0))\n  0" "6\n1\n3"
+  let t227 = driver_expect_error "adt_field_fed_other_type" "asm" "type Box = | Box int | Pair float str\nget b = match b\n  | Box v -> v + 1\n  | Pair f s -> 0\nmain =\n  let _ = print (show (get (Box 5)))\n  let _ = print (get (Box \"a\"))\n  0\n" ":7:23: error: in main: argument 1 of `Box \"a\"` is str but int is expected"
   -- t230..t233: defects found while typing the compiler (2026-09-23). t230: a guarded `_` arm
   -- was compiled as the last arm, so when its guard failed the arms after it never ran and the
   -- match gave 0 (docs/language-reference.md's own `classify` printed 0 for a negative).
@@ -7006,7 +6808,7 @@ run_tests _ =
   -- t243: show prints tuples and constructed values (by the tuple length and the constructor
   -- tables; they printed header bytes) and true or false for a value code generation knows is a
   -- bool (a literal, a comparison, a bool-typed fn or name); a bool is an int at run time
-  let t243 = run_test "show_everything" "type O = | Some int | None\ntype T = | Leaf | Node T int T\ntype P = | Pair int str\nis_even n = n % 2 == 0\nflag b = if b then 1 else 0\nmain =\n  let _ = print (show (1, 2))\n  let _ = print (show (1, \"a\", 2.5))\n  let _ = print (show (Some 3))\n  let _ = print (show None)\n  let _ = print (show (Node (Node Leaf 1 Leaf) 2 Leaf))\n  let _ = print (show (Pair 7 \"x\"))\n  let _ = print (show [Some 1, None])\n  let _ = print (show (Some (Some 5)))\n  let _ = print (show ((1, 2), [3, 4]))\n  let _ = print (show true)\n  let _ = print (show (3 > 2))\n  let _ = print (show (is_even 7))\n  let ok = 1 == 1\n  let _ = print (show ok)\n  let _ = print (show (flag true))\n  let _ = print (show 42)\n  0" "(1, 2)\n(1, a, 2.5)\nSome 3\nNone\nNode (Node Leaf 1 Leaf) 2 Leaf\nPair 7 x\n[Some 1, None]\nSome (Some 5)\n((1, 2), [3, 4])\ntrue\ntrue\nfalse\ntrue\n1\n42"
+  let t243 = run_test "show_everything" "type O = | Some v | None\ntype T = | Leaf | Node T int T\ntype P = | Pair int str\nis_even n = n % 2 == 0\nflag b = if b then 1 else 0\nmain =\n  let _ = print (show (1, 2))\n  let _ = print (show (1, \"a\", 2.5))\n  let _ = print (show (Some 3))\n  let _ = print (show None)\n  let _ = print (show (Node (Node Leaf 1 Leaf) 2 Leaf))\n  let _ = print (show (Pair 7 \"x\"))\n  let _ = print (show [Some 1, None])\n  let _ = print (show (Some (Some 5)))\n  let _ = print (show ((1, 2), [3, 4]))\n  let _ = print (show true)\n  let _ = print (show (3 > 2))\n  let _ = print (show (is_even 7))\n  let ok = 1 == 1\n  let _ = print (show ok)\n  let _ = print (show (flag true))\n  let _ = print (show 42)\n  0" "(1, 2)\n(1, a, 2.5)\nSome 3\nNone\nNode (Node Leaf 1 Leaf) 2 Leaf\nPair 7 x\n[Some 1, None]\nSome (Some 5)\n((1, 2), [3, 4])\ntrue\ntrue\nfalse\ntrue\n1\n42"
   -- t244: the collector keeps a runtime function's live arguments (frame owner by return address)
   let t244 = driver_gc_small_arena 0
   -- t245: the collector under RAIL_GC_STRESS (every 3rd allocation, freed blocks poisoned)
@@ -7090,11 +6892,11 @@ run_tests _ =
   -- t294: a call to a let-bound lambda passes as many arguments as it has parameters (C1: printed garbage)
   let t294 = driver_expect_error "let_lambda_arity" "asm" "main =\n  let g = \\a -> \\b -> a * b\n  let h = g 6\n  let _ = print (show (h 7))\n  0\n" "'g' takes 2 argument(s), called with 1"
   -- t295: B2: printed a number
-  let t295 = driver_expect_error "literal_to_arithmetic_parameter" "asm" "f x = x + 1.5\nmain =\n  let _ = print (show_float (f \"hello\"))\n  0\n" "does arithmetic on its parameter 'x', and is passed a string literal"
+  let t295 = driver_expect_error "literal_to_arithmetic_parameter" "asm" "f x = x + 1.5\nmain =\n  let _ = print (show_float (f \"hello\"))\n  0\n" ":3:30: error: in main: argument 1 of `f \"hello\"` is str where a number is expected"
   -- t296: B3: `let g = 5` then `g 3` ran
   let t296 = driver_expect_error "literal_called" "asm" "f x = x + 1\nmain =\n  let _ = print (show (f \"abc\"))\n  let _ = print (show (f [1,2]))\n  let g = 5\n  let _ = print (show (g 3))\n  0\n" "'g' is bound to a literal, not a function"
   -- t297: B4: `"a" - 1` printed -1
-  let t297 = driver_expect_error "literal_arithmetic" "asm" "main =\n  let _ = print (show (\"a\" - 1))\n  0\n" "'-' does arithmetic on a string literal"
+  let t297 = driver_expect_error "literal_arithmetic" "asm" "main =\n  let _ = print (show (\"a\" - 1))\n  0\n" ":2:24: error: in main: `\"a\" - 1` mixes str and int"
   -- t298: the literal checks let through number arithmetic, string + and a let-bound lambda call
   let t298 = run_test "literal_checks_allow_the_ordinary" "f x = x + 1\ng s = s + \"!\"\nmain =\n  let h = \\a -> a * 2\n  let _ = print (show (f 2))\n  let _ = print (g \"hi\")\n  let _ = print (show (h 4))\n  0" "3\nhi!\n8"
   -- t299: C5: arr_get past the end read the heap
@@ -7120,7 +6922,7 @@ run_tests _ =
   -- t309: C12: 20,000,000 frames died as a bare Bus error
   let t309 = driver_expect_exit "stack_overflow_says_so" "count n = if n == 0 then 0 else 1 + count (n - 1)\nmain =\n  let _ = print (show (count 1000000))\n  let _ = print (show (count 20000000))\n  0\n" "rail: stack overflow" 1
   -- t310: C12: the overflow handler passes every other fault on with the default action
-  let t310 = driver_expect_exit "wild_pointer_still_dies_by_signal" "main =\n  let _ = print \"before wild\"\n  let n = float_arr_len 1\n  let _ = print \"after wild\"\n  0\n" "before wild" 139
+  let t310 = driver_expect_exit "wild_pointer_still_dies_by_signal" "main =\n  let _ = print \"before wild\"\n  let n = float_arr_len (dyn 1)\n  let _ = print \"after wild\"\n  0\n" "before wild" 139
   -- t311: C5: float_arr_get past the end read whatever was there
   let t311 = run_test "float_arr_bounds" "main =\n  let xs = float_arr_new 3 1.5\n  let _ = float_arr_set xs 2 2.5\n  let _ = print (show (float_arr_get xs 2))\n  let _ = print (show (float_arr_len xs))\n  let _ = print (show (float_arr_get xs 3))\n  let _ = print \"not reached\"\n  0" "2.5\n3\nrail: array index out of bounds"
   -- t312: C5: float_arr_set at -1 overwrote the length word
@@ -7140,9 +6942,9 @@ run_tests _ =
   -- t319: E1: rail_native x86 emitted a call to a name nothing defines, assembled it and exited 0
   let t319 = driver_expect_error "x86_undefined_call_refused" "x86" "main =\n  let _ = print (show (undefined_thing 3))\n  0\n" "error: 'undefined_thing' is not defined"
   -- t320: wider type errors: one let away from the literal check, `s - 1` printed -1
-  let t320 = driver_expect_error "let_bound_literal_arith_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (s - 1))\n  0\n\n" "does arithmetic on a string literal (bound by a let)"
+  let t320 = driver_expect_error "let_bound_literal_arith_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (s - 1))\n  0\n\n" ":3:24: error: in main: `s - 1` mixes str and int"
   -- t321: wider type errors: a let-bound string passed where the callee does arithmetic printed 1
-  let t321 = driver_expect_error "let_bound_literal_arg_refused" "asm" "add1 x = x + 1\nmain =\n  let s = \"abc\"\n  let _ = print (show (add1 s))\n  0\n\n" "is passed a string literal"
+  let t321 = driver_expect_error "let_bound_literal_arg_refused" "asm" "add1 x = x + 1\nmain =\n  let s = \"abc\"\n  let _ = print (show (add1 s))\n  0\n\n" ":4:24: error: in main: argument 1 of `add1 s` is str but int is expected"
   -- t322: wider type errors: the let-bound check must not refuse ordinary uses
   let t322 = run_test "let_bound_literal_legit_uses" "main =\n  let s = \"ab\"\n  let xs = [1, 2, 3]\n  let _ = print (cat [s, \"c\"])\n  let _ = print (show (length xs + 1))\n  0\n" "abc\n4"
   -- t323: found 2026-11-19 while reproducing E10: a builtin ignored extra arguments, `range 1 8` printed [0]
@@ -7158,7 +6960,7 @@ run_tests _ =
   -- t328: E5: each sweep emptied the free lists and could not refill them with blocks already free, so a 2 MB arena grew 28 MB here
   let t328 = run_env "free_blocks_survive_collections" "RAIL_ARENA_MB=2 RAIL_GC_STRESS=127" "rss u =\n  let s = shell \"/bin/ps -o rss= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nchurn n acc = if n == 0 then acc else churn (n - 1) (acc + length [n, n + 1, n + 2])\nmain =\n  let a = rss 0\n  let t = churn 300000 0\n  let b = rss 0\n  let _ = print (show t)\n  let _ = print (if b - a < 4096 then \"flat\" else cat [\"grew \", show (b - a), \" KB\"])\n  0\n" "900000\nflat\nrc=0"
   -- t329: E3: peer-supplied certificate and signature lengths are checked before use (a hostile one stopped the process)
-  let t329 = run_test "tls13_hostile_lengths" "-- A server chooses these lengths before it has proved anything (worklist E3, 2026-11-19).\n-- Each case hands a parser a length that points past what was received; the parser must\n-- answer \"malformed\", not read past the buffer. Until 2026-11-18 the reads went to\n-- whatever memory followed; from then the runtime's bounds check stopped the process\n-- (exit 1, `rail: array index out of bounds`), which a client should not do on a bad peer.\nimport \"stdlib/tls13_hs.rail\"\nimport \"stdlib/tls13_cert_verify.rail\"\n\nsay nm ok = print (cat [nm, if ok then \" ok\" else \" WRONG\"])\n\nmain =\n  -- Certificate: context 0, list length 0x00ffff, first cert length 0x00ffff, 4 bytes follow\n  let c1 = hex_to_bytes \"0000ffff00ffff01020304\"\n  let p1 = tls13_parse_certificate c1 0 11\n  let _ = say \"cert_len past the body\" (arr_get p1 2 == 0)\n  -- the list length field itself lies past the body\n  let c2 = hex_to_bytes \"ff000003\"\n  let p2 = tls13_parse_certificate c2 0 4\n  let _ = say \"context length past the body\" (arr_get p2 2 == 0)\n  -- an honest one still parses: context 0, list 7, cert 4 bytes, 0 extensions\n  let c3 = hex_to_bytes \"00000007000004aabbccdd0000\"\n  let p3 = tls13_parse_certificate c3 0 13\n  let _ = say \"honest certificate\" (arr_get p3 2 == 1 && arr_get p3 1 == 4 && arr_get (arr_get p3 0) 3 == 221)\n  -- CertificateVerify: signature length 0xffff with 2 bytes present\n  let v1 = hex_to_bytes \"0403ffff0102\"\n  let q1 = tls13_parse_certificate_verify v1 0 6\n  let _ = say \"signature length past the body\" (arr_get q1 3 == 0)\n  -- ECDSA signature whose r is 40 bytes: longer than any P-256 scalar\n  let sig = hex_to_bytes \"302d022801020304050607080910111213141516171819202122232425262728293031323334353637383940020101\"\n  let e1 = asn1_parse_ecdsa_sig_max sig 47 0 47 32\n  let _ = say \"r longer than the curve\" (arr_get e1 4 == 0)\n  let e2 = asn1_parse_ecdsa_sig_max sig 47 0 47 66\n  let _ = say \"same r fits P-521\" (arr_get e2 4 == 1 && arr_get e2 1 == 40)\n  0" "cert_len past the body ok\ncontext length past the body ok\nhonest certificate ok\nsignature length past the body ok\nr longer than the curve ok\nsame r fits P-521 ok"
+  let t329 = run_test "tls13_hostile_lengths" "-- A server chooses these lengths before it has proved anything (worklist E3, 2026-11-19).\n-- Each case hands a parser a length that points past what was received; the parser must\n-- answer \"malformed\", not read past the buffer. Until 2026-11-18 the reads went to\n-- whatever memory followed; from then the runtime's bounds check stopped the process\n-- (exit 1, `rail: array index out of bounds`), which a client should not do on a bad peer.\nimport \"stdlib/tls13_hs.rail\"\nimport \"stdlib/tls13_cert_verify.rail\"\n\nsay nm ok = print (cat [nm, if ok then \" ok\" else \" WRONG\"])\n\nmain =\n  -- Certificate: context 0, list length 0x00ffff, first cert length 0x00ffff, 4 bytes follow\n  let c1 = hex_to_bytes \"0000ffff00ffff01020304\"\n  let p1 = tls13_parse_certificate c1 0 11\n  let _ = say \"cert_len past the body\" (t3_2 p1 == 0)\n  -- the list length field itself lies past the body\n  let c2 = hex_to_bytes \"ff000003\"\n  let p2 = tls13_parse_certificate c2 0 4\n  let _ = say \"context length past the body\" (t3_2 p2 == 0)\n  -- an honest one still parses: context 0, list 7, cert 4 bytes, 0 extensions\n  let c3 = hex_to_bytes \"00000007000004aabbccdd0000\"\n  let p3 = tls13_parse_certificate c3 0 13\n  let _ = say \"honest certificate\" (t3_2 p3 == 1 && t3_1 p3 == 4 && arr_get (t3_0 p3) 3 == 221)\n  -- CertificateVerify: signature length 0xffff with 2 bytes present\n  let v1 = hex_to_bytes \"0403ffff0102\"\n  let q1 = tls13_parse_certificate_verify v1 0 6\n  let _ = say \"signature length past the body\" (t4_3 q1 == 0)\n  -- ECDSA signature whose r is 40 bytes: longer than any P-256 scalar\n  let sig = hex_to_bytes \"302d022801020304050607080910111213141516171819202122232425262728293031323334353637383940020101\"\n  let e1 = asn1_parse_ecdsa_sig_max sig 47 0 47 32\n  let _ = say \"r longer than the curve\" (arr_get e1 4 == 0)\n  let e2 = asn1_parse_ecdsa_sig_max sig 47 0 47 66\n  let _ = say \"same r fits P-521\" (arr_get e2 4 == 1 && arr_get e2 1 == 40)\n  0" "cert_len past the body ok\ncontext length past the body ok\nhonest certificate ok\nsignature length past the body ok\nr longer than the curve ok\nsame r fits P-521 ok"
   -- t330: mutex_new returned the init status (0) and the first mutex_lock dereferenced null (found 2026-11-19)
   let t330 = run_test "mutex_new_returns_the_mutex" "main =\n  let m = mutex_new 0\n  let a = mutex_lock m\n  let b = mutex_unlock m\n  let _ = print (cat [\"locked and unlocked \", show (a + b)])\n  0\n" "locked and unlocked 0"
   -- t331: the fabs builtin emitted an instruction the assembler had no encoding for, so no program calling it linked (found 2026-11-19)
@@ -7166,9 +6968,9 @@ run_tests _ =
   -- t332: E9: every name in builtin_call_names appears in docs/builtins.md
   let t332 = driver_builtins_documented 0
   -- t333: E3: an intermediate outside its validity window does not carry a chain
-  let t333 = run_test "chain_validity" "-- An intermediate outside its validity window must not carry a chain (worklist E3, 2026-11-19).\n-- The fixtures are a throwaway root, one leaf and three copies of one intermediate: valid until\n-- 2099, expired in 2021, and not valid before 2090. Their private keys were never kept.\nimport \"stdlib/cert_chain.rail\"\n\nwalk store name =\n  let ch = pem_load_trust_store (cat [\"tools/test/chain_validity/\", name])\n  cc_walk_chain store (arr_get ch 0) (arr_get ch 1) (arr_get ch 2)\n\nmain =\n  let store = pem_load_trust_store \"tools/test/chain_validity/root.pem\"\n  let _ = print (cat [\"valid intermediate: \", show (walk store \"chain_ok.pem\")])\n  let _ = print (cat [\"expired intermediate: \", show (walk store \"chain_expired.pem\")])\n  let _ = print (cat [\"not yet valid intermediate: \", show (walk store \"chain_future.pem\")])\n  -- the same root key and name in a certificate that expired in 2021: a trust anchor past its\n  -- own dates does not anchor\n  let stale = pem_load_trust_store \"tools/test/chain_validity/root_expired.pem\"\n  let _ = print (cat [\"expired root: \", show (walk stale \"chain_ok.pem\")])\n  0" "valid intermediate: 1\nexpired intermediate: 0\nnot yet valid intermediate: 0\nexpired root: 0"
+  let t333 = run_test "chain_validity" "-- An intermediate outside its validity window must not carry a chain (worklist E3, 2026-11-19).\n-- The fixtures are a throwaway root, one leaf and three copies of one intermediate: valid until\n-- 2099, expired in 2021, and not valid before 2090. Their private keys were never kept.\nimport \"stdlib/cert_chain.rail\"\n\nwalk store name =\n  let ch = pem_load_trust_store (cat [\"tools/test/chain_validity/\", name])\n  cc_walk_chain store (t7_0 ch) (t7_1 ch) (t7_2 ch)\n\nmain =\n  let store = pem_load_trust_store \"tools/test/chain_validity/root.pem\"\n  let _ = print (cat [\"valid intermediate: \", show (walk store \"chain_ok.pem\")])\n  let _ = print (cat [\"expired intermediate: \", show (walk store \"chain_expired.pem\")])\n  let _ = print (cat [\"not yet valid intermediate: \", show (walk store \"chain_future.pem\")])\n  -- the same root key and name in a certificate that expired in 2021: a trust anchor past its\n  -- own dates does not anchor\n  let stale = pem_load_trust_store \"tools/test/chain_validity/root_expired.pem\"\n  let _ = print (cat [\"expired root: \", show (walk stale \"chain_ok.pem\")])\n  0" "valid intermediate: 1\nexpired intermediate: 0\nnot yet valid intermediate: 0\nexpired root: 0"
   -- t334: E3: every length and fixed field of a ServerHello is checked
-  let t334 = run_test "server_hello_hostile" "-- A ServerHello is the peer's bytes before anything is authenticated: every length and every\n-- fixed field has to be checked (worklist E3, 2026-11-19). The base message is the RFC 8448\n-- section 3 ServerHello; each line changes one thing and must be refused.\nimport \"stdlib/tls13_hs.rail\"\n\nbase _ = hex_to_bytes \"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304\"\n\nwith_byte i v =\n  let b = base 0\n  let _ = arr_set b i v\n  arr_get (tls13_parse_server_hello b 90) 3\n\nsay label v = print (cat [label, \": \", show v])\n\n-- two messages whose session ids are ch_n and sh_n bytes of 7; flip changes one echoed byte\nsid_case ch_n sh_n flip =\n  let ch = arr_new 80 7\n  let sh = arr_new 80 7\n  let _ = arr_set ch 38 ch_n\n  let _ = arr_set sh 38 sh_n\n  let _ = if flip == 1 then arr_set sh 50 9 else 0\n  tls13_sid_echoed ch sh\n\nmain =\n  let _ = say \"the RFC 8448 message\" (arr_get (tls13_parse_server_hello (base 0) 90) 3)\n  let _ = say \"legacy_version 0x0301\" (with_byte 5 1)\n  let _ = say \"compression method 1\" (with_byte 41 1)\n  let _ = say \"supported_versions 0x0303\" (with_byte 89 3)\n  let _ = say \"key_share group secp256r1\" (with_byte 49 23)\n  let _ = say \"no key_share at all\" (with_byte 45 52)\n  let _ = say \"extensions longer than the message\" (with_byte 43 64)\n  let _ = say \"session id of 200 bytes\" (with_byte 38 200)\n  let _ = say \"body longer than the record\" (with_byte 3 96)\n  let _ = say \"key length 31\" (with_byte 51 31)\n  let _ = say \"all zero bytes are all zero\" (tls13_all_zero (arr_new 32 0) 32)\n  let _ = say \"session id echoed\" (sid_case 32 32 0)\n  let _ = say \"session id of another length\" (sid_case 32 0 0)\n  let _ = say \"session id with one byte changed\" (sid_case 32 32 1)\n  let _ = say \"a real share is not\" (tls13_all_zero (arr_get (tls13_parse_server_hello (base 0) 90) 2) 32)\n  0" "the RFC 8448 message: 1\nlegacy_version 0x0301: 0\ncompression method 1: 0\nsupported_versions 0x0303: 0\nkey_share group secp256r1: 0\nno key_share at all: 0\nextensions longer than the message: 0\nsession id of 200 bytes: 0\nbody longer than the record: 0\nkey length 31: 0\nall zero bytes are all zero: 1\nsession id echoed: 1\nsession id of another length: 0\nsession id with one byte changed: 0\na real share is not: 0"
+  let t334 = run_test "server_hello_hostile" "-- A ServerHello is the peer's bytes before anything is authenticated: every length and every\n-- fixed field has to be checked (worklist E3, 2026-11-19). The base message is the RFC 8448\n-- section 3 ServerHello; each line changes one thing and must be refused.\nimport \"stdlib/tls13_hs.rail\"\n\nbase _ = hex_to_bytes \"020000560303a6af06a4121860dc5e6e60249cd34c95930c8ac5cb1434dac155772ed3e2692800130100002e00330024001d0020c9828876112095fe66762bdbf7c672e156d6cc253b833df1dd69b1b04e751f0f002b00020304\"\n\nwith_byte i v =\n  let b = base 0\n  let _ = arr_set b i v\n  t4_3 (tls13_parse_server_hello b 90)\n\nsay label v = print (cat [label, \": \", show v])\n\n-- two messages whose session ids are ch_n and sh_n bytes of 7; flip changes one echoed byte\nsid_case ch_n sh_n flip =\n  let ch = arr_new 80 7\n  let sh = arr_new 80 7\n  let _ = arr_set ch 38 ch_n\n  let _ = arr_set sh 38 sh_n\n  let _ = if flip == 1 then arr_set sh 50 9 else 0\n  tls13_sid_echoed ch sh\n\nmain =\n  let _ = say \"the RFC 8448 message\" (t4_3 (tls13_parse_server_hello (base 0) 90))\n  let _ = say \"legacy_version 0x0301\" (with_byte 5 1)\n  let _ = say \"compression method 1\" (with_byte 41 1)\n  let _ = say \"supported_versions 0x0303\" (with_byte 89 3)\n  let _ = say \"key_share group secp256r1\" (with_byte 49 23)\n  let _ = say \"no key_share at all\" (with_byte 45 52)\n  let _ = say \"extensions longer than the message\" (with_byte 43 64)\n  let _ = say \"session id of 200 bytes\" (with_byte 38 200)\n  let _ = say \"body longer than the record\" (with_byte 3 96)\n  let _ = say \"key length 31\" (with_byte 51 31)\n  let _ = say \"all zero bytes are all zero\" (tls13_all_zero (arr_new 32 0) 32)\n  let _ = say \"session id echoed\" (sid_case 32 32 0)\n  let _ = say \"session id of another length\" (sid_case 32 0 0)\n  let _ = say \"session id with one byte changed\" (sid_case 32 32 1)\n  let _ = say \"a real share is not\" (tls13_all_zero (t4_2 (tls13_parse_server_hello (base 0) 90)) 32)\n  0" "the RFC 8448 message: 1\nlegacy_version 0x0301: 0\ncompression method 1: 0\nsupported_versions 0x0303: 0\nkey_share group secp256r1: 0\nno key_share at all: 0\nextensions longer than the message: 0\nsession id of 200 bytes: 0\nbody longer than the record: 0\nkey length 31: 0\nall zero bytes are all zero: 1\nsession id echoed: 1\nsession id of another length: 0\nsession id with one byte changed: 0\na real share is not: 0"
   -- t335: E4: 163 load, store, move, shift and pair forms get the system assembler's word or a refusal
   let t335 = driver_asm_ranges 0
   -- lowbit reconcile 2026-11-24 (docs/handoff/2026-11-24.md)
@@ -7180,10 +6982,105 @@ run_tests _ =
   let t339 = driver_import_error_names_its_file 0
   let s_wl = (if t283 then 1 else 0) + (if t284 then 1 else 0) + (if t285 then 1 else 0) + (if t286 then 1 else 0) + (if t287 then 1 else 0) + (if t288 then 1 else 0) + (if t289 then 1 else 0) + (if t290 then 1 else 0) + (if t291 then 1 else 0) + (if t292 then 1 else 0) + (if t293 then 1 else 0) + (if t294 then 1 else 0) + (if t295 then 1 else 0) + (if t296 then 1 else 0) + (if t297 then 1 else 0) + (if t298 then 1 else 0) + (if t299 then 1 else 0) + (if t300 then 1 else 0) + (if t301 then 1 else 0) + (if t302 then 1 else 0) + (if t303 then 1 else 0) + (if t304 then 1 else 0) + (if t305 then 1 else 0) + (if t306 then 1 else 0) + (if t307 then 1 else 0) + (if t308 then 1 else 0) + (if t309 then 1 else 0) + (if t310 then 1 else 0) + (if t311 then 1 else 0) + (if t312 then 1 else 0) + (if t313 then 1 else 0) + (if t314 then 1 else 0) + (if t315 then 1 else 0) + (if t316 then 1 else 0) + (if t317 then 1 else 0) + (if t318 then 1 else 0) + (if t319 then 1 else 0) + (if t320 then 1 else 0) + (if t321 then 1 else 0) + (if t322 then 1 else 0) + (if t323 then 1 else 0) + (if t324 then 1 else 0) + (if t325 then 1 else 0) + (if t326 then 1 else 0) + (if t327 then 1 else 0) + (if t328 then 1 else 0) + (if t329 then 1 else 0) + (if t330 then 1 else 0) + (if t331 then 1 else 0) + (if t332 then 1 else 0) + (if t333 then 1 else 0) + (if t334 then 1 else 0) + (if t335 then 1 else 0) + (if t336 then 1 else 0) + (if t337 then 1 else 0) + (if t338 then 1 else 0) + (if t339 then 1 else 0)
   -- worklist 2026-11-18 end
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl
+  -- t340..t369: the type gate (2026-12-05). Every program in the first group compiled before the gate
+  -- and printed a wrong answer, crashed, or worked by accident; each is refused at its line and
+  -- column with the message pinned here. docs/TYPES.md has the rules.
+  -- t340: a string reaches arithmetic through a parameter (it printed a number)
+  let t340 = driver_expect_error "ty_arith_through_variable" "asm" "f s = s - 1\nmain = f \"a\"\n" ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected"
+  -- t341: a parameter that is called is passed an int (it crashed)
+  let t341 = driver_expect_error "ty_call_of_non_function" "asm" "ap g = g 3\nmain = ap 5\n" ":2:8: error: in main: argument 1 of `ap 5` is int but int -> a is expected"
+  -- t342: a string as a condition
+  let t342 = driver_expect_error "ty_condition_not_bool" "asm" "main = if \"x\" then 1 else 2\n" ":1:8: error: in main: condition `\"x\"` is str, not a bool"
+  -- t343: an int destructured as a pair
+  let t343 = driver_expect_error "ty_destructure_non_tuple" "asm" "main =\n  let (a, b) = 5\n  a\n" ":2:3: error: in main: `5` is int, destructured as a 2-tuple"
+  -- t344: a value of one declared type where another is matched
+  let t344 = driver_expect_error "ty_wrong_adt" "asm" "type A = | A1 | A2\ntype B = | B1\nf x = match x\n  | A1 -> 1\n  | A2 -> 2\nmain = f B1\n" ":6:8: error: in main: argument 1 of `f B1` is B but A is expected"
+  -- t345: an if whose branches are a string and an int
+  let t345 = driver_expect_error "ty_branches_disagree" "asm" "f x = if x > 0 then \"pos\" else 0\nmain = length (f 1)\n" ":1:7: error: in f: else-branch `0` is int where str is expected"
+  -- t346: a float where the callee's own type says int
+  let t346 = driver_expect_error "ty_float_where_int" "asm" "inc x = x + 1\nmain = to_int (inc 2.5)\n" ":2:16: error: in main: argument 1 of `inc 2.5` is float but int is expected"
+  -- t347: a float where a builtin takes an int
+  let t347 = driver_expect_error "ty_float_index" "asm" "main = length (str_sub \"abc\" 1.5 2)\n" ":1:16: error: in main: argument 2 of `str_sub \"abc\" 1.5 2` is float but int is expected"
+  -- t348: a bool is not a number
+  let t348 = driver_expect_error "ty_bool_arithmetic" "asm" "main = (1 == 1) + 1\n" ":1:8: error: in main: `(1 == 1) + 1` mixes bool and int"
+  -- t349: a string compared with an int
+  let t349 = driver_expect_error "ty_compare_never_equal" "asm" "main = if \"a\" == 1 then 1 else 0\n" ":1:11: error: in main: `\"a\" == 1` compares str with int (never equal)"
+  -- t350: a string beside &&
+  let t350 = driver_expect_error "ty_and_operand" "asm" "main = if \"a\" && true then 1 else 0\n" ":1:11: error: in main: left side of `\"a\" && true` is str, not a bool"
+  -- t351: a guard that is a string
+  let t351 = driver_expect_error "ty_guard_not_bool" "asm" "type T = | T v\nf t = match t\n  | T v if \"s\" -> 1\n  | _ -> 0\nmain = f (T 1)\n" ":2:7: error: in f: guard `\"s\"` is str, not a bool"
+  -- t352: an array indexed by a string
+  let t352 = driver_expect_error "ty_array_index" "asm" "main =\n  let a = arr_new 3 0\n  arr_get a \"x\"\n" ":3:3: error: in main: index of `arr_get a \"x\"` is str, not an int"
+  -- t353: a list of mixed types without dyn
+  let t353 = driver_expect_error "ty_mixed_list" "asm" "main = (head [1, \"a\"]) - 1\n" ":1:9: error: in main: list element `\"a\"` is str where int is expected (a container of mixed types is written with `dyn`)"
+  -- t354: an array used as a record without dyn
+  let t354 = driver_expect_error "ty_mixed_store" "asm" "mk n =\n  let rec = arr_new n 0\n  let r = arr_new 3 0\n  let _ = arr_set r 0 rec\n  let _ = arr_set r 1 n\n  r\nmain = arr_len (mk 4)\n" ":5:11: error: in mk: stored value `n` is int where arr a is expected (a container of mixed types is written with `dyn`)"
+  -- t355: a closure given more arguments than it takes
+  let t355 = driver_expect_error "ty_closure_arity" "asm" "main = (\\x -> x) 1 2\n" ":1:8: error: in main: `(..) 1 2` passes 2 arguments to a function of 1"
+  -- t356: a parameter that must be a number, whichever one, is passed a string
+  let t356 = driver_expect_error "ty_number_class" "asm" "sq x = x * x\nmain = length (sq \"ab\")\n" ":2:16: error: in main: argument 1 of `sq \"ab\"` is str where a number is expected"
+  -- t357: the parameter beside a float is a number
+  let t357 = driver_expect_error "ty_number_beside_float" "asm" "f x = x + 1.5\nmain = to_int (f [1])\n" ":2:16: error: in main: argument 1 of `f [..]` is [int] where a number is expected"
+  -- t358: lists have no order
+  let t358 = driver_expect_error "ty_order_class" "asm" "lt a b = a < b\nmain = if lt [1] [2] then 1 else 0\n" ":2:11: error: in main: argument 1 of `lt [..] [..]` is [int] where a number or a string is expected"
+  -- t359: a polymorphic function's uses are typed one by one
+  let t359 = driver_expect_error "ty_instances_are_separate" "asm" "id x = x\nmain = (id 1) + length (id \"a\") + (id \"b\")\n" ":2:8: error: in main: `(id .. + length (..)) + id \"b\"` mixes int and str"
+  -- t360: a constructor's declared field types
+  let t360 = driver_expect_error "ty_typed_field" "asm" "type P = | P int str\nmain = match P \"a\" 1\n  | P a b -> a\n" ":2:14: error: in main: argument 1 of `P \"a\" 1` is str but int is expected"
+  -- t361: a string is not a list
+  let t361 = driver_expect_error "ty_string_not_a_list" "asm" "main = length (reverse \"abc\")\n" ":1:16: error: in main: argument 1 of `reverse \"abc\"` is str but [a] is expected"
+  -- t362: a second backslash where a lambda's parameter belongs (the parser recursed until the stack ran out)
+  let t362 = driver_expect_error "ty_lambda_needs_a_name" "asm" "main = fold (\\\\a x -> a + x) 0 [1, 2]\n" ":1:15: error: expected a parameter name after '\\' in a lambda, got '\\' (16 toks left)"
+  -- t363: an int is accepted where a float is expected, in arguments, fields, merges and tuples
+  let t363 = run_test "ty_numbers_promote" "type P = | P float str\nhalf x = x /. 2.0\nscale xs k = map (\\x -> x *. k) xs\nget p = match p\n  | P f s -> f *. 2.0\npick c = if c then 1.5 else 2\nmain =\n  let _ = print (show_float (get (P 3 \"a\")))\n  let _ = print (show_float (half 3))\n  let _ = print (show_float (head (scale [1.5, 2.5] 2)))\n  let _ = print (show_float (pick false +. 1))\n  let _ = print (show_float (pick true +. 1))\n  let t = (3, 1.5)\n  let (a, b) = t\n  let _ = print (show_float (a +. b))\n  0\n" "6\n1.5\n3\n3\n2.5\n4.5"
+  -- t364: three arguments that are not statically float reach a float builtin and a foreign float fn whole (fma32 3 3 3 was 10: converting one destroyed the next)
+  let t364 = run_test "float_args_three_converted" "foreign fma a b c -> float\nforeign fmax a b -> float\nmain =\n  let n = 3\n  let _ = print (show_float (fma32 n n n))\n  let _ = print (show_float (fma32 2.0 n 1))\n  let _ = print (show_float (fma n n n))\n  let _ = print (show_float (fma 2 n 1.5))\n  let _ = print (show_float (fmax n 2))\n  let _ = print (show_float (pow n 2))\n  let a = float_arr_new 2 n\n  let _ = float_arr_set a 1 4\n  let _ = print (show_float (float_arr_get a 0 +. float_arr_get a 1))\n  0\n" "12\n7\n12\n7.5\n3\n9\n7"
+  -- t365: dyn marks a record array and a mixed list; a null compare, string order, a polymorphic fn at two types
+  let t365 = run_test "ty_dyn_and_what_is_accepted" "type T = | T x\nmk n =\n  let r = arr_new 3 (dyn 0)\n  let _ = arr_set r 0 [n, n]\n  let _ = arr_set r 1 \"two\"\n  let _ = arr_set r 2 n\n  r\ntagv v =\n  let d = dyn v\n  if head d == \"num\" then head (tail d) else 0\nid x = x\ncompose2 f g x = f (g x)\ninc x = x + 1\nmain =\n  let r = mk 4\n  let _ = print (show (length (arr_get r 0) + arr_get r 2))\n  let _ = print (arr_get r 1)\n  let _ = print (show (tagv [\"num\", dyn 7]))\n  let _ = print (show (tagv [\"str\", \"x\"]))\n  let a = arr_new 2 0\n  let _ = arr_set a 1 (T 1)\n  let _ = print (show (if arr_get a 0 == 0 then 1 else 0))\n  let _ = print (show (\"abc\" < \"abd\"))\n  let _ = print (show (id 1 + length (id \"ab\")))\n  let _ = print (show (compose2 inc inc 1))\n  let _ = print (show (length (cons [] [[1]])))\n  0\n" "6\ntwo\n7\n0\n1\ntrue\n3\n3\n2"
+  -- t366: a type error inside an imported file is reported in that file, at its own line
+  let t366 = driver_ty_import_names_its_file 0
+  -- t367: the x86-64 driver runs the same gate
+  let t367 = driver_expect_error "ty_x86_refused" "x86" "f s = s - 1\nmain = f \"a\"\n" ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected"
+  -- t368: `rail types` prints the same errors and exits 1
+  let t368 = driver_ty_report 0
+  -- t369: tools/test/ftell_read_smoke.rail reads the seed's bytes (it died by signal from 2026-11-18 until the gate refused it)
+  let t369 = driver_ty_file_bytes 0
+  let s_ty = (if t340 then 1 else 0) + (if t341 then 1 else 0) + (if t342 then 1 else 0) + (if t343 then 1 else 0) + (if t344 then 1 else 0) + (if t345 then 1 else 0) + (if t346 then 1 else 0) + (if t347 then 1 else 0) + (if t348 then 1 else 0) + (if t349 then 1 else 0) + (if t350 then 1 else 0) + (if t351 then 1 else 0) + (if t352 then 1 else 0) + (if t353 then 1 else 0) + (if t354 then 1 else 0) + (if t355 then 1 else 0) + (if t356 then 1 else 0) + (if t357 then 1 else 0) + (if t358 then 1 else 0) + (if t359 then 1 else 0) + (if t360 then 1 else 0) + (if t361 then 1 else 0) + (if t362 then 1 else 0) + (if t363 then 1 else 0) + (if t364 then 1 else 0) + (if t365 then 1 else 0) + (if t366 then 1 else 0) + (if t367 then 1 else 0) + (if t368 then 1 else 0) + (if t369 then 1 else 0)
+  -- t370..t377: parametric declared types (2026-12-06). A placeholder name among a type's fields is
+  -- a parameter of the type (`| Some v` makes Opt a), so what a constructor holds is checked
+  -- where it is taken out. Until then such a field was dyn and nothing through it was checked.
+  -- t370: a placeholder field is a parameter of its type: what goes into Box comes out at that type (it was dyn and printed a number)
+  let t370 = driver_expect_error "pt_field_through_match" "asm" "type B = | B v\nunb b = match b\n  | B v -> v\nmain = (unb (B \"a\")) - 1\n" ":4:8: error: in main: `unb (B ..) - 1` mixes str and int"
+  -- t371: Opt a and its default must agree
+  let t371 = driver_expect_error "pt_parameter_used_twice" "asm" "type Opt = | Some v | None\nor_else o d = match o\n  | Some v -> v\n  | None -> d\nmain = or_else (Some \"a\") 0\n" ":5:8: error: in main: argument 2 of `or_else (Some \"a\") 0` is int but str is expected"
+  -- t372: area is Shape int a -> int, and a Shape float is passed
+  let t372 = driver_expect_error "pt_field_pinned_by_use" "asm" "type Shape = | Circ r | Sq s\narea sh = match sh\n  | Circ r -> r * r * 3\n  | Sq s -> s * s\nmain = area (Circ 1.5)\n" ":5:8: error: in main: argument 1 of `area (Circ 1.5)` is Shape float a but Shape int int is expected"
+  -- t373: Opt int and Opt str in one list
+  let t373 = driver_expect_error "pt_list_of_two_instances" "asm" "type Opt = | Some v | None\nmain = length [Some 1, Some \"a\"]\n" ":2:8: error: in main: list element `Some \"a\"` is Opt str where Opt int is expected (a container of mixed types is written with `dyn`)"
+  -- t374: a function that adds a pair's fields is passed a pair of an int and a string
+  let t374 = driver_expect_error "pt_fields_must_agree" "asm" "type P = | P a b\nsum p = match p\n  | P a b -> a + b\nmain = sum (P 1 \"x\")\n" ":4:8: error: in main: argument 1 of `sum (P 1 \"x\")` is P int str but P int int is expected"
+  -- t375: a field that holds its own type must name it
+  let t375 = driver_expect_error "pt_recursive_field_unnamed" "asm" "type Tree = | Leaf | Node l v r\nsize t = match t\n  | Leaf -> 0\n  | Node l v r -> size l + 1 + size r\nmain = size (Node Leaf 1 Leaf)\n" ":4:19: error: in size: argument 1 of `size l` is Tree a b c, a type that would have to contain itself (a field that holds its own type names it, `| Node Tree int Tree`; a value nested to no fixed depth is `dyn`)"
+  -- t376: a field type that nothing declares was read as dyn
+  let t376 = driver_expect_error "pt_unknown_field_type" "asm" "type T = | Node Tre int | Tip\nmain = 0\n" ": error: in type T: constructor Node has a field of type 'Tre', which no declaration defines"
+  -- t377: one declared type at several parameters: Opt int and Opt str, a pair swapped, a tree whose own fields name it
+  let t377 = run_test "pt_parametric_types" "type Opt = | Some v | None\ntype Pair = | Pair a b\ntype Tree = | Leaf | Node Tree v Tree\nunwrap o d = match o\n  | Some v -> v\n  | None -> d\nfst p = match p\n  | Pair a b -> a\nswap p = match p\n  | Pair a b -> Pair b a\nsize t = match t\n  | Leaf -> 0\n  | Node l v r -> size l + 1 + size r\ntotal t = match t\n  | Leaf -> 0\n  | Node l v r -> total l + v + total r\nfind xs k = if xs == [] then None else if fst (head xs) == k then Some (head xs) else find (tail xs) k\nmain =\n  let _ = print (show (unwrap (Some 3) 0 + 1))\n  let _ = print (unwrap (Some \"s\") \"d\")\n  let _ = print (unwrap None \"d\")\n  let _ = print (show (fst (swap (Pair \"a\" 2)) + 1))\n  let t = Node (Node Leaf 1 Leaf) 2 Leaf\n  let _ = print (show (size t + total t))\n  let _ = print (show (size (Node Leaf \"x\" Leaf)))\n  let _ = print (show (fst (unwrap (find [Pair 1 \"one\", Pair 2 \"two\"] 2) (Pair 0 \"\"))))\n  let _ = print (show [Some 1, None])\n  0\n" "4\ns\nd\n3\n5\n1\n2\n[Some 1, None]"
+  -- t378: a list handed to C (a foreign function's arguments were unchecked)
+  let t378 = driver_expect_error "ty_foreign_takes_no_list" "asm" "foreign strlen s -> int\nmain = strlen [1, 2]\n" ":2:8: error: in main: argument 1 of `strlen [..]` is [int], which a foreign function cannot take (C takes numbers, strings, pointers and arrays)"
+  -- t379: a mutex is a handle, not a number
+  let t379 = driver_expect_error "ty_mutex_handle" "asm" "main =\n  let m = mutex_new 0\n  mutex_lock 5\n" ":3:3: error: in main: argument 1 of `mutex_lock 5` is int but ptr is expected"
+  -- t380: so is a channel
+  let t380 = driver_expect_error "ty_channel_handle" "asm" "main =\n  let ch = channel 0\n  let _ = send \"x\" 1\n  0\n" ":3:11: error: in main: argument 1 of `send \"x\" 1` is str but ptr is expected"
+  -- t381: a JSON value is a declared type (it was a list whose head was a tag); the hash table
+  -- reads a table of ints with ht_get_or
+  let t381 = run_test "typed_json_and_hash" "import \"stdlib/json.rail\"\nimport \"stdlib/hash.rail\"\nmain =\n  let v = parse_json \"{\\\"name\\\": \\\"rail\\\", \\\"n\\\": 42, \\\"x\\\": 1.5, \\\"ok\\\": true, \\\"tags\\\": [\\\"a\\\", \\\"b\\\"], \\\"none\\\": null}\"\n  let _ = print (json_str (json_get v \"name\"))\n  let _ = print (show (json_int (json_get v \"n\") + 1))\n  let _ = print (show_float (json_float (json_get v \"x\") *. 2.0))\n  let _ = print (json_num_text (json_get v \"x\"))\n  let _ = print (show (json_bool (json_get v \"ok\")))\n  let _ = print (show (length (json_items (json_get v \"tags\"))))\n  let _ = print (json_kind (json_get v \"none\"))\n  let _ = print (json_kind (json_get v \"absent\"))\n  let _ = print (json_kind (json_get (json_get v \"n\") \"deeper\"))\n  let _ = print (show (length (json_pairs v)))\n  let _ = print (json_encode (JObj [(\"k\", JArr [JNum 7 \"\", JStr \"s\", JBool false, JNull])]))\n  let h = ht_put (ht_put (ht_new 0) \"a\" 1) \"b\" 2\n  let _ = print (show (ht_get_or h \"b\" 0 + ht_get_or h \"zz\" 40))\n  0\n" "rail\n43\n3\n1.5\ntrue\n2\nnull\nnull\nnull\n6\n{\"k\": [7, \"s\", false, null]}\n42"
+  -- t382: the old representation, a tagged list, is refused where a Json is taken
+  let t382 = driver_expect_error "json_is_not_a_list" "asm" "import \"stdlib/json.rail\"\nmain = length (json_str (json_get [\"obj\", \"x\"] \"a\"))\n" ":2:26: error: in main: argument 1 of `json_get [..] \"a\"` is [str] but Json is expected"
+  let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0)
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/323 tests passed"]
+  let summary = cat [show total, "/366 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -7540,7 +7437,7 @@ float_builtin_names = ["sqrt", "sin", "cos", "tanh", "exp", "log", "pow", "fabs"
 -- The same door for every other builtin (2026-11-18): cg_bi answers a call by name before it
 -- looks for a function of the program, so `range a b = a + b` compiled and `range 1 2`
 -- printed [0]. The list is every name cg_bi, cg_bi2 and cg_bi3 test; t287 (driver_builtin_names_listed) compares the two.
-builtin_call_names = ["alloc_stats_snapshot", "append", "arena_mark", "arena_reset", "arr_get", "arr_len", "arr_new", "arr_set", "bit_and", "bit_or", "bit_xor", "byte_at", "byte_set", "cat", "channel", "char_from_int", "char_to_int", "chars", "cons", "err_msg", "error", "f32_bits", "fabs", "fiber_await", "fiber_init", "fiber_yield", "filter", "float_arr_from_f32_file", "float_arr_get", "float_arr_len", "float_arr_new", "float_arr_set", "float_arr_to_f32_file", "float_to_int", "fma32", "fneg", "fold", "fsqrt", "head", "int_to_float", "is_error", "join", "join_thread", "length", "map", "mul_shr", "mutex_lock", "mutex_new", "mutex_unlock", "not", "parse_float", "parse_int", "print", "range", "rc_alloc", "rc_release", "rc_retain", "read_file", "read_file_bytes", "read_line", "recv", "reverse", "rotl", "rotr", "round32", "send", "shell", "shl", "show", "show_float", "show_float_exact", "shr", "spawn", "spawn_thread", "split", "str_contains", "str_find", "str_replace", "str_split", "str_sub", "tail", "to_float", "to_int", "try", "write_file"]
+builtin_call_names = ["alloc_stats_snapshot", "append", "arena_mark", "arena_reset", "arr_get", "arr_len", "arr_new", "arr_set", "bit_and", "bit_or", "bit_xor", "byte_at", "byte_set", "cat", "channel", "char_from_int", "char_to_int", "chars", "cons", "dyn", "err_msg", "error", "f32_bits", "fabs", "fiber_await", "fiber_init", "fiber_yield", "filter", "float_arr_from_f32_file", "float_arr_get", "float_arr_len", "float_arr_new", "float_arr_set", "float_arr_to_f32_file", "float_to_int", "fma32", "fneg", "fold", "fsqrt", "head", "int_to_float", "is_error", "join", "join_thread", "length", "map", "mul_shr", "mutex_lock", "mutex_new", "mutex_unlock", "not", "parse_float", "parse_int", "print", "range", "rc_alloc", "rc_release", "rc_retain", "read_file", "read_file_bytes", "read_line", "recv", "reverse", "rotl", "rotr", "round32", "send", "shell", "shl", "show", "show_float", "show_float_exact", "shr", "spawn", "spawn_thread", "split", "str_contains", "str_find", "str_replace", "str_split", "str_sub", "tail", "to_float", "to_int", "try", "write_file"]
 
 builtin_redefined decls path =
   if length decls == 0 then 0
@@ -8591,9 +8488,8 @@ x86_compile_checked_x86 decls =
   let ar = get_arities td
   let siblings = build_ctor_siblings td
   let _ = check_exhaustiveness td siblings
-  let _ = tc_check_decls td
   let hdr = ".intel_syntax noprefix\n.text\n.global main\n.global _main\n\n"
-  let (funcs, _) = x86_compile_funcs td ar 0
+  let (funcs, _) = x86_compile_funcs (dyn_erase_decls td) ar 0
   -- Find x86_rt.s: try CWD/tools/ first, then binary dir/tools/
   let rt_cwd = read_file "tools/x86_rt.s"
   let rt = if length rt_cwd > 0 then rt_cwd
@@ -8607,10 +8503,12 @@ compile_x86 path =
   let _ = print (cat ["Compiling ", path, " → x86_64 (", show (length src), " chars)..."])
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let decls = pprog_ast toks
+  let wdecls = pprog_at toks
+  let decls = at_strip_decls wdecls
   let _ = warn_shadowed src path decls
   let errs = ce_decls decls
-  let nerrs = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path
+  let nerrs0 = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path
+  let nerrs = if nerrs0 > 0 then nerrs0 else type_gate wdecls path
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
     1
