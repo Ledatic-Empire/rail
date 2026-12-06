@@ -63,5 +63,10 @@
   "fixed",
   "0\n7\n0\n-7\n3\n1\n-3\n-1",
   "x86 backend: idiv faults on a zero divisor where ARM64's sdiv answers 0, so `a / 0` and `a % 0` killed the process on x86 and gave 0 and a on ARM64 (worklist E1, read not run). Fixed 2026-11-19 (x86_div_asm, x86_mod_asm in tools/compile.rail; _rail_div, _rail_mod in tools/x86_rt.s): a zero divisor is replaced branch-free. Written 2026-11-19, assembled here with x86_64-elf-as, first executed by CI's numerics-x86 job"
+ ],
+ "x86_float_args_three_ints": [
+  "semantics",
+  "4028000000000000\n401e000000000000\n401e000000000000",
+  "x86 backend: three arguments that are not statically float reach a foreign float fn whole. The arm64 backend destroyed the third while converting the first (fma 3 3 3 was 10, fixed 2026-12-05, t363); the x86 backend converts each argument in its own register (x86_float_args) and never had the defect. This case holds it to that on an x86-64 host."
  ]
 }

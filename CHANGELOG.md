@@ -164,7 +164,8 @@ All notable changes to Rail are documented here.
   (2026-12-05, t363). `norm_float_reg` saved x0 in x3 and let `_rail_fval` overwrite x2, so
   converting one argument destroyed the third or fourth: `fma32 3 3 3` was 10, and a foreign
   float function of three arguments given ints read a wrong one. x0 and x2 now wait in x16 and
-  x17. Found by asking what the gate's "an int is accepted where a float is expected" costs at
+  x17. The x86-64 backend converts each argument in its own register and never had the defect;
+  `tools/fuzz/known/x86_float_args_three_ints.rail` holds it to that on an x86-64 host. Found by asking what the gate's "an int is accepted where a float is expected" costs at
   run time.
 - **`\\x -> ..` is a parse error** (2026-12-05, t362). A second backslash where a lambda's
   parameter belongs sent `plam` into itself without consuming a token until the stack ran
