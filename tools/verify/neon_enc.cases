@@ -5065,3 +5065,13 @@ d341fdce lsr x14, x14, #1
 3c9f0020 str q0, [x1, #-16]
 3cdf0020 ldr q0, [x1, #-16]
 3c9e0062 str q2, [x3, #-32]
+eb040042 subs x2, x2, x4
+f1401042 subs x2, x2, #4, lsl #12
+f1400442 subs x2, x2, #4096
+6b0700a3 subs w3, w5, w7
+eb020c20 subs x0, x1, x2, lsl #3
+eb8b0949 subs x9, x10, x11, asr #2
+eb4efdac subs x12, x13, x14, lsr #63
+71000442 subs w2, w2, #1
+f13fffbe subs x30, x29, #4095
+714024e6 subs w6, w7, #9, lsl #12

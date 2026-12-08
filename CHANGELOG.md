@@ -4,6 +4,23 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Fixed
+- **Three defects that compiled in silence** (2026-12-07; found by rail-lab's Qwen 4 engine, each
+  reproduced there in a program of a few lines). Tests t383 to t385, 369/369.
+  - **A write into a function with no parameters is a type error.** `g = arr_new 4 0` is a function
+    with no parameters, evaluated again at every use, so `arr_set g 0 7` wrote into an array
+    nothing else could reach and `arr_get g 0` was 0. `arr_set` and `float_arr_set` on such a name
+    are refused at `file:line:col` with the remedy (make it once with `let` and pass it). The
+    language is unchanged: a name with no parameters is still a function (`docs/TYPES.md`).
+  - **The assembler's `subs` takes every form `sub` does.** Only the plain immediate was read:
+    `subs x2, x2, x4` was encoded as `#0` and `subs x2, x2, #4, lsl #12` lost its shift. Ten
+    lines in `tools/verify/neon_enc.cases` hold the forms to clang (5,077 lines; 8 of the 10
+    differ on the old assembler).
+  - **`fwrite` and `fread` answer in whole items, as C's do.** The runtime's own
+    (`runtime/arm64/syscall.s`) answered in bytes, so `fwrite b 2 3 f` was 6, and a failed write
+    answered its errno. Both now return bytes / size, 0 on a failure or a size of 0, and a write
+    is repeated until every byte is out. A caller with a size of 1 sees no change.
+
 ### Added
 - **A type checker that gates the build** (2026-12-05). The inference in `tools/types.rail`
   decided representations and gave advice; now a clash between two concrete types is a compile

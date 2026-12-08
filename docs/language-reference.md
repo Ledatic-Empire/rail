@@ -194,6 +194,11 @@ Functions with no parameters:
 answer = 42
 ```
 
+A name with no parameters is still a function: its body runs again at every use. `table =
+arr_new 4 0` makes a new array each time `table` is read, so storage meant to be shared is made
+once inside a function (`let t = table`) and passed. The compiler refuses `arr_set table 0 7`,
+whose write nothing could read.
+
 Recursive functions work naturally:
 
 ```rail
