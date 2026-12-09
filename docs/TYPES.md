@@ -43,6 +43,7 @@ every function's type and the same errors, and exits 1 when there are any.
 | an array index or length that is not an int, a non-array read as one | `index of ... is str, not an int` |
 | a call of something that is not a function, a closure given the wrong number of arguments | `calls a value of type int, not a function` |
 | a tuple pattern or a constructor pattern against another type | `is int, destructured as a 2-tuple` |
+| `arr_set` or `float_arr_set` whose target is a function with no parameters (t383: the name is evaluated again at every use, so the write is lost) | `writes into a new value: ... make it once (let a = g) and pass it` |
 
 **Accepted**, because the language defines it:
 

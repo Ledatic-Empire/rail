@@ -775,8 +775,28 @@ hm_app st env cx node =
   let _ = hm_set_int st 2 k
   let (fname, args) = ast_flat node
   let ats = hm_infer_l st env cx args
+  let _ = hm_lost_write st env cx node fname args
   let r = hm_app_ty st env cx node fname args ats k
   if hm_forced_site st k then TDyn else r
+-- A function with no parameters is evaluated again at every use (`g = arr_new 4 0` is a new array
+-- each time `g` is read), so a write whose target is such a name goes into a value nothing else
+-- can reach: `arr_set g 0 7` then `arr_get g 0` is 0. It compiled silently until 2026-12-07.
+hm_lost_write st env cx node fname args =
+  if args == [] then 0
+  else if fname != "arr_set" && fname != "float_arr_set" then 0
+  else match at_strip (head args)
+    | NVar v ->
+      if hm_found (hm_local v env) then 0
+      else
+        let (genv, ctors) = cx
+        let sch = hm_scheme v genv
+        if hm_is_scheme sch == false then 0
+        else if hm_sch_fi sch < 0 then 0
+        else
+          let x = hm_sch_ty sch
+          if hm_head x == "fn" && hm_tys x == [] then hm_err st (cat ["`", hm_ast node, "` writes into a new value: `", v, "` is a function with no parameters, evaluated again at every use, so the write is lost; make it once (`let a = ", v, "`) and pass it"])
+          else 0
+    | _ -> 0
 hm_app_ty st env cx node fname args ats k =
   if fname == "_expr" then
     let ft = hm_infer st env cx (ast_app_fn node)

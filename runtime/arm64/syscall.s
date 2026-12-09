@@ -174,10 +174,15 @@ _fopen:
     ret
 
 //@ let nfread
+// fread(buf, size, count, fd) and fwrite(buf, size, count, fd) answer as C's do: the number of whole
+// items moved (bytes / size), 0 when size is 0 or the call failed. Until 2026-12-07 both answered in
+// bytes, and a failed write answered its errno: `fwrite b 2 3 f` was 6. A write is repeated until
+// every byte is out (one write(2) may take fewer: a pipe, or more than 2 GB at once).
 _fread:
-    mul x2, x1, x2
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
+    str x1, [x29, #48]
+    mul x2, x1, x2
     str x0, [x29, #16]
     str x2, [x29, #24]
     str x3, [x29, #32]
@@ -208,17 +213,54 @@ _fread:
     b .Lfrd_loop
 .Lfrd_done:
     ldr x0, [x29, #40]
-    ldp x29, x30, [sp], #48
+    ldr x1, [x29, #48]
+    cbz x1, .Lfrd_ret
+    udiv x0, x0, x1
+.Lfrd_ret:
+    ldp x29, x30, [sp], #64
     ret
 
 //@ let nfwrite
 _fwrite:
+    stp x29, x30, [sp, #-64]!
+    mov x29, sp
+    str x1, [x29, #48]
     mul x2, x1, x2
-    mov x1, x0
-    mov x0, x3
+    str x0, [x29, #16]
+    str x2, [x29, #24]
+    str x3, [x29, #32]
+    str xzr, [x29, #40]
+.Lfwr_loop:
+    ldr x2, [x29, #24]
+    cbz x2, .Lfwr_done
+    mov x4, #0x40000000
+    cmp x2, x4
+    csel x2, x2, x4, lo
+    ldr x0, [x29, #32]
+    ldr x1, [x29, #16]
     movz x16, #4
     movk x16, #0x200, lsl #16
     svc #0x80
+    b.cs .Lfwr_done
+    cmp x0, #1
+    b.lt .Lfwr_done
+    ldr x1, [x29, #16]
+    add x1, x1, x0
+    str x1, [x29, #16]
+    ldr x2, [x29, #24]
+    sub x2, x2, x0
+    str x2, [x29, #24]
+    ldr x3, [x29, #40]
+    add x3, x3, x0
+    str x3, [x29, #40]
+    b .Lfwr_loop
+.Lfwr_done:
+    ldr x0, [x29, #40]
+    ldr x1, [x29, #48]
+    cbz x1, .Lfwr_ret
+    udiv x0, x0, x1
+.Lfwr_ret:
+    ldp x29, x30, [sp], #64
     ret
 
 //@ let nfclose

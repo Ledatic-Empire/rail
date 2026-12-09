@@ -550,13 +550,13 @@ asm_enc_sub_plain ops =
      else 0 - 1)
   else asm_enc_ri ops enc_sub enc_sub_imm
 
--- subs xD, xN, #imm   (flag-setting decrement — compile.rail's loop bottom-test)
+-- subs: every form `sub` takes (xD, xN, #imm [, lsl #12]; xD, xN, xM [, lsl|lsr|asr #s]), the sub
+-- word with the flag bit (29) set. Until 2026-12-07 only the plain immediate was read: a register
+-- third operand was encoded as #0 and a shift was dropped, both silently (`subs x2, x2, x4` and
+-- `subs x2, x2, #4, lsl #12`; held to clang in tools/verify/neon_enc.cases).
 asm_enc_subs ops =
-  let imm = asm_imm (head (tail (tail ops)))
-  if imm < 0 || imm > 4095 then 0 - 1
-  else
-    let word = enc_subs_imm (asm_reg_num (head ops)) (asm_reg_num (head (tail ops))) imm
-    if (asm_is_w (head ops)) == 1 then w32 word else word
+  let w = asm_enc_sub ops
+  if w < 0 then w else w + 536870912
 
 -- tbnz/tbz xR, #bit, LABEL
 asm_enc_tb ops cur_off labels enc_fn =
