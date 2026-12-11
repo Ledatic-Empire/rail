@@ -4,8 +4,9 @@ Moved out of CLAUDE.md on 2026-09-11 so it is read only when tools/compile.rail 
 
 
 After editing `tools/compile.rail` (no arena setting is needed since 2026-12-11; `self` reads
-`tools/compile.rail` here, else beside the compiler, and `--out-prefix P` before `self` writes P
-and P.s instead of `/tmp/rail_self`):
+`tools/compile.rail` here, else runs again from the compiler's directory so the source and its
+imports come from one tree, and `--out-prefix P` before `self` writes P and P.s instead of
+`/tmp/rail_self`):
 1. `./rail_native self`: self-compile (in-process rail-link)
 2. `cp /tmp/rail_self rail_native`: install new binary
 3. `./rail_native test`: every test passes (the runner prints N/N and exits 0 only then; the N it compares with is the literal at the end of `run_tests`, and `tools/verify/tour_check.rail` holds every doc that quotes a count to it)

@@ -1651,19 +1651,24 @@ hm_count_static sa fi i n acc = if i >= n then acc else if i >= 32 then acc else
 hm_count_results st sa fi nf nr nrs = if fi >= nf then (nr, nrs) else hm_count_results st sa (fi + 1) nf (nr + 1) (if hm_result_kind st sa fi > 0 then nrs + 1 else nrs)
 
 -- `rail types`: the driver reads the file (and refuses one it cannot read) and hands the text here.
+-- What the parse refused (an import found nowhere, a declaration it could not read) is said at its
+-- line and column, as a compile says it, and the exit is 1 (until 2026-12-11 types dropped it).
 types_src path src =
-  let wdecls = pprog_at (tokenize src)
-  let decls = ctor_values (at_strip_decls wdecls)
+  let (toks, positions) = tokenize_with_pos src
+  let wdecls = pprog_at toks
+  let sdecls = at_strip_decls wdecls
+  let decls = ctor_values sdecls
   let (st, pre) = hm_prepare (hm_new_store 0) decls
   let genv = hm_round st pre
   let fns = hm_fns decls
   let _ = print (cat ["--- ", path, " ---"])
+  let nparse = report_errors (ce_decls sdecls) positions (length toks) path
   let (k, ns) = hm_report st fns genv 0 0
   let errs = hm_type_errors wdecls path
   let _ = print (cat ["functions: ", show k, ", fully static: ", show ns, ", type errors: ", show (length errs), ", heterogeneous literals: ", show (hm_int st 1)])
   let _ = hm_print_all "" errs
   let _ = print (hm_codegen_summary (opt_decls (inject_auth_fns (inject_grad_fns decls))))
-  if errs == [] then 0 else 1
+  if errs == [] && nparse == 0 then 0 else 1
 hm_print_all pre xs = if xs == [] then 0 else let _ = print (cat [pre, head xs]) in hm_print_all pre (tail xs)
 
 -- ── the gate ──
