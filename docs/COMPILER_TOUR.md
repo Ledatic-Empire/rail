@@ -292,10 +292,11 @@ has read it, so the code generators never see one. The x86-64 driver calls the s
 there and `lk_link_file_via` assembles, lays out, binds, signs and writes the Mach-O at the
 requested prefix, its hex text in the same directory, and `scratch_done` removes the
 directory unless the assembler refused a line (then the assembly is kept and named). A path
-the caller named is written whole or not at all (`write_named` for text), and a failed write
-fails the build. `src_stem` names the directory and a private binary after the source file.
-On a Linux host the build goes through `build_native_linux` instead. `trim` and
-`strip_trailing_ws` tidy shell results.
+the caller named is written whole or not at all (`write_named` for text, which writes a device
+or a file whose directory takes no new file in place, as before), and a failed write or a
+directory in the output's place fails the build. `src_stem` names the directory and a private
+binary after the source file. On a Linux host the build goes through `build_native_linux`
+instead. `trim` and `strip_trailing_ws` tidy shell results.
 
 Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_in`, `build_native_linux`, `scratch_dir`, `scratch_done`, `src_stem`, `write_named`, `trim`, `strip_trailing_ws`.
 
@@ -340,15 +341,18 @@ Defined here: `rail_self_min_mb`, `rail_link_arena_mb`, `self_compile`.
 The commands `main` hands off to. `compile_and_run` compiles a file and runs it, carrying
 the program's exit status home on a sentinel line (`shell` returns stdout only); without
 `--out-prefix` the binary lives in the invocation's own directory, which the shell that runs
-it removes when the program exits.
+it removes when the program exits, before the sentinel (a killed rail_native leaves the shell
+to die by SIGPIPE on that write).
 `dispatch_parse_check` parses without compiling. `build_linux` rewrites the macOS assembly
 into GNU syntax for an ELF cross-link (the Linux ARM64 target; `compile_linux` is the
-command). `generate_code` asks a local model for a program and compiles what comes back.
+command); `ld_named` links to a temporary beside the output and tells a link that failed from
+an output that cannot be written. `generate_code` asks a local model for a program and
+compiles what comes back.
 `dispatch_get`, `dispatch_pkg` and `dispatch_packages` are the package manager over
 a project's rail.toml. `guards_unsupported` refuses a program with match guards for the x86 back end,
 which compiles an arm without its guard.
 
-Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_report`, `dispatch_parse_check`, `build_linux`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_packages`.
+Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_report`, `dispatch_parse_check`, `build_linux`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_packages`.
 
 ## 17. x86_64 backend: Linux, System V AMD64 ABI, glibc-linked
 

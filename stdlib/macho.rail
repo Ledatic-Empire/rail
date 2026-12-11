@@ -355,6 +355,7 @@ macho_buf_to_hex buf n =
 -- The new file is named by mktemp beside the path (2026-12-11; it was path.new and the hex
 -- path.hex, shared by every writer of one path, and the result was never read, so a failed
 -- rename was reported as written). The mode is the one the old `> path.new; chmod +x` gave.
+-- A directory at path is refused: `mv` would move the new file into it.
 macho_write_file path buf n =
   let hex_path = head (split "\n" (shell (cat ["mktemp ", macho_shq (cat [path, ".hex.XXXXXX"]), " 2>/dev/null"])))
   if length hex_path == 0 then
@@ -368,7 +369,7 @@ macho_write_file_via hex_path path buf n =
   let hex = macho_buf_to_hex buf n
   let wrote = write_file hex_path hex
   let h = macho_shq hex_path
-  let r = if wrote != 0 then "0" else shell (cat ["t=; ok=0; t=$(mktemp ", macho_shq (cat [path, ".XXXXXX"]), ") && xxd -r -p ", h, " > \"$t\" && chmod \"$(umask -S)\" \"$t\" && mv -f \"$t\" ", macho_shq path, " && ok=1; rm -f ", h, " ${t:+\"$t\"}; echo \"$ok\""])
+  let r = if wrote != 0 then "0" else shell (cat ["t=; ok=0; t=$(mktemp ", macho_shq (cat [path, ".XXXXXX"]), ") && xxd -r -p ", h, " > \"$t\" && chmod \"$(umask -S)\" \"$t\" && [ ! -d ", macho_shq path, " ] && mv -f \"$t\" ", macho_shq path, " && ok=1; rm -f ", h, " ${t:+\"$t\"}; echo \"$ok\""])
   if head (split "\n" r) == "1" then 0
   else
     let _ = print (cat ["  write: cannot write ", path])

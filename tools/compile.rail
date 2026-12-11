@@ -5711,17 +5711,26 @@ not_dot c = c != "."
 
 -- Text at a path the caller named, whole or not at all: written to a name mktemp makes beside
 -- it and renamed over it, so two writers of one path each leave a complete file. The mode is
--- the one write_file gives a new file. Returns 0, or 1 with the path named.
+-- the one write_file gives a new file. Written in place instead, as every path was before
+-- 2026-12-11: a path that exists and is not a regular file (a device such as /dev/stdout takes
+-- the text; a directory is refused by the open, where `mv` had moved the temporary into it and
+-- the write was said to succeed), and a writable file in a directory that takes no new file.
+-- Returns 0, or 1 with the path named.
 write_named path text =
-  let t = trim (shell (cat ["mktemp ", shell_quote_arg (cat [path, ".XXXXXX"]), " 2>/dev/null"]))
-  let q = shell_quote_arg t
-  let wrote = if length t == 0 then 1 else write_file t text
-  let ok = if length t == 0 then false
-           else trim (shell (cat [(if wrote == 0 then "" else "false && "), "chmod $(printf %o $((0644 & ~0$(umask)))) ", q, " && mv -f ", q, " ", shell_quote_arg path, " && echo ok || rm -f ", q])) == "ok"
+  let qp = shell_quote_arg path
+  let t = trim (shell (cat ["if [ -e ", qp, " ] && [ ! -f ", qp, " ]; then echo -; else mktemp ", shell_quote_arg (cat [path, ".XXXXXX"]), " 2>/dev/null || { [ -f ", qp, " ] && [ -w ", qp, " ] && echo -; }; fi"]))
+  let ok = if length t == 0 then false else if t == "-" then write_file path text == 0 else write_renamed t qp text
   if ok then 0
   else
     let _ = print (cat ["  write: cannot write ", path])
     1
+
+-- text into the temporary t, renamed over the path qp (shell-quoted); true when it is there, and
+-- t is gone either way
+write_renamed t qp text =
+  let q = shell_quote_arg t
+  let wrote = write_file t text
+  trim (shell (cat [(if wrote == 0 then "" else "false && "), "chmod $(printf %o $((0644 & ~0$(umask)))) ", q, " && mv -f ", q, " ", qp, " && echo ok || rm -f ", q])) == "ok"
 
 trim s = head (split "\n" s)
 
@@ -6070,16 +6079,88 @@ kept_path out =
   let i = str_find "assembly kept at " out
   if i < 0 then "" else head (split ")" (str_sub out (i + 17) (length out - i - 17)))
 
--- t397: the suite and the REPL it runs name no fixed file under /tmp: every path is made by
--- mktemp or lies in the suite's own directory (the `#generate` cache is the one exception; a
--- name that ends in `_` is the start of a private directory's, which the tests above look for).
--- A template whose X's do not end it is a fixed name to macOS mktemp: t185 and t291 used
--- /tmp/rail_rc_XXXXXX.rail and /tmp/rail_rc2_XXXXXX.rail, and two suites at once failed t291.
+-- t397: the suite names no fixed file under /tmp, nor does any file it reaches: the stdlib
+-- modules its programs import, the tools it runs (`run tools/...`) and what those import, to
+-- the end of the chain. Every path is made by mktemp or lies in the suite's own directory (the
+-- `#generate` cache is the one exception; in the suite's own text a name that ends in `_` is
+-- the start of a private directory's, which the tests above look for). A template whose X's do
+-- not end it is a fixed name to macOS mktemp: t185 and t291 used /tmp/rail_rc_XXXXXX.rail and
+-- /tmp/rail_rc2_XXXXXX.rail, and two suites at once failed t291. Until 2026-12-11 only the
+-- suite and the REPL were read, so /tmp/rail_now.txt, which t333 reaches through
+-- stdlib/cert_chain.rail, went unseen; and a renamed marker left nothing to read and passed.
 driver_suite_private_paths _ =
   let _ = print "  --- suite_private_paths ---"
-  let got = trim (shell "{ awk '/^-- TEST HARNESS/,/^-- SELF-COMPILE/' tools/compile.rail; cat tools/repl.rail; } | grep -v '^ *--' | grep -o '/tmp/[A-Za-z0-9_.][A-Za-z0-9_.]*' | grep -v 'XXXXXX$' | grep -v '_$' | grep -vx /tmp/rail_gen_code.rail | sort -u | tr '\\n' ' '")
-  let ok = got == ""
-  let _ = print (if ok then "  PASS: no fixed /tmp path" else cat ["  FAIL: fixed paths: ", got])
+  let got = trim (shell "h=$(awk '/^-- TEST HARNESS/,/^-- SELF-COMPILE/' tools/compile.rail); if [ \"$(printf '%s\\n' \"$h\" | grep -c '^run_tests _ =$')\" != 1 ]; then echo 'no suite between the markers'; exit 0; fi; m=$(printf '%s\\n' \"$h\" | grep -oE 'stdlib/[a-z0-9_]+\\.rail|run tools/[a-z0-9_/]+\\.rail' | sed 's/^run //' | sort -u); p=; while [ \"$m\" != \"$p\" ]; do p=$m; m=$(for x in $p; do echo $x; [ -f $x ] && sed -n 's/^import \"\\([a-z0-9_/]*\\.rail\\)\".*/\\1/p' $x; done | sort -u); done; n=0; for x in $m; do [ -f $x ] && n=$((n+1)); done; f=$( { printf '%s\\n' \"$h\" | grep -v '^ *--' | grep -o '/tmp/[A-Za-z0-9_.][A-Za-z0-9_.]*' | grep -v '_$'; for x in $m; do [ -f $x ] && grep -v '^ *--' $x | grep -o '/tmp/[A-Za-z0-9_.][A-Za-z0-9_.]*'; done; } | grep -v 'XXXXXX$' | grep -vx /tmp/rail_gen_code.rail | sort -u | tr '\\n' ' '); if [ $n -lt 1 ]; then echo 'no file reached'; elif [ -n \"$f\" ]; then echo \"fixed paths: $f\"; else echo \"none in the suite and the $n files it reaches\"; fi")
+  let ok = str_sub got 0 5 == "none "
+  let _ = print (if ok then cat ["  PASS: ", got] else cat ["  FAIL: ", got])
+  ok
+
+-- t398: the directory goes also when rail_native itself is killed while the program runs, as the
+-- house's alarm idiom and tools/run_with_timeout.sh do: the shell outlives it, and its last
+-- write, the status line into a pipe nobody reads, killed it by SIGPIPE before its EXIT trap ran
+-- (each such run left its binary and assembly in /tmp for good)
+driver_run_private_killed sd =
+  let _ = print "  --- run_private_removed_when_rail_native_killed ---"
+  let p = cat [sd, "/killprobe.rail"]
+  let st = cat [sd, "/killprobe.started"]
+  let fin = cat [sd, "/killprobe.finished"]
+  let _ = write_file p (cat ["main =\n  let _ = shell \"touch ", st, "\"\n  let _ = shell \"sleep 1\"\n  let _ = shell \"touch ", fin, "\"\n  let _ = print \"after\"\n  0\n"])
+  let res = shell (cat ["./rail_native run ", p, " > ", p, ".out 2>&1 & r=$!; i=0; while [ ! -e ", st, " ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; kill -TERM $r && echo sent; wait $r 2>/dev/null; i=0; while [ ! -e ", fin, " ] && [ $i -lt 100 ]; do sleep 0.05; i=$((i+1)); done; test -e ", fin, " && echo finished"])
+  let bin = wrote_path (read_file (cat [p, ".out"]))
+  let named = str_sub bin 0 20 == "/tmp/rail_killprobe_"
+  let left = if named then trim (shell (cat ["d=$(dirname '", bin, "'); i=0; while [ -e \"$d\" ] && [ $i -lt 40 ]; do sleep 0.05; i=$((i+1)); done; if [ -e \"$d\" ]; then rm -rf \"$d\"; echo LEFT; else echo GONE; fi"])) else ""
+  let ok = str_contains "sent" res && str_contains "finished" res && named && left == "GONE"
+  let _ = print (if ok then "  PASS: rail_native killed; the directory went when the program ended" else cat ["  FAIL: [", strip_trailing_ws res, "] ", bin, " ", left])
+  ok
+
+-- t399: an existing directory given as the output is refused like any output that cannot be
+-- written, by the linker's writer (a compile), the text writer (`asm`) and `linux`, and the
+-- directory is left empty (`mv` moved the temporary into it, and the build said it wrote)
+driver_write_into_directory sd =
+  let _ = print "  --- write_into_directory_refused ---"
+  let tag = last_of (split "/" sd)
+  let d = cat [sd, "/wd"]
+  let p = cat [sd, "/wdir_", tag, ".rail"]
+  let _ = write_file p "main = 0\n"
+  let _ = shell (cat ["mkdir -p ", d, "/bin ", d, "/asm ", d, "/elf"])
+  let c = shell (cat ["./rail_native --out-prefix ", d, "/bin ", p, " 2>&1; echo \"rc=$?;\"; echo \"in=$(ls -A ", d, "/bin | wc -l | tr -d ' ')\""])
+  let a = shell (cat ["./rail_native asm ", p, " ", d, "/asm 2>&1; echo \"rc=$?;\"; echo \"in=$(ls -A ", d, "/asm | wc -l | tr -d ' ')\""])
+  let l = shell (cat ["./rail_native --out-prefix ", d, "/elf linux ", p, " 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; echo \"in=$(ls -A ", d, "/elf | wc -l | tr -d ' ')\"; echo \"left=$(ls -d /tmp/rail_wdir_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\"; rm -rf /tmp/rail_wdir_", tag, "_*"])
+  let okc = str_contains (cat ["cannot write ", d, "/bin\n"]) c && str_contains "rc=1;" c && str_contains "in=0" c && str_contains "wrote " c == false && str_contains "link: OK" c == false
+  let oka = str_contains (cat ["cannot write ", d, "/asm\n"]) a && str_contains "rc=1;" a && str_contains "in=0" a && str_contains "  asm: " a == false
+  let okl = str_contains "rc=1;" l && str_contains "in=0" l && str_contains "left=0" l && (if str_contains "TOOLS" l then str_contains (cat ["cannot write ", d, "/elf\n"]) l else str_contains "is not installed" l)
+  let _ = print (if okc then "  PASS: a compile refused the directory" else cat ["  FAIL: a compile into a directory: ", c])
+  let _ = print (if oka then "  PASS: asm refused the directory" else cat ["  FAIL: asm into a directory: ", a])
+  let _ = print (if okl then "  PASS: linux refused the directory" else cat ["  FAIL: linux into a directory: ", l])
+  okc && oka && okl
+
+-- t400: `asm <file> <out>` writes in place where no temporary can be made beside out, as it did
+-- before 2026-12-11: a device (/dev/stdout) and a writable file in a directory that takes no
+-- new file (both were refused once every named path went through a temporary beside it)
+driver_asm_in_place sd =
+  let _ = print "  --- asm_writes_in_place ---"
+  let p = cat [sd, "/inplace.rail"]
+  let d = cat [sd, "/ro"]
+  let _ = write_file p "main = 0\n"
+  let a = shell (cat ["./rail_native asm ", p, " /dev/stdout 2>&1; echo \"rc=$?;\""])
+  let b = shell (cat ["mkdir ", d, " && : > ", d, "/out.s && chmod 555 ", d, " && ./rail_native asm ", p, " ", d, "/out.s 2>&1; echo \"rc=$?;\"; grep -c '^_main:' ", d, "/out.s; ls -A ", d, " | tr '\\n' ' '; chmod 755 ", d])
+  let oka = str_contains "\n_main:\n" a && str_contains "  asm: /dev/stdout" a && str_contains "rc=0;" a
+  let okb = str_contains "rc=0;\n1\nout.s " b
+  let _ = print (if oka then "  PASS: the assembly went to /dev/stdout" else cat ["  FAIL: asm to /dev/stdout: ", a])
+  let _ = print (if okb then "  PASS: the assembly went into a file whose directory takes no new file" else cat ["  FAIL: asm into a read-only directory's file: ", b])
+  oka && okb
+
+-- t401: `linux` whose output cannot be made says so, exits 1 and leaves nothing in /tmp (it said
+-- "ld: FAILED" and kept every intermediate, as when the linker fails)
+driver_linux_unwritable sd =
+  let _ = print "  --- linux_unwritable_output ---"
+  let tag = last_of (split "/" sd)
+  let p = cat [sd, "/lnxw_", tag, ".rail"]
+  let _ = write_file p "main = 0\n"
+  let out = shell (cat ["./rail_native --out-prefix /nonexistent_dir_rail_t401/x linux ", p, " 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; echo \"left=$(ls -d /tmp/rail_lnxw_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\"; rm -rf /tmp/rail_lnxw_", tag, "_*"])
+  let said = if str_contains "TOOLS" out then str_contains "cannot write /nonexistent_dir_rail_t401/x\n" out && str_contains "ld: FAILED" out == false else str_contains "is not installed" out
+  let ok = said && str_contains "rc=1;" out && str_contains "left=0" out
+  let _ = print (if ok then "  PASS: named the path, exited 1, left nothing" else cat ["  FAIL: ", out])
   ok
 
 -- each check walks every subtree: a match inside a list literal, the head of an application
@@ -7335,13 +7416,17 @@ run_tests _ =
   let t395 = driver_refused_leaves_nothing sd
   let t396 = driver_failed_link_keeps_assembly sd
   let t397 = driver_suite_private_paths 0
-  let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0)
+  let t398 = driver_run_private_killed sd
+  let t399 = driver_write_into_directory sd
+  let t400 = driver_asm_in_place sd
+  let t401 = driver_linux_unwritable sd
+  let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/381 tests passed"]
+  let summary = cat [show total, "/385 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -7481,15 +7566,20 @@ compile_and_run prefix path extra =
         let bin = cat [sd, "/", stem]
         let r = build_in sd stem bin asm
         if r != 0 then scratch_done sd r
-        else run_binary (cat ["trap 'rm -rf ", sd, "' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; "]) bin extra
+        else run_binary sd bin extra
 
 -- The sentinel starts its own line whatever the program wrote last: until 2026-11-18 it
 -- was a bare echo, so output without a final newline (`printf oops`) glued the sentinel
 -- to its last line, the sentinel was printed as program output, and run reported 0.
-run_binary traps bin extra =
+-- With a private directory sd the shell removes it as soon as the program exits, before the
+-- sentinel: when rail_native itself is killed (an alarm, a timeout) the shell outlives it,
+-- and the sentinel, written into a pipe nobody reads, kills the shell by SIGPIPE, which no
+-- trap sees. The EXIT trap is for HUP, INT and TERM sent to the shell while the program runs.
+run_binary sd bin extra =
   let base = if length extra > 0 then cat [bin, " ", extra] else bin
-  let out = shell (cat [traps, base, " 2>&1; printf '\\n__rail_rc:%d\\n' $?"])
-  run_report (split "\n" out)
+  let line = if length sd == 0 then cat [base, " 2>&1; printf '\\n__rail_rc:%d\\n' $?"]
+             else cat ["trap 'rm -rf ", sd, "' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; ", base, " 2>&1; rc=$?; rm -rf ", sd, "; printf '\\n__rail_rc:%d\\n' $rc"]
+  run_report (split "\n" (shell line))
 
 -- Split the sentinel off the tail of the captured output, print the rest,
 -- and return the child's code. If the sentinel is missing something ate it,
@@ -7540,9 +7630,10 @@ dispatch_parse_check path =
 
 -- The Linux ARM64 build of asm_text, written at out (whole or not at all). Every intermediate is
 -- in the invocation's private directory sd under the name stem. 0 when out was written; 1 when
--- the assembler is not installed or the build could not start; 2 when the assembler or linker
--- failed, and the assembly given to them is kept in sd and named (until 2026-12-11 the
--- intermediates were fixed /tmp/rail_linux* names and the result was 0 whatever happened).
+-- the assembler is not installed, the build could not start or out cannot be written; 2 when
+-- the assembler or linker failed, and the assembly given to them is kept in sd and named (until
+-- 2026-12-11 the intermediates were fixed /tmp/rail_linux* names and the result was 0 whatever
+-- happened).
 build_linux sd stem out asm_text =
   let p = cat [sd, "/", stem]
   let macos = cat [p, ".macos.s"]
@@ -7636,11 +7727,14 @@ build_linux sd stem out asm_text =
     2
   else
   let _ = print "  as: OK"
-  -- the binary is linked to a name mktemp makes beside out and renamed over it
-  let ld_out = shell (cat ["t=; ok=0; t=$(mktemp ", shell_quote_arg (cat [out, ".XXXXXX"]), ") && ", ld_cmd, " -o \"$t\" ", obj, " 2>&1 && chmod \"$(umask -S)\" \"$t\" && mv -f \"$t\" ", shell_quote_arg out, " && ok=1; rm -f ${t:+\"$t\"}; echo \"ld_ok=$ok;\""])
+  let ld_out = shell (ld_named ld_cmd out obj)
   if str_contains "ld_ok=1;" ld_out then
     let _ = print "  ld: OK"
     0
+  else if str_contains "ld_ok=w;" ld_out then
+    -- out cannot be made (no directory, a directory in its place): the linker never ran
+    let _ = print (cat ["  write: cannot write ", out])
+    1
   else if str_contains "_RAIL_UNDEFINED_IDENT_" ld_out then
     -- the program names what nothing defines (said by the compile above): refused, as on macOS
     let _ = print (cat [tool_output ld_out, "\n  ld: refused, undefined identifier(s); nothing written"])
@@ -7648,6 +7742,14 @@ build_linux sd stem out asm_text =
   else
     let _ = print (cat ["  ld: FAILED, ", out, " not written (assembly kept at ", elf_s, ")\n", tool_output ld_out])
     2
+
+-- The shell line that links (ld_cmd, then ld_args after the output) to a name mktemp makes
+-- beside out and renames it over out. Its last line says what happened: ld_ok=1; out was
+-- written, ld_ok=0; the linker failed, ld_ok=w; out could not be written (a directory in its
+-- place, or no temporary could be made beside it).
+ld_named ld_cmd out ld_args =
+  let qo = shell_quote_arg out
+  cat ["t=; ok=w; if t=$(mktemp ", shell_quote_arg (cat [out, ".XXXXXX"]), " 2>/dev/null); then ok=0; ", ld_cmd, " -o \"$t\" ", ld_args, " 2>&1 && { chmod \"$(umask -S)\" \"$t\" && [ ! -d ", qo, " ] && mv -f \"$t\" ", qo, " && ok=1 || ok=w; }; fi; rm -f ${t:+\"$t\"}; echo \"ld_ok=$ok;\""]
 
 -- A tool's output without the status line the shell appended (as_rc=, ld_ok=).
 tool_output out = strip_trailing_ws (join "\n" (filter not_status_line (split "\n" out)))
@@ -8888,9 +8990,12 @@ compile_x86 prefix path =
       else
       let _ = print "  as: OK"
       let local_ld = trim (shell "which x86_64-elf-ld 2>/dev/null || which x86_64-linux-gnu-ld 2>/dev/null")
-      -- linked to a name mktemp makes beside out and renamed over it
-      let ld_out = shell (cat ["t=; ok=0; t=$(mktemp ", shell_quote_arg (cat [out, ".XXXXXX"]), ") && ", local_ld, " -o \"$t\" ", obj, " -lc -dynamic-linker /lib64/ld-linux-x86-64.so.2 2>&1 && chmod \"$(umask -S)\" \"$t\" && mv -f \"$t\" ", shell_quote_arg out, " && ok=1; rm -f ${t:+\"$t\"}; echo \"ld_ok=$ok;\""])
+      let ld_out = shell (ld_named local_ld out (cat [obj, " -lc -dynamic-linker /lib64/ld-linux-x86-64.so.2"]))
       let _ = scratch_done sd 0
+      if str_contains "ld_ok=w;" ld_out then
+        let _ = print (cat ["  write: cannot write ", out])
+        1
+      else
       let _ = if str_contains "ld_ok=1;" ld_out then print (cat ["  ld: OK\n  Binary: ", out])
               else print (cat ["  ld: not linked here (", trim (head (split "\n" ld_out)), "); assemble and link ", s_out, " on a Linux x86_64 host"])
       0

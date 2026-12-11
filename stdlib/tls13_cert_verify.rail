@@ -397,9 +397,10 @@ cv_dt_pack y mo d h mi s =
   ((((y * 100 + mo) * 100 + d) * 100 + h) * 100 + mi) * 100 + s
 
 cv_now_yyyymmddhhmmss _ =
-  let _ = shell "date -u +%Y%m%d%H%M%S > /tmp/rail_now.txt"
-  let s = read_file "/tmp/rail_now.txt"
-  let _ = shell "rm -f /tmp/rail_now.txt"
+  -- read from date's output (2026-12-11): it went through /tmp/rail_now.txt, one file for every
+  -- caller, and with four callers at once about one call in seven read 0, so a certificate in
+  -- its validity window was refused as not yet valid
+  let s = shell "date -u +%Y%m%d%H%M%S"
   cv_parse_int_str s 0
 
 -- Parse leading digits as an int (stop at non-digit, e.g. trailing newline).

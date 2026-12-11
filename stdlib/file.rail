@@ -45,9 +45,14 @@ spit path content = write_file path content
 -- because Rail's builtins don't expose append-mode write directly.
 -- Promoted from inline copies in self_train.rail / s0_pcfg/tick.rail /
 -- s0_pcfg/harvest.rail (originally Empire transplant Session 1).
+-- The temp file is named by mktemp and removed (2026-12-11; it was /tmp/rail_append_line.txt,
+-- one file for every caller, so two callers at once could append each other's line).
 append_line file text =
-  let _ = write_file "/tmp/rail_append_line.txt" (cat [text, "\n"])
-  shell (cat ["cat /tmp/rail_append_line.txt >> ", file])
+  let t = head (split "\n" (shell "mktemp /tmp/rail_append_line.XXXXXX"))
+  if length t == 0 then ""
+  else
+    let _ = write_file t (cat [text, "\n"])
+    shell (cat ["cat ", t, " >> ", file, "; rm -f ", t])
 
 -- ── Byte-aware file readers ──────────────────────────────────────────
 -- The `read_file` builtin returns a Rail string and is C-string-style

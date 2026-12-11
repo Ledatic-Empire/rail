@@ -2018,6 +2018,8 @@ import "stdlib/<name>.rail"
 > because Rail's builtins don't expose append-mode write directly.
 > Promoted from inline copies in self_train.rail / s0_pcfg/tick.rail /
 > s0_pcfg/harvest.rail (originally Empire transplant Session 1).
+> The temp file is named by mktemp and removed (2026-12-11; it was /tmp/rail_append_line.txt,
+> one file for every caller, so two callers at once could append each other's line).
 
 ### `read_file_size path`
 
@@ -3481,6 +3483,7 @@ import "stdlib/<name>.rail"
 > The new file is named by mktemp beside the path (2026-12-11; it was path.new and the hex
 > path.hex, shared by every writer of one path, and the result was never read, so a failed
 > rename was reported as written). The mode is the one the old `> path.new; chmod +x` gave.
+> A directory at path is refused: `mv` would move the new file into it.
 
 ### `macho_write_file_via hex_path path buf n`
 
