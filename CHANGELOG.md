@@ -364,7 +364,8 @@ All notable changes to Rail are documented here.
     an ELF, exit 0, and a parse error reached the assembler; both go through
     `compile_program_with_file` always (`compile_for_linux` is gone). The ELFs of
     `examples/fibonacci.rail`, `examples/closures.rail` and `tools/compile.rail` built by the
-    seed before this and by this one are the same bytes (`cmp`).
+    seed before this and by this one are the same bytes (`cmp`). `docs/COMPILER_TOUR.md` says
+    so too: `compile_program` now serves only the suite's in-process cases.
   - **Considered.** Checking only when `rail pkg` runs is smaller, but a swapped compiler or an
     edited file goes unnoticed until someone runs it, and `pkg` would first have to install where
     the resolver reads. Checking at every compile, where the file is read, covers local files,

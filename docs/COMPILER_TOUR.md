@@ -285,11 +285,12 @@ Defined here: `build_ctor_siblings`, `check_match_exhaustive`, `check_exhaustive
 
 ## 13. Program drivers: compile_checked and build
 
-Two entry points, one pipeline. `compile_program_with_file` (the file driver, with
-positions for error messages) and `compile_program` (the test runner and the self-compile)
-both tokenize, parse, run `inject_grad_fns`, report parse errors, run `inject_auth_fns`,
-and hand the declarations to `compile_checked`, so a check added to one cannot be missing
-from the other. `compile_checked` runs `inject_parse_float` (the text of
+Two entry points, one pipeline. `compile_program_with_file` serves every command that
+compiles a file, the self-compile included: it keeps positions for error messages, reports
+parse errors and stops. `compile_program` serves only the suite's in-process cases, which read
+no file: it reports no parse error, and a refused case has no assembly and fails. Both
+tokenize, parse, run `inject_grad_fns` and `inject_auth_fns`, and hand the declarations to
+`compile_checked`, so a check added there cannot be missing from either. `compile_checked` runs `inject_parse_float` (the text of
 `tools/decimal64.rail` is added, as an import would be, to a program that names
 `parse_float`), then `ctor_values`, `opt_decls`, `get_arities`, the three error checks
 and `check_arities` (a direct call must pass exactly the declared count; Rail has no
@@ -349,7 +350,7 @@ Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_o
 ## 15. Self-compile
 
 `self_compile` reads `tools/compile.rail` from the current directory and `self_compile_src`
-compiles it through `compile_program` and links it from a private copy of its assembly to
+compiles it through `compile_program_with_file` (so the pin and the parse-error check apply) and links it from a private copy of its assembly to
 `/tmp/rail_self`, or to the `--out-prefix` (the assembly beside it, `.s`). Where there is no
 such file, `self_beside` runs the self-compile again from the compiler's own directory
 (`compiler_dir`, or the target of the link the compiler was started by), so the source and every
