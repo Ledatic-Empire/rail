@@ -59,16 +59,16 @@ All notable changes to Rail are documented here.
     the tree refuses below a floor or sets the arena for a self-compile, the suite, `verify.rail`,
     `gen_status`, the examples, the stdlib modules or `ddc_int.py`; the suite's small-arena tests
     keep theirs (the arena is what they test). CI's self-compile runs with the variable unset.
-  - **Measured** (this seed, a 24 GB Mac, `/usr/bin/time -l`): `self` 10.7 s and 7.4 GB peak
-    footprint unset, 9.9 s and 9.2 GB at 3000, 9.2 s and 9.3 GB at 6000, all three byte-identical
-    to the seed; a program importing the TLS stack compiles in 3.6 s with a 3.9 GB peak at the
+  - **Measured** (this seed, a 24 GB Mac, `/usr/bin/time -l`): `self` 10.3 s and 7.4 GB peak
+    footprint unset, 9.8 s and 9.2 GB at 3000, 9.1 s and 9.3 GB at 6000, all three byte-identical
+    to the seed; a program importing the TLS stack compiles in 3.5 s with a 3.9 GB peak at the
     default (quoted as 1.9 s and 2.73 GB until now). `self` started through PATH from a directory
     whose `tools/ast.rail` does not parse writes the seed byte for byte (it compiled that file in
     and crashed). Every example, `repl`, `verify`, `gen_status` and `tour_check` link to the same
     bytes as with the base seed, and an x86 assembly is the same text (a driver-only change).
   - **Considered.** Keeping a floor and having `self` meet it itself (growing the arena through
     the runtime's internal grow label, or re-running itself with the variable set) keeps the
-    0.7 to 1.5 s the larger arenas save, at about 1.8 GB more peak, but keeps code whose reason is
+    0.5 to 1.2 s the larger arenas save, at about 1.8 GB more peak, but keeps code whose reason is
     gone and leans on a label that is not an interface. Removing the refusal and keeping the
     runtime default was chosen: the default measured the lowest peak. For a `self` started
     elsewhere, threading a root directory through `pprog_at` and `resolve_quoted_import` keeps one
