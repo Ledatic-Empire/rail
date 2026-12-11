@@ -17,7 +17,9 @@ All notable changes to Rail are documented here.
     returned 0, so `lk_link_file` printed "wrote" and `build` "link: OK" after a failed write.
     `self`, `x86`, `linux` and `asm` ignored `--out-prefix`; `build_linux` wrote eight fixed
     `/tmp` names and returned 0 whatever `as` and `ld` did; `build` kept the assembly
-    of every refused program; the suite wrote fixed `/tmp` data files and probe prefixes, and the
+    of every refused program; the suite wrote fixed `/tmp` data files and probe prefixes (two
+    through a `mktemp` template whose X's do not end it, which macOS takes as a fixed name: two
+    suites at once failed t291 on this branch until those moved), and the
     REPL it runs fixed `/tmp/rail_repl*` files.
   - **Now.** Each invocation makes one `mktemp -d` directory under `/tmp` (`scratch_dir`; it
     replaces `build`'s `mktemp -u`, so a compile makes no more shell calls) for every

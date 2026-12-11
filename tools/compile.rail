@@ -5756,7 +5756,7 @@ strip_trailing_ws s = strip_trailing_ws_loop s (length s)
 -- directory sd.
 driver_run_returns_exit_code sd =
   let _ = print "  --- driver_run_returns_exit_code ---"
-  let src = trim (shell "mktemp -u /tmp/rail_rc_XXXXXX.rail")
+  let src = cat [sd, "/rc.rail"]
   let _ = write_file src "main = 7\n"
   let got = trim (shell (cat
     ["./rail_native --out-prefix ", sd, "/rc_probe run ", src, " >/dev/null 2>&1; echo $?"]))
@@ -5902,7 +5902,7 @@ driver_repl_comparison sd =
 -- newline (the sentinel that carries the code used to be glued to that line and lost).
 driver_run_keeps_output_and_code sd =
   let _ = print "  --- run_keeps_output_and_code ---"
-  let src = trim (shell "mktemp -u /tmp/rail_rc2_XXXXXX.rail")
+  let src = cat [sd, "/rc2.rail"]
   let _ = write_file src "main =\n  let _ = shell \"printf oops >&2\"\n  3\n"
   let got = trim (shell (cat ["out=$(./rail_native --out-prefix ", sd, "/rc2_probe run ", src, " 2>/dev/null); rc=$?; printf '%s' \"$out\" | tail -1; echo \"|$rc\""]))
   let _ = shell (cat ["rm -f ", src, " ", sd, "/rc2_probe*"])
@@ -6072,10 +6072,12 @@ kept_path out =
 
 -- t397: the suite and the REPL it runs name no fixed file under /tmp: every path is made by
 -- mktemp or lies in the suite's own directory (the `#generate` cache is the one exception; a
--- name that ends in `_` is the start of a private directory's, which the tests above look for)
+-- name that ends in `_` is the start of a private directory's, which the tests above look for).
+-- A template whose X's do not end it is a fixed name to macOS mktemp: t185 and t291 used
+-- /tmp/rail_rc_XXXXXX.rail and /tmp/rail_rc2_XXXXXX.rail, and two suites at once failed t291.
 driver_suite_private_paths _ =
   let _ = print "  --- suite_private_paths ---"
-  let got = trim (shell "{ awk '/^-- TEST HARNESS/,/^-- SELF-COMPILE/' tools/compile.rail; cat tools/repl.rail; } | grep -v '^ *--' | grep -o '/tmp/[A-Za-z0-9_.][A-Za-z0-9_.]*' | grep -v XXXXXX | grep -v '_$' | grep -vx /tmp/rail_gen_code.rail | sort -u | tr '\\n' ' '")
+  let got = trim (shell "{ awk '/^-- TEST HARNESS/,/^-- SELF-COMPILE/' tools/compile.rail; cat tools/repl.rail; } | grep -v '^ *--' | grep -o '/tmp/[A-Za-z0-9_.][A-Za-z0-9_.]*' | grep -v 'XXXXXX$' | grep -v '_$' | grep -vx /tmp/rail_gen_code.rail | sort -u | tr '\\n' ' '")
   let ok = got == ""
   let _ = print (if ok then "  PASS: no fixed /tmp path" else cat ["  FAIL: fixed paths: ", got])
   ok
