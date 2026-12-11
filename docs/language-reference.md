@@ -26,6 +26,13 @@ main =
   0
 ```
 
+## Names the compiler makes up
+
+The names the compiler makes up for itself (the binder of a match on an expression, its
+markers, lambda labels, the helpers `#grad` and `auth` types add) each have a `.`, which no
+identifier has, so no name a program writes can meet one (t445, t446). The names you call stay
+identifiers: `f__grad`, `f__rgrad`, `f__prove`, `f__verify`, `proj_of_T`, `digest_T`.
+
 ## Comments
 
 Line comments start with `--`:

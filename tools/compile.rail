@@ -603,13 +603,16 @@ pat_literal c bs =
 
 -- A lowercase name as a pattern (`| x -> ...`, no fields) matches anything and binds the
 -- scrutinee to x: the arm becomes `_`, and its guard and body see `let x = <scrutinee>`. A
--- scrutinee that is not already a variable is bound once first, to a name its token position
--- makes unique. Until 2026-09-23 the name was read as a constructor that does not exist: the
--- arm never matched, or crashed on a tag load, or bound nothing.
+-- scrutinee that is not already a variable is bound once first, to `.m<N>` (N the count of the
+-- tokens after the arms): the `.` keeps it from every name a program writes. It was `__m<N>`
+-- until 2026-12-11, which a parameter could be named, and N counts newlines, so deleting
+-- blank lines could rename the binder onto it (t445). Until 2026-09-23 the name was read
+-- as a constructor that does not exist: the arm never matched, or crashed on a tag load, or
+-- bound nothing.
 mk_match scrut arms r = if arms_have_var_pat arms then mk_match_bound scrut arms r else NMatch scrut arms
 mk_match_bound scrut arms r = match at_peel scrut
   | NVar v -> NMatch scrut (bind_var_pats arms v)
-  | _ -> mk_match_fresh scrut arms (cat ["__m", show (length r)])
+  | _ -> mk_match_fresh scrut arms (cat [".m", show (length r)])
 mk_match_fresh scrut arms uid = NLet uid scrut (NMatch (NVar uid) (bind_var_pats arms uid))
 is_var_pat c bs =
   if bs != [] then false
@@ -1047,14 +1050,15 @@ toml_lines lines hdr inside =
 
 -- A quoted import path ("stdlib/x.rail", "../lib/y.rail", "/abs/z.rail"): the current directory,
 -- then the compiler's own directory (its stdlib travels with it, so `rail_native run x.rail` works
--- from anywhere), then beside a link's target; "_NOT_FOUND" otherwise. Only path characters reach
--- the shell unquoted.
+-- from anywhere), then beside a link's target; "" otherwise, which no path that was found can be
+-- (until 2026-12-11 it was "_NOT_FOUND", and a file whose name began with that was not imported,
+-- t446). Only path characters reach the shell unquoted.
 resolve_quoted_import path =
-  if safe_path_chars (chars path) == false then "_NOT_FOUND"
-  else if path == "" then "_NOT_FOUND"
+  if safe_path_chars (chars path) == false then ""
+  else if path == "" then ""
   else
     let beside = shell_quote_arg (cat [compiler_dir 0, "/", path])
-    trim (shell (cat ["f='", path, "'; test -f \"$f\" && echo \"$f\" && exit 0; f=", beside, "; test -f \"$f\" && echo \"$f\" && exit 0; ", link_target_try path, "echo _NOT_FOUND"]))
+    trim (shell (cat ["f='", path, "'; test -f \"$f\" && echo \"$f\" && exit 0; f=", beside, "; test -f \"$f\" && echo \"$f\" && exit 0; ", link_target_try path, "true"]))
 
 safe_path_chars cs =
   if cs == [] then true
@@ -1064,13 +1068,13 @@ safe_path_chars cs =
     if ok then safe_path_chars (tail cs) else false
 
 -- A bare import (`import json`): name.rail here, stdlib/ beside the compiler (or beside a link's
--- target), stdlib/ here, then ~/.rail/packages/name/; "_NOT_FOUND" otherwise (bare_import_places
--- says the same in words).
+-- target), stdlib/ here, then ~/.rail/packages/name/; "" otherwise (bare_import_places says the
+-- same in words).
 resolve_bare_import name =
-  if is_safe_name name == false then "_NOT_FOUND"
+  if is_safe_name name == false then ""
   else
     let beside = shell_quote_arg (cat [compiler_dir 0, "/stdlib/", name, ".rail"])
-    let cmd = cat ["f='", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=", beside, "; test -f \"$f\" && echo \"$f\" && exit 0; ", link_target_try (cat ["stdlib/", name, ".rail"]), "f='stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=\"$HOME/.rail/packages/", name, "/", name, ".rail\"; test -f \"$f\" && echo \"$f\" && exit 0; echo _NOT_FOUND"]
+    let cmd = cat ["f='", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=", beside, "; test -f \"$f\" && echo \"$f\" && exit 0; ", link_target_try (cat ["stdlib/", name, ".rail"]), "f='stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=\"$HOME/.rail/packages/", name, "/", name, ".rail\"; test -f \"$f\" && echo \"$f\" && exit 0; true"]
     trim (shell cmd)
 
 bare_import_places name = cat ["looked for ", name, ".rail in the current directory, in stdlib/ beside the compiler and here, and in ~/.rail/packages/", name, "/"]
@@ -1112,7 +1116,7 @@ pprog_pin ts pin =
         -- import would have defined, and the program died at load with the names unbound).
         let (path0, r2) = xp "str" r
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
+        if path == "" then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
         else
           let (imp_src, perr) = pin_read pin "q" path0 path
           if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
@@ -1133,7 +1137,7 @@ pprog_pin ts pin =
         -- quoted import is (until 2026-12-11 a line was printed and the program compiled without it).
         let (name, r2) = xp "id" r
         let path = resolve_bare_import name
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
+        if path == "" then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
         else
           let (imp_src, perr) = pin_read pin "b" name path
           if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
@@ -1162,7 +1166,7 @@ pprog_pin ts pin =
       if str_starts_with "-" path0 then pprog_pin r2 pin
       else
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin r2 pin)
+        if path == "" then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin r2 pin)
         else cons (DLink path path0) (pprog_pin r2 pin)
     else
       let (d, r) = pdcl ts2
@@ -1332,8 +1336,8 @@ edist_loop a b = edist_bounded a b 3
 
 -- Walk the arity map and return the key with the smallest edit
 -- distance to `name`, provided that distance is ≤ 2.  Empty string
--- if nothing qualifies.  Skips compiler-internal names (those
--- starting with `_` or `__`) so suggestions stay user-relevant.
+-- if nothing qualifies.  Skips names that start with `_` and the
+-- compiler's own (each has a `.`) so suggestions stay user-relevant.
 find_closest_name name ar =
   find_closest_loop name ar "" 3
 
@@ -1341,7 +1345,7 @@ find_closest_loop name ar best best_d =
   if ar == [] then best
   else
     let (k, _) = head ar
-    let skip = str_starts_with "_" k
+    let skip = str_starts_with "_" k || str_contains "." k
     if skip then find_closest_loop name (tail ar) best best_d
     else
       let d = edit_dist name k
@@ -1403,8 +1407,8 @@ cg_let_binds params args env ar lc sl fs =
     let a = head args
     let (aasm, lc1, sl1) = cg a env ar lc sl false fs
     let env1 = cons (p, sl1) env
-    let env1 = if is_int a env then cons (cat ["__int_", p], 1) env1 else env1
-    let env2 = if is_float a env then cons (cat ["__float_", p], 1) env1 else env1
+    let env1 = if is_int a env then cons (cat [".int.", p], 1) env1 else env1
+    let env2 = if is_float a env then cons (cat [".float.", p], 1) env1 else env1
     let (rest, env3, lc2, sl2) = cg_let_binds (tail params) (tail args) env2 ar lc1 (sl1 + 8) fs
     (cat [aasm, "    str x0, [x29, #", show sl1, "]\n", rest], env3, lc2, sl2)
 
@@ -1560,7 +1564,7 @@ is_int node env = match node
   | NBool v -> true
   | NOp op l r -> is_int_op op l r env
   | NIf c t e -> is_int t env && is_int e env
-  | NVar v -> efind (cat ["__int_", v]) env != (0 - 1)
+  | NVar v -> efind (cat [".int.", v]) env != (0 - 1)
   | NApp f a -> is_int_app node env
   | _ -> false
 is_int_op op l r env =
@@ -1569,8 +1573,8 @@ is_int_op op l r env =
   else false
 is_int_app node env =
   let (fname, _) = ast_flat node
-  if fname == "_expr" then false
-  else efind (cat ["__rt_", fname]) env != (0 - 1)
+  if fname == ".expr" then false
+  else efind (cat [".rt.", fname]) env != (0 - 1)
 
 is_float node env = match node
   | NFloat v -> true
@@ -1578,20 +1582,20 @@ is_float node env = match node
   | NOp op l r -> is_float_op op l r env
   | NIf c t e -> is_float t env || is_float e env
   -- A let is as float as its body, with the binding marked the way cg2 marks it.
-  | NLet x v b -> is_float b (if is_float v env then cons (cat ["__float_", x], 1) env else env)
+  | NLet x v b -> is_float b (if is_float v env then cons (cat [".float.", x], 1) env else env)
   | NLetTup xs v b -> is_float b env
   | NApp f a -> is_float_app node env
   | _ -> false
--- a local float (param/let `__float_<name>`) OR a reference to a top-level float CONSTANT
--- (a 0-arg float-returning binding, `__float_const_<name>`). The global marker is consulted
+-- a local float (param/let `.float.<name>`) OR a reference to a top-level float CONSTANT
+-- (a 0-arg float-returning binding, `.float_const.<name>`). The global marker is consulted
 -- ONLY when `name` is not a local (efind == -1): a local int must never inherit a
 -- same-named global's floatness -- `gv = 2.5` + `addone gv = gv + 1` typed the local gv
 -- float and SIGSEGV'd (the 811d7f2 shadowing guard, landed 2026-07-12). A float-returning
 -- fn WITH parameters named as a value is a closure, not a float (until 2026-09-22 it read
--- `__float_ret_`, and `float_arr_map dbl a` boxed the closure pointer as a double).
+-- `.float_ret.`, and `float_arr_map dbl a` boxed the closure pointer as a double).
 is_float_var vnm env =
-  if efind (cat ["__float_", vnm]) env != (0 - 1) then true
-  else if efind vnm env == (0 - 1) then efind (cat ["__float_const_", vnm]) env != (0 - 1)
+  if efind (cat [".float.", vnm]) env != (0 - 1) then true
+  else if efind vnm env == (0 - 1) then efind (cat [".float_const.", vnm]) env != (0 - 1)
   else false
 -- `%` with a float operand is fmod and leaves raw float bits, like + - * / (until
 -- 2026-09-22 it was missing here, and `show (5.5 % 2.0)` read those bits as a pointer)
@@ -1601,10 +1605,10 @@ is_float_op op l r env =
   else false
 is_float_app node env =
   let (fname, fargs) = ast_flat node
-  if fname == "_expr" then is_float_applied_lambda node fargs env
+  if fname == ".expr" then is_float_applied_lambda node fargs env
   else if fname == "to_float" || fname == "int_to_float" || fname == "float_arr_get" || fname == "fneg" || fname == "fsqrt" || fname == "parse_float" || fname == "round32" || fname == "fma32" then true
   else if fname == "sqrt" || fname == "sin" || fname == "cos" || fname == "tanh" || fname == "exp" || fname == "log" || fname == "pow" || fname == "fabs" || fname == "floor" || fname == "ceil" || fname == "atan2" then true
-  else efind (cat ["__float_ret_", fname]) env != (0 - 1)
+  else efind (cat [".float_ret.", fname]) env != (0 - 1)
 
 -- `(\x -> body) arg` with as many args as params is compiled inline (cg_let_binds), so it is
 -- as float as its body with each param marked the way its argument is
@@ -1621,7 +1625,7 @@ applied_lambda_marks ps args env0 acc =
   else
     let p = head ps
     let acc1 = cons (p, 0) acc
-    let acc2 = if is_float (head args) env0 then cons (cat ["__float_", p], 1) acc1 else acc1
+    let acc2 = if is_float (head args) env0 then cons (cat [".float.", p], 1) acc1 else acc1
     applied_lambda_marks (tail ps) (tail args) env0 acc2
 
 emit_x1 node env = match node
@@ -2058,7 +2062,7 @@ cg_bi3 fname args env ar lc sl tp fs =
       -- The assembler would otherwise emit a cryptic "Undefined
       -- symbol" error.  Suggestion is by Levenshtein ≤ 2 edits over
       -- the arity-map keys.
-      let is_self_check = tp && efind (cat ["__self_", fname]) env != (0 - 1)
+      let is_self_check = tp && efind (cat [".self.", fname]) env != (0 - 1)
       let _ = if ar_raw == (0 - 1) && voff == (0 - 1) && (is_self_check == false) then
         let suggestion = find_closest_name fname ar
         if length (chars suggestion) > 0 then
@@ -2069,10 +2073,10 @@ cg_bi3 fname args env ar lc sl tp fs =
       -- The call goes to the marker lk_link_file refuses by name (as a bare undefined
       -- identifier's does, cg "V"); until 2026-10-29 it went to `_<fname>`, which the
       -- linker bound to libSystem, and the program died at load.
-      let target = if ar_raw == (0 - 1) && (is_self_check == false) then cat ["_RAIL_UNDEFINED_IDENT_", fname] else cat ["_", fname]
+      let target = if ar_raw == (0 - 1) && (is_self_check == false) then cat ["_RAIL_UNDEFINED_IDENT.", fname] else cat ["_", fname]
       -- Self tail call → loop optimization
-      let is_self = tp && efind (cat ["__self_", fname]) env != (0 - 1)
-      let self_lbl = efind "__self_lbl" env
+      let is_self = tp && efind (cat [".self.", fname]) env != (0 - 1)
+      let self_lbl = efind ".self_lbl" env
       if is_self then
         let nargs = length args
         let (ca, lc1, sl1) = self_loop_emit args env ar lc sl fs nargs
@@ -2129,10 +2133,10 @@ cg node env ar lc sl tp fs =
         let call = if tp then cat [rr, "    ldp x29, x30, [sp]\n", sp_adjust_s "add" fs, "    b _", nm, "\n"] else cat ["    bl _", nm, "\n"]
         (call, lc, sl)
       else if ar_val != (0 - 1) then
-        -- only a user fn has a __gen wrapper; a foreign float fn (marked __float_ret_ since 2026-10-29) does not
-        let entry = if ar_val < 1000 && efind (cat ["__float_ret_", nm]) ar != (0 - 1) then cat ["_", nm, "__gen"] else cat ["_", nm]
+        -- only a user fn has a .gen wrapper; a foreign float fn (marked .float_ret. since 2026-10-29) does not
+        let entry = if ar_val < 1000 && efind (cat [".float_ret.", nm]) ar != (0 - 1) then cat ["_", nm, ".gen"] else cat ["_", nm]
         (cat ["    mov x0, #24\n    bl _rail_alloc\n    mov x1, #4\n    str x1, [x0]\n    adrp x1, ", entry, "@PAGE\n    add x1, x1, ", entry, "@PAGEOFF\n    str x1, [x0, #8]\n    mov x1, #0\n    str x1, [x0, #16]\n"], lc, sl)
-      else (cat ["    ; ERROR undefined: ", nm, "\n    bl _RAIL_UNDEFINED_IDENT_", nm, "\n"], lc, sl)
+      else (cat ["    ; ERROR undefined: ", nm, "\n    bl _RAIL_UNDEFINED_IDENT.", nm, "\n"], lc, sl)
     else if off < 0 then (cat ["    lsl x0, x", show (0 - off), ", #1\n    orr x0, x0, #1\n"], lc, sl)
     else (cat ["    ldr x0, [x29, #", show off, "]\n"], lc, sl)
   else if tg == "O" then
@@ -2224,14 +2228,14 @@ cg node env ar lc sl tp fs =
     -- needs converting cannot be a tail call, so tp is dropped for both.
     -- An else-chain is one `?` per level; is_float on a level walks the whole
     -- remainder, so the verdict is computed once at the top and handed down
-    -- as __if_float (1 / 0) to a `?` sitting directly in else position. A
+    -- as .if_float (1 / 0) to a `?` sitting directly in else position. A
     -- then-branch, or any other position, starts a chain of its own (-1).
-    let known = if pf_on ar then efind "__if_float" env else 0 - 1
+    let known = if pf_on ar then efind ".if_float" env else 0 - 1
     let else_br = nd_n3 node
     let else_is_if = nd_tag else_br == "?"
     let node_f = if pf_on ar == false then false else if known == 1 then true else if known == 0 then false else is_float node env
-    let env_t = if pf_on ar then cons ("__if_float", 0 - 1) env else env
-    let env_e = if pf_on ar == false then env else if else_is_if then cons ("__if_float", if node_f then 1 else 0) env else env_t
+    let env_t = if pf_on ar then cons (".if_float", 0 - 1) env else env
+    let env_e = if pf_on ar == false then env else if else_is_if then cons (".if_float", if node_f then 1 else 0) env else env_t
     let conv_t = if node_f then float_branch_conv (nd_n2 node) env else ""
     let conv_e = if node_f && else_is_if == false then float_branch_conv else_br env else ""
     let tp2 = if length conv_t > 0 || length conv_e > 0 then false else tp
@@ -2283,12 +2287,12 @@ float_branch_conv br env =
 -- A match is never statically float (is_float has no M arm), so a float arm
 -- body is boxed on its way out; boxing means it cannot be a tail call. The
 -- exception is a match in tail position of a float-RETURNING fn (marked
--- __ret_raw by compile_func: its callers read raw bits): there a float arm
+-- .ret_raw by compile_func: its callers read raw bits): there a float arm
 -- leaves raw and a non-float arm is promoted, as the branches of a float `?`.
 cg_arm_body body env ar lc sl tp fs =
   if pf_on ar == false then cg body env ar lc sl tp fs
   else
-  let raw_tail = if tp then efind "__ret_raw" env != (0 - 1) else false
+  let raw_tail = if tp then efind ".ret_raw" env != (0 - 1) else false
   if raw_tail then
     if is_float body env then cg body env ar lc sl tp fs
     else
@@ -2306,10 +2310,10 @@ cg2 node env ar lc sl tg tp fs =
     let bd = nd_n3 node
     let (va, lc1, sl1) = cg vl env ar lc sl false fs
     let env2 = cons (nm, sl) env
-    let env2 = if is_int vl env then cons (cat ["__int_", nm], 1) env2 else env2
+    let env2 = if is_int vl env then cons (cat [".int.", nm], 1) env2 else env2
     let vl_is_float = is_float vl env
-    let env2 = if vl_is_float then cons (cat ["__float_", nm], 1) env2 else env2
-    let env2 = if is_bool vl env ar then cons (cat ["__bool_", nm], 1) env2 else env2
+    let env2 = if vl_is_float then cons (cat [".float.", nm], 1) env2 else env2
+    let env2 = if is_bool vl env ar then cons (cat [".bool.", nm], 1) env2 else env2
     let (ba, lc2, sl2) = cg bd env2 ar lc1 (sl + 8) tp fs
     (cat [va, "    str x0, [x29, #", show sl, "]\n", ba], lc2, sl2)
   else if tg == "L" then
@@ -2328,7 +2332,7 @@ cg2 node env ar lc sl tg tp fs =
     (cat [va, "    str x0, [x29, #", show sl, "]\n", ext, ba], lc2, sl3)
   else if tg == "A" then
     let (fname, args) = ast_flat node
-    if fname == "_expr" then
+    if fname == ".expr" then
       let fn_node = ast_app_fn node
       if nd_tag fn_node == "F" then
         let (params, inner_body) = ast_lam_params fn_node
@@ -2360,7 +2364,7 @@ cg2 node env ar lc sl tg tp fs =
     let envns = env_names env
     let caps = fv_filter free envns
     let ncap = length caps
-    let flbl = cat ["_lambda_", show lc]
+    let flbl = cat ["_lambda.", show lc]
     let albl = cat [".Lafter_lam_", show lc]
     let all_ps = append params caps
     -- A captured float local is stored raw (push_captured) and read raw: the
@@ -2606,7 +2610,7 @@ inherit_float_marks caps env lam_env =
   if length caps == 0 then lam_env
   else
     let c = head caps
-    let lam_env2 = if efind (cat ["__float_", c]) env != (0 - 1) then cons (cat ["__float_", c], 1) lam_env else lam_env
+    let lam_env2 = if efind (cat [".float.", c]) env != (0 - 1) then cons (cat [".float.", c], 1) lam_env else lam_env
     inherit_float_marks (tail caps) env lam_env2
 
 -- Closure calls (2026-09-22). A closure is [4, code, ncap, cap0, cap1, ...].
@@ -3076,7 +3080,7 @@ gen_restore nregs =
   else ""
 
 reg_restore env =
-  let n = efind "__nregs" env
+  let n = efind ".nregs" env
   if n == (0 - 1) || n == 0 then "" else gen_restore n
 
 -- Auto-memoization: detect pure self-recursive single-arg int functions
@@ -3141,10 +3145,10 @@ mark_int_params params body env =
   else if length params == 0 then env
   else
     let p = head params
-    let env2 = if used_in_arith p body then cons (cat ["__int_", p], 1) env else env
+    let env2 = if used_in_arith p body then cons (cat [".int.", p], 1) env else env
     mark_int_params (tail params) body env2
 
--- mark_float_params: tag a user-fn param as `__float_<name>` when the
+-- mark_float_params: tag a user-fn param as `.float.<name>` when the
 -- callee's USE of it is unambiguously float, meaning the value must
 -- have been a float at the call site no matter what arg expression
 -- the caller wrote. These three patterns qualify:
@@ -3163,7 +3167,7 @@ mark_int_params params body env =
 --
 -- Multi-arg float user-fns (e.g. `mul2 a b = a *. b`) get their float
 -- parameters from the types (tools/types.rail): a parameter whose type,
--- or whose every call site, is float arrives raw (__argf_ = 2).
+-- or whose every call site, is float arrives raw (.argf. = 2).
 
 takes_only_floats_fn fname =
   fname == "round32" || fname == "fma32" || fname == "f32_bits" || fname == "sqrt" || fname == "sin" || fname == "cos" || fname == "tanh" || fname == "exp" || fname == "log" || fname == "fabs" || fname == "floor" || fname == "ceil" || fname == "atan2" || fname == "fneg" || fname == "fsqrt" || fname == "pow"
@@ -3251,16 +3255,16 @@ mfp_pass params body env =
   if length params == 0 then env
   else
     let p = head params
-    let already = efind (cat ["__float_", p]) env != (0 - 1)
+    let already = efind (cat [".float.", p]) env != (0 - 1)
     let env2 = if already then env
                else if param_is_float p body env then
-                 cons (cat ["__float_", p], 1) env
+                 cons (cat [".float.", p], 1) env
                else env
     mfp_pass (tail params) body env2
 
 env_grew old new = length new > length old
 
--- Copy the __float_ret_ and __float_const_ entries from the arity map into the local env.
+-- Copy the .float_ret. and .float_const. entries from the arity map into the local env.
 -- The markers go BEHIND the locals (2026-09-11): every local lookup in cg
 -- used to walk past the ~2 per-fn markers of the whole program first, and
 -- a marker lookup still scans the few locals before them. Keys are disjoint
@@ -3271,8 +3275,8 @@ fret_markers_of ar =
   if ar == [] then []
   else
     let (k, v) = head ar
-    if str_contains "__float_ret_" k then cons (k, v) (fret_markers_of (tail ar))
-    else if str_contains "__float_const_" k then cons (k, v) (fret_markers_of (tail ar))
+    if str_contains ".float_ret." k then cons (k, v) (fret_markers_of (tail ar))
+    else if str_contains ".float_const." k then cons (k, v) (fret_markers_of (tail ar))
     else fret_markers_of (tail ar)
 
 max_sl node sl =
@@ -3353,17 +3357,17 @@ pop_to_adt n i =
     let off = 16 + (n - 1 - i) * 8
     cat ["    ldr x1, [sp], #16\n    str x1, [x0, #", show off, "]\n", pop_to_adt n (i + 1)]
 
--- The representation markers codegen reads (__argf_<fn>_<i>: how parameter i arrives;
--- __float_ret_<fn>: the result leaves as raw float bits) come from the types
+-- The representation markers codegen reads (.argf.<fn>.<i>: how parameter i arrives;
+-- .float_ret.<fn>: the result leaves as raw float bits) come from the types
 -- (tools/types.rail, hm_codegen_markers).
 get_arities decls =
   let user_ar = get_arities_acc decls
   let base_ar = append builtin_foreign_arities user_ar
   let tm = append (foreign_float_ret_markers decls) (hm_codegen_markers decls)
-  cons ("__prog_float", if decls_have_float decls || decls_have_foreign_float decls then 1 else 0) (append tm base_ar)
+  cons (".prog_float", if decls_have_float decls || decls_have_foreign_float decls then 1 else 0) (append tm base_ar)
 
 -- A user-declared `foreign f ... -> float` leaves raw float bits exactly like a float-returning
--- user fn, so it carries the same __float_ret_ marker. Until 2026-10-29 it did not: a float fn
+-- user fn, so it carries the same .float_ret. marker. Until 2026-10-29 it did not: a float fn
 -- whose body was such a call, or a float argument made of one, was treated as a generic value
 -- and sent through _rail_fval, which reads raw bits with an odd mantissa as a tagged int, so
 -- about half of all results came back as garbage (t267; crossvendor raillane R1 found it with
@@ -3372,7 +3376,7 @@ foreign_float_ret_markers decls =
   if decls == [] then []
   else ffr_decl (head decls) (foreign_float_ret_markers (tail decls))
 ffr_decl d rest = match d
-  | DForeign n ar rk -> if rk == "float" then cons (cat ["__float_ret_", n], 1) rest else rest
+  | DForeign n ar rk -> if rk == "float" then cons (cat [".float_ret.", n], 1) rest else rest
   | _ -> rest
 
 decls_have_foreign_float decls =
@@ -3383,11 +3387,11 @@ decl_float_foreign d = match d
   | DForeign n ar rk -> rk == "float"
   | _ -> false
 
--- __prog_float is the head entry of the arity map, so this is O(1).
-pf_on ar = efind "__prog_float" ar == 1
+-- .prog_float is the head entry of the arity map, so this is O(1).
+pf_on ar = efind ".prog_float" ar == 1
 
 -- The marker key for parameter i of fn fname (see get_arities).
-argf_key fname i = cat ["__argf_", fname, "_", show i]
+argf_key fname i = cat [".argf.", fname, ".", show i]
 
 -- Does any fn body contain a float (a literal, a dotted op, a float builtin)?
 decls_have_float decls =
@@ -3397,19 +3401,19 @@ decls_have_float decls =
     else decls_have_float (tail decls)
   else decls_have_float (tail decls)
 
--- compile_func hook: mark param p __float_ when its kind is float (it arrives as raw float
--- bits) or __int_ when it is an int (scvtf-promoted in float contexts, `0.0 + int_param`).
--- Never override an existing __float_ mark.
+-- compile_func hook: mark param p .float. when its kind is float (it arrives as raw float
+-- bits) or .int. when it is an int (scvtf-promoted in float contexts, `0.0 + int_param`).
+-- Never override an existing .float. mark.
 mark_argf_params ps nm ar env i =
   if ps == [] then env
   else
     let p = head ps
     let slot = efind (argf_key nm i) ar
-    let already_f = efind (cat ["__float_", p]) env != (0 - 1)
-    let added = if slot == 2 then cons (cat ["__float_", p], 1) env
-                else if slot == 1 && already_f == false then cons (cat ["__int_", p], 1) env
+    let already_f = efind (cat [".float.", p]) env != (0 - 1)
+    let added = if slot == 2 then cons (cat [".float.", p], 1) env
+                else if slot == 1 && already_f == false then cons (cat [".int.", p], 1) env
                 else env
-    let added2 = if efind (cat ["__argbool_", nm, "_", show i]) ar != (0 - 1) then cons (cat ["__bool_", p], 1) added else added
+    let added2 = if efind (cat [".argbool.", nm, ".", show i]) ar != (0 - 1) then cons (cat [".bool.", p], 1) added else added
     mark_argf_params (tail ps) nm ar added2 (i + 1)
 
 -- A value code generation knows is a bool (a bool is an int at run time, so `show` needs this
@@ -3420,9 +3424,9 @@ is_bool node env ar = match node
   | NBool v -> true
   | NOp o l r -> is_bool_op (op_base o)
   | NApp f a -> is_bool_app node env ar
-  | NVar v -> efind (cat ["__bool_", v]) env != (0 - 1)
+  | NVar v -> efind (cat [".bool.", v]) env != (0 - 1)
   | NIf c t e -> if is_bool t env ar then is_bool e env ar else false
-  | NLet x v b -> is_bool b (if is_bool v env ar then cons (cat ["__bool_", x], 1) env else env) ar
+  | NLet x v b -> is_bool b (if is_bool v env ar then cons (cat [".bool.", x], 1) env else env) ar
   | _ -> false
 is_bool_op o =
   if o == "==" || o == "!=" || o == "<" || o == ">" then true
@@ -3431,7 +3435,7 @@ is_bool_app node env ar =
   let (fname, args) = ast_flat node
   if efind fname env != (0 - 1) then false
   else if fname == "not" then true
-  else efind (cat ["__bool_ret_", fname]) ar != (0 - 1)
+  else efind (cat [".bool_ret.", fname]) ar != (0 - 1)
 
 builtin_foreign_arities =
   [("sqrt", 3001), ("sin", 3001), ("cos", 3001), ("tanh", 3001),
@@ -3495,9 +3499,9 @@ ctor_name_strs cs i =
 -- For every ADT whose definition uses the `auth` field modifier, synthesize a
 -- pair of functions reproducing the Stage A oracle (tools/auth/authkit.rail until
 -- 2026-10-21, tag archive/tier3-step5-precut-2026-10-21) byte-for-byte:
---   proj_of_<TY> t = match t | Ctor f0 .. fn -> cat [<tag>, __auth_enc p0, ..]
---   digest_<TY>  t = sha256_hex (proj_of_<TY> t)
--- <tag> is the ctor's first char; each field piece is length-framed by __auth_enc
+--   proj_of_<TY> .t = match .t | Ctor .f0 .. .fn -> cat [<tag>, auth.enc .f0, ..]
+--   digest_<TY>  .t = sha256_hex (proj_of_<TY> .t)
+-- <tag> is the ctor's first char; each field piece is length-framed by auth.enc
 -- (B4) so a payload containing ":" round-trips safely. An auth field (mask=1)
 -- contributes the child's digest `digest_<TY> fi`, a plain field (mask=0) its raw
 -- value. Inert for any
@@ -3528,17 +3532,17 @@ auth_type_of d = match d
 -- field bind names f0, f1, ... f(n-1) for a ctor of the given arity
 synth_binds i n =
   if i >= n then []
-  else cons (cat ["f", show i]) (synth_binds (i + 1) n)
+  else cons (cat [".f", show i]) (synth_binds (i + 1) n)
 
 -- one projection piece per field: child digest for an auth field, raw var
--- otherwise; each field is length-prefix framed by __auth_enc ("<len>#<bytes>")
+-- otherwise; each field is length-prefix framed by auth.enc ("<len>#<bytes>")
 -- so a field value containing any byte (incl. ':') stays unambiguous.
 synth_field_pieces tyname mask i =
   if mask == [] then []
   else
-    let b = cat ["f", show i]
+    let b = cat [".f", show i]
     let raw = if head mask == 1 then NApp (NVar (cat ["digest_", tyname])) (NVar b) else NVar b
-    let piece = NApp (NVar "__auth_enc") raw
+    let piece = NApp (NVar "auth.enc") raw
     cons piece (synth_field_pieces tyname (tail mask) (i + 1))
 
 -- one match arm per variant: | Ctor f0 .. fn -> cat [<tag>, framed-pieces..]
@@ -3558,8 +3562,8 @@ synth_auth_decls types =
   if types == [] then []
   else
     let (name, variants) = head types
-    let projfn = DFn (cat ["proj_of_", name]) ["t"] (NMatch (NVar "t") (synth_arms name variants))
-    let digfn = DFn (cat ["digest_", name]) ["t"] (NApp (NVar "sha256_hex") (NApp (NVar (cat ["proj_of_", name])) (NVar "t")))
+    let projfn = DFn (cat ["proj_of_", name]) [".t"] (NMatch (NVar ".t") (synth_arms name variants))
+    let digfn = DFn (cat ["digest_", name]) [".t"] (NApp (NVar "sha256_hex") (NApp (NVar (cat ["proj_of_", name])) (NVar ".t")))
     cons projfn (cons digfn (synth_auth_decls (tail types)))
 
 decls_have_fn nm decls =
@@ -3573,8 +3577,8 @@ decls_have_fn nm decls =
 -- already define them (avoids duplicate symbols). The Prover/Verifier clones
 -- (B2b/B2c) inline their own proof logic and never call these.
 synth_ideal_prims decls =
-  let ua = if decls_have_fn "unauth" decls then [] else [DFn "unauth" ["x"] (NVar "x")]
-  let am = if decls_have_fn "auth_make" decls then [] else [DFn "auth_make" ["v"] (NVar "v")]
+  let ua = if decls_have_fn "unauth" decls then [] else [DFn "unauth" [".x"] (NVar ".x")]
+  let am = if decls_have_fn "auth_make" decls then [] else [DFn "auth_make" [".v"] (NVar ".v")]
   append ua am
 
 -- ── B2b: the duplicator (Prover clone) ──────────────────────────────────
@@ -3640,14 +3644,14 @@ synth_prove_fn name params body types =
   let p = auth_fn_param body
   let arms = nd_arms body
   let ty = type_of_ctor types (arm_ctor (head arms))
-  let pbuf = NVar "__pbuf"
+  let pbuf = NVar ".pbuf"
   let proj = NApp (NVar (cat ["proj_of_", ty])) (NVar p)
   let getbuf = NApp (NApp (NVar "arr_get") pbuf) (NInt "0")
   let newbuf = NApp (NApp (NVar "append") getbuf) (NApp (NApp (NVar "cons") proj) (NList []))
   let setexpr = NApp (NApp (NApp (NVar "arr_set") pbuf) (NInt "0")) newbuf
   let arms2 = thread_self_arms arms name "__prove" pbuf
   let pbody = NLet "_" setexpr (NMatch (NVar p) arms2)
-  DFn (cat [name, "__prove"]) (append params ["__pbuf"]) pbody
+  DFn (cat [name, "__prove"]) (append params [".pbuf"]) pbody
 
 -- ── B2c: the duplicator (Verifier clone) ───────────────────────────────
 -- The Verifier holds ONLY the root digest + the proof stream (NOT the tree).
@@ -3659,15 +3663,15 @@ synth_prove_fn name params body types =
 -- hand-written verifier_fetch; forging a wrong answer needs a sha256 collision.
 
 -- nested `tail` (k times) and head-of-that: field i of the length-decoded
--- `__auth_fields` list is parts[i] (tag already stripped) -- head (tail^i parts).
+-- `auth.fields` list is parts[i] (tag already stripped) -- head (tail^i parts).
 tail_n e k = if k == 0 then e else NApp (NVar "tail") (tail_n e (k - 1))
 nth_expr e k = NApp (NVar "head") (tail_n e k)
 
--- the auth param (the tree) is replaced by `__exp` (the expected digest);
--- every other param (path, ...) is preserved, and `__vbuf` is appended.
+-- the auth param (the tree) is replaced by `.exp` (the expected digest);
+-- every other param (path, ...) is preserved, and `.vbuf` is appended.
 repl_param ps p =
   if ps == [] then []
-  else cons (if head ps == p then "__exp" else head ps) (repl_param (tail ps) p)
+  else cons (if head ps == p then ".exp" else head ps) (repl_param (tail ps) p)
 
 -- bind each of an arm's field names to its slice of the split projection,
 -- then run the (self-call-rewritten) arm body.
@@ -3681,7 +3685,7 @@ verify_arm_chain arms name parts vbuf =
   else
     let a = head arms
     let tag = str_sub (arm_ctor a) 0 1
-    let cond = NOp "==" (NApp (NApp (NApp (NVar "str_sub") (NVar "__pj")) (NInt "0")) (NInt "1")) (NStr tag)
+    let cond = NOp "==" (NApp (NApp (NApp (NVar "str_sub") (NVar ".pj")) (NInt "0")) (NInt "1")) (NStr tag)
     let rew = thread_self (arm_body a) name "__verify" vbuf
     let thenb = verify_bind_lets (arm_binds a) 0 parts rew
     NIf cond thenb (verify_arm_chain (tail arms) name parts vbuf)
@@ -3689,16 +3693,16 @@ verify_arm_chain arms name parts vbuf =
 synth_verify_fn name params body types =
   let p = auth_fn_param body
   let arms = nd_arms body
-  let vbuf = NVar "__vbuf"
+  let vbuf = NVar ".vbuf"
   let getbuf = NApp (NApp (NVar "arr_get") vbuf) (NInt "0")
   let pop = NApp (NApp (NApp (NVar "arr_set") vbuf) (NInt "0")) (NApp (NVar "tail") getbuf)
-  let hashne = NOp "!=" (NApp (NVar "sha256_hex") (NVar "__pj")) (NVar "__exp")
-  let splitp = NApp (NVar "__auth_fields") (NVar "__pj")
-  let chain = verify_arm_chain arms name (NVar "__parts") vbuf
-  let inner = NLet "__parts" splitp chain
+  let hashne = NOp "!=" (NApp (NVar "sha256_hex") (NVar ".pj")) (NVar ".exp")
+  let splitp = NApp (NVar "auth.fields") (NVar ".pj")
+  let chain = verify_arm_chain arms name (NVar ".parts") vbuf
+  let inner = NLet ".parts" splitp chain
   let hbody = NIf hashne (NApp (NVar "error") (NStr "reject: digest mismatch")) inner
-  let vbody = NLet "__pj" (NApp (NVar "head") getbuf) (NLet "_" pop hbody)
-  DFn (cat [name, "__verify"]) (append (repl_param params p) ["__vbuf"]) vbody
+  let vbody = NLet ".pj" (NApp (NVar "head") getbuf) (NLet "_" pop hbody)
+  DFn (cat [name, "__verify"]) (append (repl_param params p) [".vbuf"]) vbody
 
 -- emit a __prove + __verify clone pair per user fn matching the auth-traversal shape
 synth_clones decls types =
@@ -3722,7 +3726,9 @@ synth_clones decls types =
 -- declared length and taking exactly that many bytes -- collision-free for ANY
 -- payload (colons, hashes, digits all safe), unlike the old ":"-join which
 -- silently mis-parsed a field containing ":". Emitted as parsed Rail source so
--- the duplicator's encoder (proj_of) and decoder (__verify) stay in lockstep.
+-- the duplicator's encoder (proj_of) and decoder (__verify) stay in lockstep. The text
+-- spells the helpers' names as identifiers; auth_rename_toks turns each `__auth_x` into
+-- `auth.x` before the parse, a name no program can write (2026-12-11).
 auth_helper_src _ =
   cat ["__auth_enc s = cat [show (length (chars s)), \"#\", s]\n",
        "__auth_pi_go cs acc = if cs == [] then acc else __auth_pi_go (tail cs) (acc * 10 + (char_to_int (head cs) - 48))\n",
@@ -3742,12 +3748,19 @@ inject_auth_fns decls =
   let types = collect_auth_types decls
   if types == [] then decls
   else if decls_have_fn "sha256_hex" decls then
-    let helpers = pprog_ast (tokenize (auth_helper_src 0))
+    let helpers = pprog_ast (auth_rename_toks (tokenize (auth_helper_src 0)) [])
     let d0 = append decls helpers
     let d1 = append d0 (synth_auth_decls types)
     let d2 = append d1 (synth_ideal_prims decls)
     append d2 (synth_clones decls types)
   else decls
+
+auth_rename_toks ts acc =
+  if ts == [] then rev acc
+  else
+    let (tg, v, p) = head ts
+    let t2 = if tg == "id" && str_starts_with "__auth_" v then (tg, cat ["auth.", str_sub v 7 (length v - 7)], p) else (tg, v, p)
+    auth_rename_toks (tail ts) (cons t2 acc)
 
 -- ===========================================================================
 -- AUTOGRAD: source-to-source differentiation
@@ -3799,7 +3812,7 @@ grad_deriv_arm a p scope = match a
 
 -- grad_deriv node p scope -> derivative AST of node wrt param p. scope carries the
 -- let-bound var names in scope so a reference to a let var v differentiates to its
--- tangent binding v__d (forward-mode through let -- C3). scope-first lookup so an
+-- tangent binding v.d (forward-mode through let -- C3). scope-first lookup so an
 -- inner `let v = ...` correctly shadows a param of the same name.
 grad_deriv node p scope =
   let tg = nd_tag node
@@ -3807,7 +3820,7 @@ grad_deriv node p scope =
   else if tg == "I" then (NFloat "0.0")
   else if tg == "V" then
     let nm = nd_s1 node
-    if grad_scope_has nm scope then (NVar (cat [nm, "__d"]))
+    if grad_scope_has nm scope then (NVar (cat [nm, ".d"]))
     else if nm == p then (NFloat "1.0")
     else (NFloat "0.0")
   else if tg == "O" then
@@ -3841,7 +3854,7 @@ grad_deriv node p scope =
     else (NFloat "0.0")
   else if tg == "D" then
     -- single-binding let: (NLet nm val body). Emit the primal binding (so primal
-    -- references to nm in body/derivative resolve) plus a tangent binding nm__d = d(val),
+    -- references to nm in body/derivative resolve) plus a tangent binding nm.d = d(val),
     -- then differentiate body with nm in scope. Tuple-destructure lets ("TD") fall
     -- through to 0.0 -- C3 handles only the single-binding form.
     let nm = nd_s1 node
@@ -3849,7 +3862,7 @@ grad_deriv node p scope =
     let bod = nd_n3 node
     let dval = grad_deriv val p scope
     let dbod = grad_deriv bod p (cons nm scope)
-    (NLet nm val (NLet (cat [nm, "__d"]) dval dbod))
+    (NLet nm val (NLet (cat [nm, ".d"]) dval dbod))
   else if tg == "?" then
     -- piecewise control flow (C5.0): the predicate is primal-only (non-differentiable);
     -- emit it verbatim and differentiate each branch. Pointwise AD --
@@ -3929,8 +3942,8 @@ grad_dropped_params ps body =
 
 -- Pillar 3 / C4 (reverse-mode AD). Where forward-mode (grad_deriv) computes one
 -- directional derivative per call, reverse-mode computes ALL input partials in a
--- single backward sweep. The synthesized f__rgrad p0 p1 .. __go writes every adjoint
--- into the caller-allocated float_arr __go and returns 0 (write-into-out -- floats
+-- single backward sweep. The synthesized f__rgrad p0 p1 .. .go writes every adjoint
+-- into the caller-allocated float_arr .go and returns 0 (write-into-out -- floats
 -- never leave a float_arr, dodging the recursive-float-return inference bug). The
 -- reverse sweep is done HERE at compile time (symbolic cotangent accumulation), so
 -- the emitted code is a flat let-sequence -- itself a re-attestable Rail program.
@@ -4095,17 +4108,17 @@ grad_rev_sumterms terms =
 grad_rev_sets idx n =
   if idx == n then (NInt "0")
   else
-    let setc = (NApp (NApp (NApp (NVar "float_arr_set") (NVar "__go")) (NInt (show idx))) (NVar (cat ["__rbar", show idx])))
+    let setc = (NApp (NApp (NApp (NVar "float_arr_set") (NVar ".go")) (NInt (show idx))) (NVar (cat [".rbar", show idx])))
     (NLet "_" setc (grad_rev_sets (idx + 1) n))
 
--- grad_rev_lets: bind each param adjoint (let __rbarK = sum of K's contributions),
+-- grad_rev_lets: bind each param adjoint (let .rbarK = sum of K's contributions),
 -- then the set sequence. contribs is the single backward sweep, shared across params.
 grad_rev_lets params idx contribs n =
   if params == [] then grad_rev_sets 0 n
   else
     let p = head params
     let pbar = grad_rev_sumterms (grad_rev_terms p contribs)
-    (NLet (cat ["__rbar", show idx]) pbar (grad_rev_lets (tail params) (idx + 1) contribs n))
+    (NLet (cat [".rbar", show idx]) pbar (grad_rev_lets (tail params) (idx + 1) contribs n))
 
 -- grad_rev_bindings: flatten a let-spine (NLet nm val body) into [(nm, val), ...] in
 -- forward (topological) order. A non-D node terminates the spine (it is the return).
@@ -4136,7 +4149,7 @@ grad_rev_back rbinds contribs params n =
   if rbinds == [] then grad_rev_lets params 0 contribs n
   else
     let (ai, ei) = head rbinds
-    let aname = cat ["__radj_", ai]
+    let aname = cat [".radj.", ai]
     let abar = grad_rev_sumterms (grad_rev_terms ai contribs)
     let newc = grad_rev_push ei (NVar aname)
     (NLet aname abar (grad_rev_back (tail rbinds) (append contribs newc) params n))
@@ -4189,13 +4202,13 @@ grad_lookup_fn nm decls =
   else if decl_is_fn (head decls) && decl_fn_name (head decls) == nm then head decls
   else grad_lookup_fn nm (tail decls)
 
--- grad_chain builds the multi-input gradient body: an if-chain on selector __gi
--- returning the partial w.r.t. the idx-th param. __gi out of range -> 0.0. One forward
+-- grad_chain builds the multi-input gradient body: an if-chain on selector .gi
+-- returning the partial w.r.t. the idx-th param. .gi out of range -> 0.0. One forward
 -- pass per call (forward-mode), mirroring the oracle's `diff e i`.
 grad_chain ps body idx =
   if ps == [] then (NFloat "0.0")
   else
-    let guard = (NOp "==" (NVar "__gi") (NInt (show idx)))
+    let guard = (NOp "==" (NVar ".gi") (NInt (show idx)))
     (NIf guard (grad_deriv body (head ps) []) (grad_chain (tail ps) body (idx + 1)))
 
 -- V5 slice 2: the array reverse-mode let-spine walker (cotangent threading). Recognizes a STRICT
@@ -4205,7 +4218,7 @@ grad_chain ps body idx =
 -- single array param; each Gj a #grad-marked unary fn; each stage's source is the PREVIOUS binding
 -- (the param for the first), so there is no fan-out -- exactly one cotangent per name -- and the
 -- reverse sweep is exact. m=1 is the slice-1 map-then-sum case, now subsumed. Loss L = sum a{m-1};
--- reverse mode seeds a{m-1}'s array cotangent as the broadcast of the scalar upstream __gy, then
+-- reverse mode seeds a{m-1}'s array cotangent as the broadcast of the scalar upstream .gy, then
 -- threads it back through each map (diagonal Jacobian: cot(source_j) = Gj'(source_j) .* cot(a_j)).
 
 -- mc_chain: validate the spine is a strict linear map-chain and collect stages [[bind, G, src], ...]
@@ -4242,13 +4255,13 @@ detect_map_chain body params =
   if length params != 1 then false
   else (mc_chain body (head params)) != []
 
--- mc_reltfns: one reverse-elt helper per stage:  nm__rgrad_eltJ __vx __vc = (GJ__grad __vx 0) *. __vc
+-- mc_reltfns: one reverse-elt helper per stage:  nm.rgrad_eltJ .vx .vc = (GJ__grad .vx 0) *. .vc
 mc_reltfns nm stages idx =
   if stages == [] then []
   else
     let (sbn, gname, ssrc) = head stages
-    let gderiv = (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar "__vx")) (NInt "0"))
-    let f = (DFn (cat [nm, "__rgrad_elt", show idx]) ["__vx", "__vc"] (NOp "*" gderiv (NVar "__vc")))
+    let gderiv = (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar ".vx")) (NInt "0"))
+    let f = (DFn (cat [nm, ".rgrad_elt", show idx]) [".vx", ".vc"] (NOp "*" gderiv (NVar ".vc")))
     cons f (mc_reltfns nm (tail stages) (idx + 1))
 
 -- mc_primals: wrap inner with the forward primal lets (re-materialize each map result that is an
@@ -4261,15 +4274,15 @@ mc_primals stages inner =
     (NLet bn mapexpr (mc_primals (tail stages) inner))
 
 -- mc_sweep: the reverse cotangent sweep. rstages = stages in REVERSE forward-order. For stage j>0
--- bind __ct{j-1} = float_arr_map2 nm__rgrad_elt{j} src_j incoming ; for stage 0 RETURN that map2
+-- bind .ct{j-1} = float_arr_map2 nm.rgrad_elt{j} src_j incoming ; for stage 0 RETURN that map2
 -- (= cotangent of xs = dL/dxs). incoming names the cotangent of a_j flowing in.
 mc_sweep nm rstages j incoming =
   let (sbn, sg, src) = head rstages
-  let eltname = cat [nm, "__rgrad_elt", show j]
+  let eltname = cat [nm, ".rgrad_elt", show j]
   let pushexpr = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar eltname)) (NVar src)) (NVar incoming))
   if j == 0 then pushexpr
   else
-    let ctname = cat ["__ct", show (j - 1)]
+    let ctname = cat [".ct", show (j - 1)]
     (NLet ctname pushexpr (mc_sweep nm (tail rstages) (j - 1) ctname))
 
 -- mcr_chain: like mc_chain but the terminal is a dot-product READOUT
@@ -4403,7 +4416,7 @@ lc_wmatch stages params =
 -- detect_layer_chain (slice 5b, general depth L): a #grad net  net W1 .. WL x  whose
 -- body is L layer stages feeding a sum readout. params = [W1, .., WL, x] (the L weights
 -- then the input x, x last); there are L+1 params and L stages, with stage[k].weight =
--- params[k] in order so __wrt=k selects dL/d(params[k]) and __wrt=L selects dL/dx.
+-- params[k] in order so .wrt=k selects dL/d(params[k]) and .wrt=L selects dL/dx.
 -- Mutually exclusive from the slice-2/3/4 walkers by the matvec-app map disambiguator
 -- in lc_chain plus the (#stages == #params - 1) shape. L=1 reduces to the slice-4 grad.
 detect_layer_chain body params =
@@ -4423,57 +4436,57 @@ detect_layer_chain body params =
 lc_param_at ps i = if i == 0 then head ps else lc_param_at (tail ps) (i - 1)
 
 -- ---- slice-5b reverse-AST builders (one stage per layer; reused for any depth L) ----
--- All names are fixed prefixes (__z{k}/__h{k}/__ctz{k}/__cth{k}/__cty), so only nm and
+-- All names are fixed prefixes (.z{k}/.h{k}/.ctz{k}/.cth{k}/.cty), so only nm and
 -- the input var xin vary. Each returns a list of [name, valAST] let-bindings (or the fn
 -- list / selector). Hand-checked to emit BYTE-IDENTICAL output to slice 5a at L=2.
 
--- lc_actfn_go: per-stage act-deriv elt helper  \__vz __vc -> (act__grad __vz 0) *. __vc
+-- lc_actfn_go: per-stage act-deriv elt helper  \.vz .vc -> (act__grad .vz 0) *. .vc
 lc_actfn_go nm stages i =
   if stages == [] then []
   else
     let (sbn, act, sw, ssrc) = head stages
-    let actd = (NApp (NApp (NVar (cat [act, "__grad"])) (NVar "__vz")) (NInt "0"))
-    let fn = (DFn (cat [nm, "__rgrad_act", show i]) ["__vz", "__vc"] (NOp "*" actd (NVar "__vc")))
+    let actd = (NApp (NApp (NVar (cat [act, "__grad"])) (NVar ".vz")) (NInt "0"))
+    let fn = (DFn (cat [nm, ".rgrad_act", show i]) [".vz", ".vc"] (NOp "*" actd (NVar ".vc")))
     cons fn (lc_actfn_go nm (tail stages) (i + 1))
 
--- lc_fwd_go: forward primals  __z{k} = float_mat_vec W prev ; __h{k} = float_arr_map act
--- __z{k}  (the last layer emits only __z{L}; its __h is never needed -- readout reseeds).
+-- lc_fwd_go: forward primals  .z{k} = float_mat_vec W prev ; .h{k} = float_arr_map act
+-- .z{k}  (the last layer emits only .z{L}; its .h is never needed -- readout reseeds).
 lc_fwd_go stages i prev =
   if stages == [] then []
   else
     let (sbn, act, w, ssrc) = head stages
-    let znm = cat ["__z", show (i + 1)]
+    let znm = cat [".z", show (i + 1)]
     let ze = (NApp (NApp (NVar "float_mat_vec") (NVar w)) prev)
     if (tail stages) == [] then cons (znm, ze) []
     else
-      let hnm = cat ["__h", show (i + 1)]
+      let hnm = cat [".h", show (i + 1)]
       let he = (NApp (NApp (NVar "float_arr_map") (NVar act)) (NVar znm))
       cons (znm, ze) (cons (hnm, he) (lc_fwd_go (tail stages) (i + 1) (NVar hnm)))
 
 -- lc_rev_go: reverse sweep over rstages = reverse stages, i from L-1 downto 0.
--- __ctz{i+1} = float_arr_map2 nm__rgrad_act{i} __z{i+1} upstream ; then (for i>0) the
--- upstream into the layer below  __cth{i} = float_mat_vec_t W __ctz{i+1}.
+-- .ctz{i+1} = float_arr_map2 nm.rgrad_act{i} .z{i+1} upstream ; then (for i>0) the
+-- upstream into the layer below  .cth{i} = float_mat_vec_t W .ctz{i+1}.
 lc_rev_go nm rstages i upstream =
   if rstages == [] then []
   else
     let (sbn, sact, w, ssrc) = head rstages
-    let ctznm = cat ["__ctz", show (i + 1)]
-    let znm = cat ["__z", show (i + 1)]
-    let ctze = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_act", show i]))) (NVar znm)) upstream)
+    let ctznm = cat [".ctz", show (i + 1)]
+    let znm = cat [".z", show (i + 1)]
+    let ctze = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_act", show i]))) (NVar znm)) upstream)
     if i == 0 then cons (ctznm, ctze) []
     else
-      let cthnm = cat ["__cth", show i]
+      let cthnm = cat [".cth", show i]
       let cthe = (NApp (NApp (NVar "float_mat_vec_t") (NVar w)) (NVar ctznm))
       cons (ctznm, ctze) (cons (cthnm, cthe) (lc_rev_go nm (tail rstages) (i - 1) (NVar cthnm)))
 
--- lc_sel_go: the __wrt if-chain.  __wrt=k -> dW{k+1} = float_outer __ctz{k+1} in{k+1}
--- (in1 = x, in{k+1} = __h{k}) ; fallthrough __wrt=L -> dx = float_mat_vec_t W1 __ctz1.
+-- lc_sel_go: the .wrt if-chain.  .wrt=k -> dW{k+1} = float_outer .ctz{k+1} in{k+1}
+-- (in1 = x, in{k+1} = .h{k}) ; fallthrough .wrt=L -> dx = float_mat_vec_t W1 .ctz1.
 lc_sel_go w0 xin stages k =
-  if stages == [] then (NApp (NApp (NVar "float_mat_vec_t") (NVar w0)) (NVar "__ctz1"))
+  if stages == [] then (NApp (NApp (NVar "float_mat_vec_t") (NVar w0)) (NVar ".ctz1"))
   else
-    let ink = if k == 0 then (NVar xin) else (NVar (cat ["__h", show k]))
-    let dwe = (NApp (NApp (NVar "float_outer") (NVar (cat ["__ctz", show (k + 1)]))) ink)
-    let g = (NOp "==" (NVar "__wrt") (NInt (show k)))
+    let ink = if k == 0 then (NVar xin) else (NVar (cat [".h", show k]))
+    let dwe = (NApp (NApp (NVar "float_outer") (NVar (cat [".ctz", show (k + 1)]))) ink)
+    let g = (NOp "==" (NVar ".wrt") (NInt (show k)))
     (NIf g dwe (lc_sel_go w0 xin (tail stages) (k + 1)))
 
 -- lc_mk_lets: fold a [name, valAST] binding list into nested (NLet name val body) lets.
@@ -4486,8 +4499,8 @@ lc_mk_lets binds final =
 -- lc_readout: walk the (already-validated) layer-chain spine to its terminal readout
 -- and classify it. ("sum", "") for float_arr_sum last ; ("dot", gname) for float_dot last g.
 -- The readout determines the seed cotangent on the net output y (the slice-5b general-L
--- spine reuses everything else): sum -> d(sum y)/dy = 1 (broadcast __gy) ; dot g ->
--- d(sum_i y_i g_i)/dy = g (so __cty_i = g_i * __gy), which injects an ARBITRARY upstream
+-- spine reuses everything else): sum -> d(sum y)/dy = 1 (broadcast .gy) ; dot g ->
+-- d(sum_i y_i g_i)/dy = g (so .cty_i = g_i * .gy), which injects an ARBITRARY upstream
 -- cotangent g and is the composition primitive a downstream loss gradient plugs into.
 lc_readout body = match body
   | NLet x v b -> lc_readout b
@@ -4500,18 +4513,18 @@ lc_readout_term body =
 -- lc_seedmul_fn: the per-net elementwise seed-scaler  \__a __b -> __a *. __b  emitted
 -- ONLY for a dot readout (so the proven sum path stays byte-identical to slice 5b).
 lc_seedmul_fn nm =
-  (DFn (cat [nm, "__rgrad_seedmul"]) ["__a", "__b"] (NOp "*" (NVar "__a") (NVar "__b")))
+  (DFn (cat [nm, ".rgrad_seedmul"]) [".a", ".b"] (NOp "*" (NVar ".a") (NVar ".b")))
 
--- lc_seedbind: the __cty binding. sum -> float_arr_new (len __z{L}) __gy (broadcast,
--- byte-identical to slice 5b). dot g -> float_arr_map2 nm__rgrad_seedmul g (broadcast
--- __gy), i.e. __cty_i = g_i * __gy.
+-- lc_seedbind: the .cty binding. sum -> float_arr_new (len .z{L}) .gy (broadcast,
+-- byte-identical to slice 5b). dot g -> float_arr_map2 nm.rgrad_seedmul g (broadcast
+-- .gy), i.e. .cty_i = g_i * .gy.
 lc_seedbind nm ro nlayers =
-  let gyv = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar (cat ["__z", show nlayers])))) (NVar "__gy"))
+  let gyv = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar (cat [".z", show nlayers])))) (NVar ".gy"))
   let (ro_k, ro_g) = ro
   if ro_k == "dot" then
-    ("__cty", NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_seedmul"]))) (NVar ro_g)) gyv)
+    (".cty", NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_seedmul"]))) (NVar ro_g)) gyv)
   else
-    ("__cty", gyv)
+    (".cty", gyv)
 
 -- mv_act: recognize the matvec-layer LET-form
 --   f W x = let z = float_mat_vec W x in float_arr_sum (float_arr_map act z)
@@ -4586,7 +4599,7 @@ res_is_add cfn decls =
 -- structural piece vs the layer-chain is FAN-OUT: x feeds BOTH the matvec and the skip,
 -- so dL/dx is the SUM of the two cotangents. Mutually exclusive from the slice-2/3/4/5b
 -- walkers: detect_matvec_layer needs the rest after z to be float_arr_sum (here it is a
--- D node, flat -> ("_expr",[])); the map-chain walkers need a float_arr_map first binding.
+-- D node, flat -> (".expr",[])); the map-chain walkers need a float_arr_map first binding.
 detect_residual body params decls =
   if length params < 2 then false
   else if nd_tag body != "D" then false
@@ -4689,11 +4702,11 @@ synth_grad_decls marks decls =
           --     The Jacobian of an elementwise map is diagonal, so the VJP is the SAME
           --     elementwise multiply as the JVP: out_i = g'(xs_i) * gys_i.
           let gname = nd_s1 (head bargs)
-          let gderiv = (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar "__vx")) (NInt "0"))
-          let eltfn = (DFn (cat [nm, "__grad_elt"]) ["__vx"] gderiv)
-          let mapfn = (DFn (cat [nm, "__grad"]) params (NApp (NApp (NVar "float_arr_map") (NVar (cat [nm, "__grad_elt"]))) (NVar xsname)))
-          let reltfn = (DFn (cat [nm, "__rgrad_elt"]) ["__vx", "__vc"] (NOp "*" gderiv (NVar "__vc")))
-          let rmapfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gys"]) (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_elt"]))) (NVar xsname)) (NVar "__gys")))
+          let gderiv = (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar ".vx")) (NInt "0"))
+          let eltfn = (DFn (cat [nm, ".grad_elt"]) [".vx"] gderiv)
+          let mapfn = (DFn (cat [nm, "__grad"]) params (NApp (NApp (NVar "float_arr_map") (NVar (cat [nm, ".grad_elt"]))) (NVar xsname)))
+          let reltfn = (DFn (cat [nm, ".rgrad_elt"]) [".vx", ".vc"] (NOp "*" gderiv (NVar ".vc")))
+          let rmapfn = (DFn (cat [nm, "__rgrad"]) (append params [".gys"]) (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_elt"]))) (NVar xsname)) (NVar ".gys")))
           cons eltfn (cons mapfn (cons reltfn (cons rmapfn rest)))
         else if is_sum_map_v then
           -- V3 (reverse): f xs = float_arr_sum (float_arr_map g xs)  is the scalar LOSS.
@@ -4701,50 +4714,50 @@ synth_grad_decls marks decls =
           --   f__rgrad xs gy = float_arr_map2 (\x c -> (g__grad x 0) *. c) xs (float_arr_new (len xs) gy)
           -- = V2's broadcast fused with V1's map2.  At gy=1.0 this is the true grad [g'(xs_i)].
           let gname = nd_s1 (head iargs)
-          let gderiv = (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar "__vx")) (NInt "0"))
-          let reltfn = (DFn (cat [nm, "__rgrad_elt"]) ["__vx", "__vc"] (NOp "*" gderiv (NVar "__vc")))
-          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar xsname))) (NVar "__gy"))
-          let rmapfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy"]) (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_elt"]))) (NVar xsname)) bcast))
+          let gderiv = (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar ".vx")) (NInt "0"))
+          let reltfn = (DFn (cat [nm, ".rgrad_elt"]) [".vx", ".vc"] (NOp "*" gderiv (NVar ".vc")))
+          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar xsname))) (NVar ".gy"))
+          let rmapfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy"]) (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_elt"]))) (NVar xsname)) bcast))
           cons reltfn (cons rmapfn rest)
         else if is_sum_map2_v then
           -- V4 (reverse): f w x = float_arr_sum (float_arr_map2 g w x) is a CONTRACTION
           -- (the linear-layer primitive; g a #grad-marked binary fn, e.g. mul). Two inputs =>
-          -- two gradients, selected by __wrt:  __wrt=0 -> dL/dw,  __wrt=1 -> dL/dx.  At scalar
+          -- two gradients, selected by .wrt:  .wrt=0 -> dL/dw,  .wrt=1 -> dL/dx.  At scalar
           -- cotangent gy:  dL/dw_i = (dg/da)(w_i,x_i)*gy ;  dL/dx_i = (dg/db)(w_i,x_i)*gy.
           -- Two-pass map2 (all 2-arg, no map3): partials = map2 (ga|gb) w x ; then scale by
           -- broadcast gy.  Reuses the scalar 2-arg g__grad (g__grad a b 0 / g__grad a b 1).
           let gname = nd_s1 m2g
           let w0 = head params
           let x0 = head (tail params)
-          let gaderiv = (NApp (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar "__va")) (NVar "__vb")) (NInt "0"))
-          let gbderiv = (NApp (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar "__va")) (NVar "__vb")) (NInt "1"))
-          let gafn = (DFn (cat [nm, "__rgrad_ga"]) ["__va", "__vb"] gaderiv)
-          let gbfn = (DFn (cat [nm, "__rgrad_gb"]) ["__va", "__vb"] gbderiv)
-          let sclfn = (DFn (cat [nm, "__rgrad_scl"]) ["__vp", "__vc"] (NOp "*" (NVar "__vp") (NVar "__vc")))
-          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar w0))) (NVar "__gy"))
-          let inner_a = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_ga"]))) (NVar w0)) (NVar x0))
-          let inner_b = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_gb"]))) (NVar w0)) (NVar x0))
-          let outer_a = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_scl"]))) inner_a) bcast)
-          let outer_b = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_scl"]))) inner_b) bcast)
-          let guard = (NOp "==" (NVar "__wrt") (NInt "0"))
-          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy", "__wrt"]) (NIf guard outer_a outer_b))
+          let gaderiv = (NApp (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar ".va")) (NVar ".vb")) (NInt "0"))
+          let gbderiv = (NApp (NApp (NApp (NVar (cat [gname, "__grad"])) (NVar ".va")) (NVar ".vb")) (NInt "1"))
+          let gafn = (DFn (cat [nm, ".rgrad_ga"]) [".va", ".vb"] gaderiv)
+          let gbfn = (DFn (cat [nm, ".rgrad_gb"]) [".va", ".vb"] gbderiv)
+          let sclfn = (DFn (cat [nm, ".rgrad_scl"]) [".vp", ".vc"] (NOp "*" (NVar ".vp") (NVar ".vc")))
+          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar w0))) (NVar ".gy"))
+          let inner_a = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_ga"]))) (NVar w0)) (NVar x0))
+          let inner_b = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_gb"]))) (NVar w0)) (NVar x0))
+          let outer_a = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_scl"]))) inner_a) bcast)
+          let outer_b = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_scl"]))) inner_b) bcast)
+          let guard = (NOp "==" (NVar ".wrt") (NInt "0"))
+          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy", ".wrt"]) (NIf guard outer_a outer_b))
           cons gafn (cons gbfn (cons sclfn (cons rgfn rest)))
         else if is_sum_v then
           -- V2 (reverse): f xs = float_arr_sum xs.  d(sum)/d xs_i = 1, so the VJP of scalar
           -- cotangent gy is the broadcast:  f__rgrad xs gy = float_arr_new (float_arr_len xs) gy.
-          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar xsname))) (NVar "__gy"))
-          let rmapfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy"]) bcast)
+          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar xsname))) (NVar ".gy"))
+          let rmapfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy"]) bcast)
           cons rmapfn rest
         else if detect_layer_chain body params then
           -- V5 slice 5b/rung1 (whole-net, general depth L):  net W1 .. WL x [g] =
           --   let h1 = float_arr_map act1 (float_mat_vec W1 x) in ... in <readout> hL
           -- L dense layers (ast_flat row-major weights) + a scalar readout. Synthesizes ONE
-          -- net__rgrad W1 .. WL x [g] __gy __wrt that re-materializes the forward primals,
-          -- seeds the terminal cotangent from the readout (rung1: sum -> broadcast __gy ;
-          -- dot g -> g .* __gy, the arbitrary-cotangent injection), then sweeps back:
+          -- net__rgrad W1 .. WL x [g] .gy .wrt that re-materializes the forward primals,
+          -- seeds the terminal cotangent from the readout (rung1: sum -> broadcast .gy ;
+          -- dot g -> g .* .gy, the arbitrary-cotangent injection), then sweeps back:
           -- ct_z_k = act_k'(z_k) .* upstream ; per-layer dW_k = outer(ct_z_k, in_k) and
-          -- the upstream input cotangent = W_k^T . ct_z_k (the slice-4 atoms). __wrt=k
-          -- selects dL/dW{k+1} (k=0..L-1) and __wrt=L selects dL/dx. The sum emission is
+          -- the upstream input cotangent = W_k^T . ct_z_k (the slice-4 atoms). .wrt=k
+          -- selects dL/dW{k+1} (k=0..L-1) and .wrt=L selects dL/dx. The sum emission is
           -- byte-identical to the slice-5b shape the oracle validated; L=1 reduces to s4.
           let nlayers = lc_count body
           let xin = lc_param_at params nlayers
@@ -4756,44 +4769,44 @@ synth_grad_decls marks decls =
           let actfns = if ro_k == "dot" then cons (lc_seedmul_fn nm) actbase else actbase
           let fwd = lc_fwd_go stages 0 (NVar xin)
           let ctybind = lc_seedbind nm ro nlayers
-          let rev = lc_rev_go nm (reverse stages) (nlayers - 1) (NVar "__cty")
+          let rev = lc_rev_go nm (reverse stages) (nlayers - 1) (NVar ".cty")
           let allbinds = append fwd (cons ctybind rev)
           let sel = lc_sel_go w0 xin stages 0
           let rbody = lc_mk_lets allbinds sel
-          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy", "__wrt"]) rbody)
+          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy", ".wrt"]) rbody)
           append actfns (cons rgfn rest)
         else if detect_matvec_layer body params then
           -- V5 slice 4 (matvec layer): f W x = let z = float_mat_vec W x in
           --   float_arr_sum (float_arr_map act z)  is a dense layer (ast_flat row-major W,
           --   out*n) + elementwise nonlinearity act (#grad-marked unary) + sum readout.
-          --   Reverse: ct_z_j = act'(z_j) .* __gy ; then dL/dW = outer(ct_z, x) (__wrt=0,
-          --   param0) and dL/dx = W^T . ct_z (__wrt=1, param1). The two reverse atoms are
+          --   Reverse: ct_z_j = act'(z_j) .* .gy ; then dL/dW = outer(ct_z, x) (.wrt=0,
+          --   param0) and dL/dx = W^T . ct_z (.wrt=1, param1). The two reverse atoms are
           --   the float_outer / float_mat_vec_t stdlib prims; the per-elt act deriv reuses
-          --   the proven (act__grad __vz 0) .* __vc shape from the map walkers.
+          --   the proven (act__grad .vz 0) .* .vc shape from the map walkers.
           let actnm = mv_act body params
           let wname = head params
           let xname = head (tail params)
-          let actderiv = (NApp (NApp (NVar (cat [actnm, "__grad"])) (NVar "__vz")) (NInt "0"))
-          let actfn = (DFn (cat [nm, "__rgrad_act"]) ["__vz", "__vc"] (NOp "*" actderiv (NVar "__vc")))
+          let actderiv = (NApp (NApp (NVar (cat [actnm, "__grad"])) (NVar ".vz")) (NInt "0"))
+          let actfn = (DFn (cat [nm, ".rgrad_act"]) [".vz", ".vc"] (NOp "*" actderiv (NVar ".vc")))
           let zexpr = (NApp (NApp (NVar "float_mat_vec") (NVar wname)) (NVar xname))
-          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar "__z"))) (NVar "__gy"))
-          let ctzexpr = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_act"]))) (NVar "__z")) bcast)
-          let dW = (NApp (NApp (NVar "float_outer") (NVar "__ctz")) (NVar xname))
-          let dx = (NApp (NApp (NVar "float_mat_vec_t") (NVar wname)) (NVar "__ctz"))
-          let guard = (NOp "==" (NVar "__wrt") (NInt "0"))
-          let rbody = (NLet "__z" zexpr (NLet "__ctz" ctzexpr (NIf guard dW dx)))
-          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy", "__wrt"]) rbody)
+          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar ".z"))) (NVar ".gy"))
+          let ctzexpr = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_act"]))) (NVar ".z")) bcast)
+          let dW = (NApp (NApp (NVar "float_outer") (NVar ".ctz")) (NVar xname))
+          let dx = (NApp (NApp (NVar "float_mat_vec_t") (NVar wname)) (NVar ".ctz"))
+          let guard = (NOp "==" (NVar ".wrt") (NInt "0"))
+          let rbody = (NLet ".z" zexpr (NLet ".ctz" ctzexpr (NIf guard dW dx)))
+          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy", ".wrt"]) rbody)
           cons actfn (cons rgfn rest)
         else if detect_residual body params decls then
           -- Rung 6 (residual fan-out): net W x [g] =
           --   let z = float_mat_vec W x in let s = float_arr_map act z in
           --   let r = float_arr_map2 add x s in <readout> r   (x reused: matvec input AND
           -- skip = FAN-OUT). The structurally new reverse piece vs the layer-chain: x's
-          -- cotangent is the SUM of the skip path (__cty, since r = x + s with dr/dx = 1)
-          -- and the sublayer path (W^T . __ctz). Synthesizes net__rgrad W x [g] __gy __wrt:
-          --   __z = float_mat_vec W x ; __cty = readout seed (dot g -> g .* __gy ; sum ->
-          --   broadcast __gy) ; __ctz = act'(__z) .* __cty ; __wrt=0 -> dW = outer(__ctz,x) ;
-          --   else -> dx = __cty + W^T . __ctz  (the fan-out sum). add verified by res_is_add.
+          -- cotangent is the SUM of the skip path (.cty, since r = x + s with dr/dx = 1)
+          -- and the sublayer path (W^T . .ctz). Synthesizes net__rgrad W x [g] .gy .wrt:
+          --   .z = float_mat_vec W x ; .cty = readout seed (dot g -> g .* .gy ; sum ->
+          --   broadcast .gy) ; .ctz = act'(.z) .* .cty ; .wrt=0 -> dW = outer(.ctz,x) ;
+          --   else -> dx = .cty + W^T . .ctz  (the fan-out sum). add verified by res_is_add.
           let z_val = nd_n2 body
           let (z_fn, z_args) = ast_flat z_val
           let wname = nd_s1 (head z_args)
@@ -4806,28 +4819,28 @@ synth_grad_decls marks decls =
           let term = nd_n3 rest2
           let (t_fn, t_args) = ast_flat term
           let (ro_k, ro_g) = if t_fn == "float_dot" then ("dot", nd_s1 (head (tail t_args))) else ("sum", "")
-          let actderiv = (NApp (NApp (NVar (cat [actnm, "__grad"])) (NVar "__vz")) (NInt "0"))
-          let actfn = (DFn (cat [nm, "__rgrad_act"]) ["__vz", "__vc"] (NOp "*" actderiv (NVar "__vc")))
-          let addvfn = (DFn (cat [nm, "__rgrad_addv"]) ["__a", "__b"] (NOp "+" (NVar "__a") (NVar "__b")))
-          let seedmulfn = (DFn (cat [nm, "__rgrad_seedmul"]) ["__a", "__b"] (NOp "*" (NVar "__a") (NVar "__b")))
+          let actderiv = (NApp (NApp (NVar (cat [actnm, "__grad"])) (NVar ".vz")) (NInt "0"))
+          let actfn = (DFn (cat [nm, ".rgrad_act"]) [".vz", ".vc"] (NOp "*" actderiv (NVar ".vc")))
+          let addvfn = (DFn (cat [nm, ".rgrad_addv"]) [".a", ".b"] (NOp "+" (NVar ".a") (NVar ".b")))
+          let seedmulfn = (DFn (cat [nm, ".rgrad_seedmul"]) [".a", ".b"] (NOp "*" (NVar ".a") (NVar ".b")))
           let zexpr = (NApp (NApp (NVar "float_mat_vec") (NVar wname)) (NVar xname))
-          let gyv = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar "__z"))) (NVar "__gy"))
-          let ctyexpr = if ro_k == "dot" then (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_seedmul"]))) (NVar ro_g)) gyv) else gyv
-          let ctzexpr = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_act"]))) (NVar "__z")) (NVar "__cty"))
-          let dW = (NApp (NApp (NVar "float_outer") (NVar "__ctz")) (NVar xname))
-          let wtctz = (NApp (NApp (NVar "float_mat_vec_t") (NVar wname)) (NVar "__ctz"))
-          let dx = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_addv"]))) (NVar "__cty")) wtctz)
-          let guard = (NOp "==" (NVar "__wrt") (NInt "0"))
-          let rbody = (NLet "__z" zexpr (NLet "__cty" ctyexpr (NLet "__ctz" ctzexpr (NIf guard dW dx))))
-          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy", "__wrt"]) rbody)
+          let gyv = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar ".z"))) (NVar ".gy"))
+          let ctyexpr = if ro_k == "dot" then (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_seedmul"]))) (NVar ro_g)) gyv) else gyv
+          let ctzexpr = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_act"]))) (NVar ".z")) (NVar ".cty"))
+          let dW = (NApp (NApp (NVar "float_outer") (NVar ".ctz")) (NVar xname))
+          let wtctz = (NApp (NApp (NVar "float_mat_vec_t") (NVar wname)) (NVar ".ctz"))
+          let dx = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_addv"]))) (NVar ".cty")) wtctz)
+          let guard = (NOp "==" (NVar ".wrt") (NInt "0"))
+          let rbody = (NLet ".z" zexpr (NLet ".cty" ctyexpr (NLet ".ctz" ctzexpr (NIf guard dW dx))))
+          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy", ".wrt"]) rbody)
           let helpers = if ro_k == "dot" then cons actfn (cons addvfn (cons seedmulfn [])) else cons actfn (cons addvfn [])
           append helpers (cons rgfn rest)
         else if detect_chain_readout body params then
           -- V5 slice 3 (contraction readout on the map-chain): a linear map-chain feeding a
           -- dot-product readout  L = sum_i g(w_i, z_i)  (z = last map binding, w = 2nd param,
-          -- g #grad-marked binary fn e.g. mul).  rgrad takes (..params.., __gy, __wrt) and returns
-          -- the gradient w.r.t. PARAM __wrt:  __wrt=0 -> dL/dxs (seed cot(z) = dg/dz . __gy, then
-          -- thread back through every map); else -> dL/dw (= dg/dw . __gy).  Reuses V4's ga/gb/scl
+          -- g #grad-marked binary fn e.g. mul).  rgrad takes (..params.., .gy, .wrt) and returns
+          -- the gradient w.r.t. PARAM .wrt:  .wrt=0 -> dL/dxs (seed cot(z) = dg/dz . .gy, then
+          -- thread back through every map); else -> dL/dw (= dg/dw . .gy).  Reuses V4's ga/gb/scl
           -- contraction reverse and slice-2's mc_reltfns/mc_primals/mc_sweep.  m>=1 (m=0 is V4).
           let stages = mcr_chain body (head params) (head (tail params))
           let m = length stages
@@ -4835,26 +4848,26 @@ synth_grad_decls marks decls =
           let gmul = mcr_gmul body
           let (zname, zg, zsrc) = head (reverse stages)
           let reltfns = mc_reltfns nm stages 0
-          let gaderiv = (NApp (NApp (NApp (NVar (cat [gmul, "__grad"])) (NVar "__va")) (NVar "__vb")) (NInt "0"))
-          let gbderiv = (NApp (NApp (NApp (NVar (cat [gmul, "__grad"])) (NVar "__va")) (NVar "__vb")) (NInt "1"))
-          let gafn = (DFn (cat [nm, "__rgrad_ga"]) ["__va", "__vb"] gaderiv)
-          let gbfn = (DFn (cat [nm, "__rgrad_gb"]) ["__va", "__vb"] gbderiv)
-          let sclfn = (DFn (cat [nm, "__rgrad_scl"]) ["__vp", "__vc"] (NOp "*" (NVar "__vp") (NVar "__vc")))
-          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar wname))) (NVar "__gy"))
-          let pa = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_ga"]))) (NVar wname)) (NVar zname))
-          let pb = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_gb"]))) (NVar wname)) (NVar zname))
-          let dw = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_scl"]))) pa) bcast)
-          let ctz = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, "__rgrad_scl"]))) pb) bcast)
-          let seedname = cat ["__ct", show (m - 1)]
+          let gaderiv = (NApp (NApp (NApp (NVar (cat [gmul, "__grad"])) (NVar ".va")) (NVar ".vb")) (NInt "0"))
+          let gbderiv = (NApp (NApp (NApp (NVar (cat [gmul, "__grad"])) (NVar ".va")) (NVar ".vb")) (NInt "1"))
+          let gafn = (DFn (cat [nm, ".rgrad_ga"]) [".va", ".vb"] gaderiv)
+          let gbfn = (DFn (cat [nm, ".rgrad_gb"]) [".va", ".vb"] gbderiv)
+          let sclfn = (DFn (cat [nm, ".rgrad_scl"]) [".vp", ".vc"] (NOp "*" (NVar ".vp") (NVar ".vc")))
+          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar wname))) (NVar ".gy"))
+          let pa = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_ga"]))) (NVar wname)) (NVar zname))
+          let pb = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_gb"]))) (NVar wname)) (NVar zname))
+          let dw = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_scl"]))) pa) bcast)
+          let ctz = (NApp (NApp (NApp (NVar "float_arr_map2") (NVar (cat [nm, ".rgrad_scl"]))) pb) bcast)
+          let seedname = cat [".ct", show (m - 1)]
           let sweepbody = mc_sweep nm (reverse stages) (m - 1) seedname
           let dxs = (NLet seedname ctz sweepbody)
-          let guard = (NOp "==" (NVar "__wrt") (NInt "0"))
+          let guard = (NOp "==" (NVar ".wrt") (NInt "0"))
           let rbody = mc_primals stages (NIf guard dxs dw)
-          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy", "__wrt"]) rbody)
+          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy", ".wrt"]) rbody)
           append reltfns (cons gafn (cons gbfn (cons sclfn (cons rgfn rest))))
         else if detect_map_chain body params then
           -- V5 slice 2 (array reverse-mode let-spine walker): a strict linear map-chain ending in
-          -- a sum. Forward primals re-materialize each map input; the scalar upstream __gy is
+          -- a sum. Forward primals re-materialize each map input; the scalar upstream .gy is
           -- broadcast to the last binding's cotangent, then threaded back through every map
           -- (diagonal-Jacobian VJP) to xs. m=1 reduces exactly to slice 1.
           let stages = mc_chain body (head params)
@@ -4862,20 +4875,20 @@ synth_grad_decls marks decls =
           let xsname = head params
           let reltfns = mc_reltfns nm stages 0
           let primals_init = reverse (tail (reverse stages))
-          let seedname = cat ["__ct", show (m - 1)]
-          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar xsname))) (NVar "__gy"))
+          let seedname = cat [".ct", show (m - 1)]
+          let bcast = (NApp (NApp (NVar "float_arr_new") (NApp (NVar "float_arr_len") (NVar xsname))) (NVar ".gy"))
           let sweepbody = mc_sweep nm (reverse stages) (m - 1) seedname
           let fullsweep = (NLet seedname bcast sweepbody)
           let rbody = mc_primals primals_init fullsweep
-          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__gy"]) rbody)
+          let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".gy"]) rbody)
           append reltfns (cons rgfn rest)
         else if grad_dropped_params params body != [] then
           let (bp, what) = head (grad_dropped_params params body)
           cons (DErr (cat ["#grad ", nm, ": cannot differentiate ", what, " with respect to '", bp, "' (forward mode knows + - * /, sin cos exp tanh sqrt log fneg, let, if and a match on a plain discriminant; it would have returned a gradient of 0)"]) "1") rest
         else
-          let gfn = (DFn (cat [nm, "__grad"]) (append params ["__gi"]) (grad_chain params body 0))
+          let gfn = (DFn (cat [nm, "__grad"]) (append params [".gi"]) (grad_chain params body 0))
           if grad_rev_supported body && grad_rev_names_ok params body then
-            let rgfn = (DFn (cat [nm, "__rgrad"]) (append params ["__go"]) (grad_rev_rbody params body (length params)))
+            let rgfn = (DFn (cat [nm, "__rgrad"]) (append params [".go"]) (grad_rev_rbody params body (length params)))
             cons gfn (cons rgfn rest)
           else cons gfn rest
 
@@ -4954,7 +4967,7 @@ is_in name ps =
 -- 11 = fallback (call _gc_try_mark, same as conservative behavior).
 -- Layout matches compile_func's save sequence:
 --   slot 0, 1: saved x29, x30 (never heap pointers → 00)
---   slot 2..2+|ps|-1: parameters, typed via env __int_/__float_ markers
+--   slot 2..2+|ps|-1: parameters, typed via env .int./.float. markers
 --   slot 2+|ps| (if has_float): saved d8 (raw float bits → 01)
 --   all other slots: 11 (fallback)
 -- Bits capacity is 16 slots; frames larger than 16 slots leave trailing
@@ -4968,8 +4981,8 @@ pgc_slot_code slot_idx ps env d8_slot =
   if slot_idx < 2 then 0
   else if slot_idx - 2 < length ps then
     let name = nth_param_by_idx ps (slot_idx - 2)
-    if efind (cat ["__int_", name]) env != (0 - 1) then 0
-    else if efind (cat ["__float_", name]) env != (0 - 1) then 1
+    if efind (cat [".int.", name]) env != (0 - 1) then 0
+    else if efind (cat [".float.", name]) env != (0 - 1) then 1
     else 3
   else if slot_idx == d8_slot then 1
   else 3
@@ -5003,7 +5016,7 @@ slots_any slots v =
   else slots_any (tail slots) v
 
 -- The params whose kind does not contradict an int reading (an int, or
--- nothing known); only these may take the syntactic `__int_` mark
+-- nothing known); only these may take the syntactic `.int.` mark
 -- (used_in_arith counts the string-polymorphic `+` and the ordering
 -- operators as evidence) or the early-return raw compare.
 slots_int_params ps slots =
@@ -5028,7 +5041,7 @@ compile_func d ar lc =
   let save_args = if nm == "main" then "    adrp x8, _rail_argc@PAGE\n    str x0, [x8, _rail_argc@PAGEOFF]\n    adrp x8, _rail_argv@PAGE\n    str x1, [x8, _rail_argv@PAGEOFF]\n    adrp x8, _rail_envp@PAGE\n    str x2, [x8, _rail_envp@PAGEOFF]\n    mov x8, sp\n    adrp x9, _rail_stack_top@PAGE\n    str x8, [x9, _rail_stack_top@PAGEOFF]\n    stp x29, x30, [sp, #-16]!\n    bl _rail_sig_init\n    ldp x29, x30, [sp], #16\n" else ""
   -- Raw-register params (x19..x21, untagged) only when every param may be an
   -- int: all_params_int is syntactic and cannot see a float param the types
-  -- proved (__argf_ == 2), so `mul2c a b = a * b` called with floats got its params
+  -- proved (.argf. == 2), so `mul2c a b = a * b` called with floats got its params
   -- `asr`-untagged and `lsl/orr`-retagged: each float came back with its low
   -- bit set, 2 ulp high (known/float_param_bare_mul_lsb, 2026-09-07).
   -- One arity-map lookup per param; the four questions below read the list.
@@ -5039,13 +5052,13 @@ compile_func d ar lc =
   let env = if use_regs then mk_env_reg ps 16 0 else mk_env ps 16
   let env = if length ps <= 3 then mark_int_params (slots_int_params ps slots) bd env else env
   let env = mark_float_params ps bd env
-  -- Mark params by the kind the types gave them (__argf_: 2 float, 1 int).
+  -- Mark params by the kind the types gave them (.argf.: 2 float, 1 int).
   let env = mark_argf_params ps nm ar env 0
-  let env = cons ("__nregs", nregs) env
+  let env = cons (".nregs", nregs) env
   -- Inject global float-return markers from arity map into local env
   let env = inject_fret_markers ar env
   -- Self tail call → loop: mark function name so cg can detect self-calls
-  let env = if use_regs && is_self_rec nm bd then cons (cat ["__self_", nm], 1) (cons ("__self_lbl", lc) env) else env
+  let env = if use_regs && is_self_rec nm bd then cons (cat [".self.", nm], 1) (cons (".self_lbl", lc) env) else env
   let has_float = body_has_float bd
   let d8_off = show (16 + 8 * length ps)
   let first_sl = 16 + 8 * length ps + (if has_float then 16 else 0)
@@ -5055,7 +5068,7 @@ compile_func d ar lc =
   let norm = if use_regs || pf_on ar == false then "" else norm_float_params ps nm ar env 0
   -- A float body in a fn that is not float-returning (a `?` with one float
   -- branch, a let whose body is float) leaves boxed; its callers read generic.
-  let fret = nm != "main" && efind (cat ["__float_ret_", nm]) env != (0 - 1)
+  let fret = nm != "main" && efind (cat [".float_ret.", nm]) env != (0 - 1)
   let body_f = if pf_on ar == false then false else is_float bd env
   let ret_f = nm != "main" && body_f && fret == false
   -- A float-returning fn (its type says so) whose body codegen does not produce raw float
@@ -5063,7 +5076,7 @@ compile_func d ar lc =
   -- as raw on the way out.
   let ret_u = fret && body_f == false
   let is_tp = nm != "main" && ret_f == false && ret_u == false
-  let env = if fret then cons ("__ret_raw", 1) env else env
+  let env = if fret then cons (".ret_raw", 1) env else env
   let final_sl = max_sl bd first_sl
   let raw_fs = if final_sl < 48 then 48 else final_sl
   let frame_size0 = ((raw_fs + 15) / 16) * 16
@@ -5078,7 +5091,7 @@ compile_func d ar lc =
   -- Mark function as int-returning if body is provably int (enables guard elimination on calls)
   -- Self-recursive return type: assume int if base case is int (breaks chicken-and-egg)
   let base_int = if nd_tag bd == "?" then is_int (nd_n2 bd) env else false
-  let env = if base_int then cons (cat ["__rt_", nm], 1) env else env
+  let env = if base_int then cons (cat [".rt.", nm], 1) env else env
   -- Bottom-test loop: detect self-decrement pattern and emit subs+b.gt instead of top cmp+b
   let use_bottom_test = if use_self_loop && nd_tag bd == "?" then check_bottom_test nm bd env else false
   let (body_asm, lc1, sl_reached) = if use_bottom_test then
@@ -5088,7 +5101,7 @@ compile_func d ar lc =
     let rec_call = nd_n3 bd
     let (_, self_args) = ast_flat rec_call
     let dec_v = self_dec_value (head self_args) env "x19"
-    let self_lbl = efind "__self_lbl" env
+    let self_lbl = efind ".self_lbl" env
     let base_lbl = cat [".Lbase_", show lc]
     -- Initial condition: same as normal if/else but branch to base
     let cop = nd_s1 cond
@@ -5139,12 +5152,12 @@ compile_func d ar lc =
   let (body_asm1, lc1, _) = if short then cg cg_body env ar lc first_sl is_tp fs else (body_asm, lc1, sl_reached)
   let body_asm = if ret_f then cat [body_asm1, box_float_asm] else if ret_u then cat [body_asm1, unbox_float_asm] else body_asm1
   -- A float-returning fn referenced as a value (a closure, a HOF argument)
-  -- is entered through _<nm>__gen, which boxes the raw result for the generic
+  -- is entered through _<nm>.gen, which boxes the raw result for the generic
   -- caller. Direct calls keep the raw convention.
-  let gen_wrap = if nm != "main" && efind (cat ["__float_ret_", nm]) env != (0 - 1) then cat ["_", nm, "__gen:\n    stp x29, x30, [sp, #-16]!\n    mov x29, sp\n    bl _", nm, "\n", box_float_asm, "    ldp x29, x30, [sp], #16\n    ret\n"] else ""
+  let gen_wrap = if nm != "main" && efind (cat [".float_ret.", nm]) env != (0 - 1) then cat ["_", nm, ".gen:\n    stp x29, x30, [sp, #-16]!\n    mov x29, sp\n    bl _", nm, "\n", box_float_asm, "    ldp x29, x30, [sp], #16\n    ret\n"] else ""
   -- Auto-memoization: pure self-recursive single-arg int functions
   let can_memo = if nm == "main" then false else if length ps != 1 then false else if use_regs == false then false else if base_int == false then false else if is_self_rec nm bd == false then false else is_pure_fn nm ps bd
-  let memo_lookup = if can_memo then cat ["    asr x8, x0, #1\n    cmp x8, #1024\n    b.hs .Lmm_", nm, "\n    adrp x9, _memo_", nm, "@PAGE\n    add x9, x9, _memo_", nm, "@PAGEOFF\n    ldr x10, [x9, x8, lsl #3]\n    cbnz x10, .Lmh_", nm, "\n.Lmm_", nm, ":\n"] else ""
+  let memo_lookup = if can_memo then cat ["    asr x8, x0, #1\n    cmp x8, #1024\n    b.hs .Lmm_", nm, "\n    adrp x9, _memo.", nm, "@PAGE\n    add x9, x9, _memo.", nm, "@PAGEOFF\n    ldr x10, [x9, x8, lsl #3]\n    cbnz x10, .Lmh_", nm, "\n.Lmm_", nm, ":\n"] else ""
   -- memo_store key = x19 directly. x19 already holds the UNTAGGED arg
   -- (set by `asr x19, x0, #1` at function entry in .Lmm_<fn>).
   -- The prior emit did `asr x8, x19, #1` which double-untagged x19 → stored
@@ -5152,9 +5165,9 @@ compile_func d ar lc =
   -- pure-int recursive function with two or more recursive calls (fib).
   -- Fix: index by x19 directly; also bounds-check x19 against #1024.
   -- Reject negative keys (b.lt) to avoid signed-overflow into the table.
-  let memo_store = if can_memo then cat ["    cmp x19, #0\n    b.lt .Lms_", nm, "\n    cmp x19, #1024\n    b.hs .Lms_", nm, "\n    adrp x9, _memo_", nm, "@PAGE\n    add x9, x9, _memo_", nm, "@PAGEOFF\n    str x0, [x9, x19, lsl #3]\n.Lms_", nm, ":\n"] else ""
+  let memo_store = if can_memo then cat ["    cmp x19, #0\n    b.lt .Lms_", nm, "\n    cmp x19, #1024\n    b.hs .Lms_", nm, "\n    adrp x9, _memo.", nm, "@PAGE\n    add x9, x9, _memo.", nm, "@PAGEOFF\n    str x0, [x9, x19, lsl #3]\n.Lms_", nm, ":\n"] else ""
   let memo_hit = if can_memo then cat [".Lmh_", nm, ":\n    mov x0, x10\n    ret\n"] else ""
-  let memo_decl = if can_memo then cat [".comm _memo_", nm, ",8192,3\n"] else ""
+  let memo_decl = if can_memo then cat [".comm _memo.", nm, ",8192,3\n"] else ""
   let self_loop_lbl = if use_regs && is_self_rec nm bd then cat [".Lself_", show lc, ":\n"] else ""
   let save_d8 = if has_float then cat ["    str d8, [x29, #", d8_off, "]\n"] else ""
   let pro = cat ["_", nm, ":\n", save_args, early, memo_lookup, sp_adjust "sub" frame_size, "    stp x29, x30, [sp]\n    mov x29, sp\n", save_d8]
@@ -5172,7 +5185,7 @@ compile_func d ar lc =
   let fn_end_lbl = cat [".Lfn_", nm, "_end:\n"]
   let nslots = frame_size / 8
   -- Track A C4: compute precise 2-bit-per-slot type vector for _rail_gc.
-  -- Uses env's __int_/__float_ markers (set by mark_int_params/mark_float_params).
+  -- Uses env's .int./.float. markers (set by mark_int_params/mark_float_params).
   -- Unknown slots stay at 11 (fallback → _gc_try_mark → tag-filtered like pre-C4).
   let gc_bits = compute_fn_slot_bits env ps has_float
   let gc_desc = cat ["    .quad .Lfn_", nm, "_start\n    .quad .Lfn_", nm, "_end\n    .long ", show nslots, "\n    .long ", show gc_bits, "\n    .quad 0\n"]
@@ -5183,7 +5196,7 @@ norm_float_params ps nm ar env i =
   else
     let p = head ps
     let rest = norm_float_params (tail ps) nm ar env (i + 1)
-    let marked = efind (cat ["__float_", p]) env != (0 - 1)
+    let marked = efind (cat [".float.", p]) env != (0 - 1)
     if marked && efind (argf_key nm i) ar != 2 then
       let off = show (16 + i * 8)
       cat ["    ldr x0, [x29, #", off, "]\n    bl _rail_fval\n    fmov x0, d0\n    str x0, [x29, #", off, "]\n", rest]
@@ -5271,7 +5284,7 @@ opt_app onode =
   let (im, f, inner) = is_map_app onode
   if im then
     let (im2, g, d) = is_map_app inner
-    if im2 then opt (NApp (NApp (NVar "map") (NLam "_fx" (NApp f (NApp g (NVar "_fx"))))) d)
+    if im2 then opt (NApp (NApp (NVar "map") (NLam ".fx" (NApp f (NApp g (NVar ".fx"))))) d)
     else onode
   else onode
 -- The fold-over-range rewrites lived here until 2026-11-18 (worklist A2):
@@ -5514,17 +5527,17 @@ cvals_saturate node c given tbl =
   let ar = pat_ctor_arity c tbl
   if ar <= given then node
   else cvals_bind_args node given (cvals_lambda (cvals_apply (NVar c) 0 given) given ar)
--- `__ca0 .. __ca(given-1)` hold the given arguments: node is `C e0 .. e(given-1)`
+-- `.ca0 .. .ca(given-1)` hold the given arguments: node is `C e0 .. e(given-1)`
 cvals_bind_args node given body = cvals_bind_go (cvals_args node []) 0 body
 cvals_args node acc = match node
   | NApp f a -> cvals_args f (cons a acc)
   | _ -> acc
 cvals_bind_go args i body =
   if args == [] then body
-  else NLet (cat ["__ca", show i]) (head args) (cvals_bind_go (tail args) (i + 1) body)
-cvals_apply f i n = if i >= n then f else cvals_apply (NApp f (NVar (cat ["__ca", show i]))) (i + 1) n
+  else NLet (cat [".ca", show i]) (head args) (cvals_bind_go (tail args) (i + 1) body)
+cvals_apply f i n = if i >= n then f else cvals_apply (NApp f (NVar (cat [".ca", show i]))) (i + 1) n
 -- \__c(given) .. \__c(ar-1) -> app __c(given) .. __c(ar-1)
-cvals_lambda app i ar = if i >= ar then app else NLam (cat ["__c", show i]) (cvals_lambda (NApp app (NVar (cat ["__c", show i]))) (i + 1) ar)
+cvals_lambda app i ar = if i >= ar then app else NLam (cat [".c", show i]) (cvals_lambda (NApp app (NVar (cat [".c", show i]))) (i + 1) ar)
 
 list_nth lst n =
   if length lst == 0 then (0, 0)
@@ -6965,6 +6978,44 @@ driver_linux_refused sd =
   let _ = print (if built then "  PASS: a good source is an ELF" else if notools then "  PASS: no aarch64 assembler here; refused, nothing written" else cat ["  FAIL: good: ", good])
   okb && (built || notools)
 
+-- t446: no name the compiler makes up can be written in a program. Each one has a `.`, which
+-- no identifier has; until 2026-12-11 each of these was spelled as an identifier, and a program
+-- that used that spelling was captured: the float marker read x as a double (a crash), the
+-- register count marker was the parameter (a crash), the self-call marker sent a loop to label
+-- -1 (refused by the assembler), the lambda's label was the function's (it printed 3), the
+-- fused map's parameter took the user's _fx, the gradient's index and output parameters took
+-- the user's constants (0, and a denormal), the prover's buffer took the user's string, a call
+-- to an undefined name reached a function named for its marker (it ran), and a file whose name
+-- began with the value of an import found nowhere could not be imported.
+driver_invented_names sd =
+  let a = run_test "invented_float_marker" "in_f x __float_x = x + 1\nmain =\n  let _ = print (show (in_f 41 0))\n  0\n" "42"
+  let b = run_test "invented_register_marker" "in_n __nregs = __nregs + 1\nmain =\n  let _ = print (show (in_n 41))\n  0\n" "42"
+  let c = run_test "invented_self_marker" "in_s n acc __self_in_s = if n == 0 then acc else in_s (n - 1) (acc + n) 0\nmain =\n  let _ = print (show (in_s 10 0 0))\n  0\n" "55"
+  let e = run_test "invented_lambda_label" "lambda_2 x = x * 100\nmain =\n  let f = \\y -> y + 1\n  let _ = print (show (f 1))\n  let _ = print (show (lambda_2 2))\n  0\n" "2\n200"
+  let g = run_test "invented_fusion_parameter" "in_g y = y * 2\nmain =\n  let _fx = 100\n  let r = map (\\y -> y + _fx) (map in_g [1, 2])\n  let _ = print (show r)\n  0\n" "[102, 104]"
+  let h = run_test "invented_grad_parameter" "#grad f\n__gi = 3.0\nf x = x *. __gi\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n" "3"
+  let i = run_test "invented_rgrad_parameter" "#grad f\n__go = 3.0\nf x = x *. __go\nmain =\n  let go = float_arr_new 1 0.0\n  let _ = f__rgrad 2.0 go\n  let _ = print (show_float (float_arr_get go 0))\n  0\n" "3"
+  let j = run_test "invented_prover_buffer" "import \"stdlib/sha256.rail\"\ntype Tree = | Tip s | Bin auth Tree auth Tree\n__pbuf = \"!\"\nfetch t path = match unauth t\n  | Tip s -> cat [s, __pbuf]\n  | Bin l r -> if head path == 0 then fetch l (tail path) else fetch r (tail path)\nmain =\n  let t = Bin (Bin (Tip \"alpha\") (Tip \"bravo\")) (Bin (Tip \"charlie\") (Tip \"delta\"))\n  let pb = arr_new 1 []\n  let v = fetch__prove t (cons 1 (cons 0 [])) pb\n  let _ = print (cat [v, \" \", fetch t (cons 1 (cons 0 []))])\n  0\n" "charlie! charlie!"
+  let k = driver_expect_exit "invented_undefined_marker" "RAIL_UNDEFINED_IDENT_in_u x = x + 1\nmain =\n  let _ = print (show (in_u 41))\n  0\n" "link: refused, undefined identifier(s): in_u" 1
+  let l = driver_import_sentinel sd
+  a && b && c && e && g && h && i && j && k && l
+
+-- An import found nowhere resolved to "_NOT_FOUND" until 2026-12-11, and a path that began with
+-- it was taken for that: a file named _NOT_FOUND_lib.rail (quoted) or _NOT_FOUND.rail (bare) was
+-- "cannot open import". It is now the empty string, which no path that was found can be.
+driver_import_sentinel sd =
+  let _ = print "  --- invented_import_sentinel ---"
+  let d = cat [sd, "/nf"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/_NOT_FOUND_lib.rail"]) "nf_val = 7\n"
+  let _ = write_file (cat [d, "/_NOT_FOUND.rail"]) "nf_bare = 8\n"
+  let _ = write_file (cat [d, "/q.rail"]) "import \"_NOT_FOUND_lib.rail\"\nmain =\n  let _ = print (show nf_val)\n  0\n"
+  let _ = write_file (cat [d, "/b.rail"]) "import _NOT_FOUND\nmain =\n  let _ = print (show nf_bare)\n  0\n"
+  let got = shell (cat ["r=$(pwd); cd ", d, " && \"$r/rail_native\" --out-prefix q run q.rail > o 2>&1; echo \"quoted=$?:$(tail -1 o)\"; \"$r/rail_native\" --out-prefix b run b.rail > o 2>&1; echo \"bare=$?:$(tail -1 o)\""])
+  let ok = got == "quoted=0:7\nbare=0:8\n"
+  let _ = print (if ok then "  PASS: _NOT_FOUND_lib.rail and _NOT_FOUND.rail import, quoted and bare" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- each check walks every subtree: a match inside a list literal, the head of an application
 -- that is an expression, a guard (all skipped before 2026-09-23); and x86 refuses guards
 driver_checks_subtrees _ =
@@ -7035,7 +7086,7 @@ driver_big_frame _ =
 -- identifier has been since Tier 3 step 6. Until 2026-10-29 the call printed a WARNING and
 -- `bl _foo` was left in the text, which the in-process linker bound to libSystem, so the
 -- program died at load (`dyld: Symbol not found: _foo`; issue #116 item 5). Now the call
--- targets `_RAIL_UNDEFINED_IDENT_foo`, lk_link_file names it and writes nothing.
+-- targets `_RAIL_UNDEFINED_IDENT.foo`, lk_link_file names it and writes nothing.
 driver_undefined_call _ =
   let _ = print "  --- undefined_call ---"
   let path = cat [trim (shell "mktemp -u /tmp/rail_undef_XXXXXX"), ".rail"]
@@ -7536,7 +7587,7 @@ run_tests _ =
   let t133 = run_test "int_lit_4movk" "main =\n  let n = 281474976710656\n  let _ = print (show n)\n  0" "281474976710656"
   let t134 = run_test "int_lit_4movk_neg" "main =\n  let n = 0 - 281474976710656\n  let _ = print (show n)\n  0" "-281474976710656"
   -- t135: float-arg user fn via conservative mark_float_params.
-  -- apply_sqrt's param p is marked __float_p because it's the sole arg
+  -- apply_sqrt's param p is marked .float.p because it's the sole arg
   -- to sqrt (a takes_only_floats_fn builtin). Caller passes raw double
   -- bits from `sqrt 16.0`'s return; callee reads same. Before mark_float_params
   -- got a real implementation (2026-05-22), this returned the tagged-int-0
@@ -7550,17 +7601,17 @@ run_tests _ =
   -- Real-world victim: stdlib/mhd_kernel.rail mk_minmod (the whole MUSCL path).
   let t136 = run_test "float_user_fn_minmod" "minmod a b =\n  if a > 0.0 then (if b > 0.0 then (if a < b then a else b) else 0.0)\n  else if a < 0.0 then (if b < 0.0 then (if a > b then a else b) else 0.0)\n  else 0.0\nmain =\n  let _ = print (cat [show_float (minmod 3.0 5.0), \" \", show_float (minmod 8.0 6.0)])\n  0" "3 6"
   -- t137/t138 (Increment A, a call-site pass; the types decide this since 2026-09-22):
-  -- t137: every call site of mul2 passes a float -> params marked __float_ -> `a * b` is float-mul.
+  -- t137: every call site of mul2 passes a float -> params marked .float. -> `a * b` is float-mul.
   -- t138 (negative guard): inc(int) stays int -> inc 5 == 6 (never mismark an int param as float).
-  -- t139 (int-param dual): addk's only call site passes an INT, so x is marked __int_ and
+  -- t139 (int-param dual): addk's only call site passes an INT, so x is marked .int. and
   --   scvtf-promoted in the float context `0.0 + x` -> "5" (fixes the denormal A originally left).
   let t137 = run_test "arith_float_2arg" "mul2 a b = a * b\nmain =\n  let _ = print (show_float (mul2 3.0 4.0))\n  0" "12"
   let t138 = run_test "argf_int_param_safe" "inc x = x + 1\nmain =\n  let _ = print (show (inc 5))\n  0" "6"
   let t139 = run_test "argi_int_into_float" "addk x = 0.0 + x\nmain =\n  let _ = print (show_float (addk 5))\n  0" "5"
   -- t140 (Increment B): a float user-fn RESULT bound to a let-local composes as a
   -- float arg at a later call site. `y = mlp 1.0 2.0` (=1.125) fed to `mse y 1.0`
-  -- must mark mse's pred __float_ via __vf_-threaded argf, so d*d is float-mul ->
-  -- 0.015625. Before the fix infer_ty(V y)=0 demoted __argf_mse_0 -> pred untagged
+  -- must mark mse's pred .float., so d*d is float-mul ->
+  -- 0.015625. Before the fix infer_ty(V y)=0 demoted .argf.mse.0 -> pred untagged
   -- as int -> 5.3e+36 garbage. The inlined `mse (mlp 1.0 2.0) 1.0` always worked.
   let t140 = run_test "float_result_compose" "relu x = if x > 0.0 then x else 0.0\nneuron w1 x1 w2 x2 b = relu (w1 * x1 + w2 * x2 + b)\nmlp x1 x2 =\n  let h1 = neuron 0.5 x1 0.25 x2 0.0\n  let h2 = neuron 0.25 x1 0.5 x2 0.0\n  neuron 0.5 h1 0.5 h2 0.0\nmse pred target = let d = pred - target in d * d\nmain =\n  let y = mlp 1.0 2.0\n  let _ = print (show_float (mse y 1.0))\n  0" "0.015625"
   -- t141 (P2 Stage B / B0): the `auth` field modifier parses as a field-type prefix.
@@ -7610,21 +7661,21 @@ run_tests _ =
   -- silently truncated "ap:ple" -> "ap" yet ACCEPTED (a soundness hole); framing
   -- recovers the exact bytes by declared length.
   let t152 = run_test "auth_dict_colon_value" (cat [dict_src, "main =\n  let t = Node \"b\" (Leaf \"a\" \"ap:ple\") (Leaf \"b\" \"banana\")\n  let root = digest_Dict t\n  let pb = arr_new 1 []\n  let _ = lookup__prove t \"a\" pb\n  let pa = arr_get pb 0\n  let vb = arr_new 1 []\n  let _ = arr_set vb 0 pa\n  let res = lookup__verify root \"a\" vb\n  let _ = print (if is_error res then \"REJECT\" else cat [\"accept:\", res])\n  0"]) "accept:ap:ple"
-  -- t153 (P3 / C0-A): forward-mode AD desugar. #grad f synthesizes f__grad x __gi,
-  -- itself pure Rail. f x = x*x + 3x  =>  f'(x) = 2x+3 (selector __gi=0, sole input).
+  -- t153 (P3 / C0-A): forward-mode AD desugar. #grad f synthesizes f__grad x .gi,
+  -- itself pure Rail. f x = x*x + 3x  =>  f'(x) = 2x+3 (selector .gi=0, sole input).
   -- f'(2)=7 f'(5)=13 f'(0)=3.
   let t153 = run_test "p3_grad_forward_scalar" "#grad f\nf x = (x *. x) +. (3.0 *. x)\nmain =\n  let _ = print (cat [show_float (f__grad 2.0 0), \" \", show_float (f__grad 5.0 0), \" \", show_float (f__grad 0.0 0)])\n  0" "7 13 3"
   -- t154 (P3 / C1): multi-input forward-mode. f x y = x*y + 3x. The synthesized
-  -- f__grad x y __gi selects the partial by __gi: df/dx=y+3 (0), df/dy=x (1). At (2,5): 8 2.
+  -- f__grad x y .gi selects the partial by .gi: df/dx=y+3 (0), df/dy=x (1). At (2,5): 8 2.
   let t154 = run_test "p3_grad_multi_input" "#grad f\nf x y = (x *. y) +. (3.0 *. x)\nmain =\n  let _ = print (cat [show_float (f__grad 2.0 5.0 0), \" \", show_float (f__grad 2.0 5.0 1)])\n  0" "8 2"
   -- t155 (P3 / C2): transcendental forward-mode. f x = sqrt x => f'(x)=1/(2*sqrt x),
   -- emitted constant-free as du/(sqrt x + sqrt x). f'(4)=0.25 f'(1)=0.5 f'(0.25)=1.
   let t155 = run_test "p3_grad_transcendental" "#grad f\nf x = sqrt x\nmain =\n  let _ = print (cat [show_float (f__grad 4.0 0), \" \", show_float (f__grad 1.0 0), \" \", show_float (f__grad 0.25 0)])\n  0" "0.25 0.5 1"
   -- t156 (P3 / C2): forward-mode through let. f x = let a = x*.x in a +. a (a shared) => f=2x^2,
-  -- f'=4x. The desugar emits primal `let a=...` + tangent `let a__d=...`. f'(3)=12 f'(1.5)=6 f'(0)=0.
+  -- f'=4x. The desugar emits primal `let a=...` + tangent `let a.d=...`. f'(3)=12 f'(1.5)=6 f'(0)=0.
   let t156 = run_test "p3_grad_let" "#grad f\nf x = let a = x *. x in a +. a\nmain =\n  let _ = print (cat [show_float (f__grad 3.0 0), \" \", show_float (f__grad 1.5 0), \" \", show_float (f__grad 0.0 0)])\n  0" "12 6 0"
-  -- t157 (P3 / C4.0): reverse-mode. #grad f ALSO synthesizes f__rgrad <params> __go,
-  -- one backward sweep writing every partial into the float_arr __go. f x y = x*y+3x
+  -- t157 (P3 / C4.0): reverse-mode. #grad f ALSO synthesizes f__rgrad <params> .go,
+  -- one backward sweep writing every partial into the float_arr .go. f x y = x*y+3x
   -- at (2,5): df/dx=y+3=8 (idx 0), df/dy=x=2 (idx 1). Must match the forward oracle.
   let t157 = run_test "p3_rgrad_multi" "#grad f\nf x y = (x *. y) +. (3.0 *. x)\nmain =\n  let go = float_arr_new 2 0.0\n  let _ = f__rgrad 2.0 5.0 go\n  let _ = print (cat [show_float (float_arr_get go 0), \" \", show_float (float_arr_get go 1)])\n  0" "8 2"
   -- t158: float-return inference for a fn whose return-expr is float ONLY via
@@ -7647,7 +7698,7 @@ run_tests _ =
   -- x=2.0 the active branch is x, so relu'(2)=1 -- not the 0.0 a missing "?" case gives.
   let t161 = run_test "p3_grad_if" "#grad relu\nrelu x = if x >. 0.0 then x else 0.0\nmain =\n  let sd = float_arr_new 1 0.0\n  let _ = float_arr_set sd 0 (relu__grad 2.0 0)\n  let _ = print (show_float (float_arr_get sd 0))\n  0" "1"
   -- t162 (P3 / C5.1): reverse-mode through control flow. Same relu, but f__rgrad writes the
-  -- adjoint into __go. At x=2.0 the active branch is x, so the step function gives 1 -- the
+  -- adjoint into .go. At x=2.0 the active branch is x, so the step function gives 1 -- the
   -- reverse sweep guards the cotangent by the primal predicate, mirroring forward-mode's "?".
   let t162 = run_test "p3_grad_rev_if" "#grad relu\nrelu x = if x >. 0.0 then x else 0.0\nmain =\n  let go = float_arr_new 1 0.0\n  let _ = relu__rgrad 2.0 go\n  let _ = print (show_float (float_arr_get go 0))\n  0" "1"
   -- t163 (P3 / C5.2): forward-mode through a match. am = absf via an int-discriminant match
@@ -7655,7 +7706,7 @@ run_tests _ =
   -- each arm body is differentiated; the scrutinee is a primal-only discriminant.
   let t163 = run_test "p3_grad_match" "sgn3 x = if x >. 0.0 then 1 else (if x <. 0.0 then 0 else 2)\n#grad am\nam x = match sgn3 x\n  | 1 -> x\n  | 0 -> 0.0 -. x\n  | _ -> 0.0\nmain =\n  let _ = print (show_float (am__grad 2.0 0))\n  0" "1"
   -- t164 (P3 / C5.2): reverse-mode through the same match. am__rgrad writes the adjoint into
-  -- __go; before C5.2 grad_rev_flat punted "M" so NO f__rgrad was synthesized (a link error).
+  -- .go; before C5.2 grad_rev_flat punted "M" so NO f__rgrad was synthesized (a link error).
   -- The reverse sweep guards the cotangent per-arm by the same discriminant, mirroring t163.
   let t164 = run_test "p3_grad_rev_match" "sgn3 x = if x >. 0.0 then 1 else (if x <. 0.0 then 0 else 2)\n#grad am\nam x = match sgn3 x\n  | 1 -> x\n  | 0 -> 0.0 -. x\n  | _ -> 0.0\nmain =\n  let go = float_arr_new 1 0.0\n  let _ = am__rgrad 2.0 go\n  let _ = print (show_float (float_arr_get go 0))\n  0" "1"
   let s1 =(if t1 then 1 else 0) + (if t2 then 1 else 0) + (if t3 then 1 else 0) + (if t4 then 1 else 0) + (if t5 then 1 else 0) + (if t6 then 1 else 0) + (if t7 then 1 else 0) + (if t8 then 1 else 0) + (if t9 then 1 else 0) + (if t10 then 1 else 0)
@@ -7691,7 +7742,7 @@ run_tests _ =
   -- t171 (B1): char_from_int 0 must yield a 1-byte NUL string (length 1), not "".
   let t171 = run_test "char_from_int_nul" "main =\n  let s = char_from_int 0\n  let _ = print (show (length s))\n  0" "1"
   -- t172 (B2): a bare zero-arg top-level float constant in a binary op must be
-  -- classified as float by is_float (via __float_ret_) instead of segfaulting.
+  -- classified as float by is_float (via .float_ret.) instead of segfaulting.
   let t172 = run_test "top_float_const_binop" "l0 = 50.0\nl2 = 100.0\nmain =\n  let _ = print (show_float (l0 + l2))\n  0" "150"
   let t173 = run_test "mul_shr_wide_128bit" "main =\n  let _ = print (show (mul_shr 320000000000 320000000000 24))\n  0" "6103515625000000"
   let s_bx = (if t171 then 1 else 0) + (if t172 then 1 else 0) + (if t173 then 1 else 0)
@@ -7716,7 +7767,7 @@ run_tests _ =
   -- fell to boxed _rail_mul and dereferenced raw doubles as pointers -> SIGSEGV; SGP4 g_re*g_xke).
   let t183 = run_test "global_float_const_mul" "ga = 2.0\ngb = 3.0\nmain =\n  let _ = print (show_float (ga * gb))\n  0" "6"
   -- t184: a LOCAL int that shadows a float-returning global must stay int -- the unguarded
-  -- __float_ret_ consult typed local gv as float and SIGSEGV'd (this crashed on the pre-guard seed).
+  -- .float_ret. consult typed local gv as float and SIGSEGV'd (this crashed on the pre-guard seed).
   let t184 = run_test "local_shadows_float_global" "gv = 2.5\naddone gv = gv + 1\nmain = let _ = print (show (addone 41)) in 0" "42"
   -- t257: show_float_hex (stdlib/float_hex.rail) derives the 64 bits of a double by exact
   -- arithmetic alone, so a known-answer test can judge a double by its bits instead of by
@@ -8297,15 +8348,20 @@ run_tests _ =
   let t442 = driver_pin_running_binary sd
   let t443 = driver_self_refused_more sd
   let t444 = driver_linux_refused sd
+  -- t445: a parameter spelled like the binder of a match on an expression (__m<N>, N the count
+  -- of the tokens after its arms: 19 here) is not the binder. It was, and this printed 2.
+  let t445 = run_test "match_binder_not_a_user_name" "mb_f __m19 x = match x + 0\n  | y -> __m19\nmain =\n  let _ = print (show (mb_f 1 2))\n  0\n" "1"
+  let t446 = driver_invented_names sd
+  let s_inv = (if t445 then 1 else 0) + (if t446 then 1 else 0)
   let s_pin = (if t430 then 1 else 0) + (if t431 then 1 else 0) + (if t432 then 1 else 0) + (if t433 then 1 else 0) + (if t434 then 1 else 0) + (if t435 then 1 else 0) + (if t436 then 1 else 0) + (if t437 then 1 else 0) + (if t438 then 1 else 0) + (if t439 then 1 else 0) + (if t440 then 1 else 0) + (if t441 then 1 else 0) + (if t442 then 1 else 0) + (if t443 then 1 else 0) + (if t444 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/427 tests passed"]
+  let summary = cat [show total, "/429 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -8582,7 +8638,7 @@ build_linux sd stem out asm_text =
   let _ = if uname_check == "Linux" && has_transform == "yes" then
     shell (cat ["~/tools/transform.sh ", macos, " ", code])
   else
-    shell (cat ["sed -E -e '/\\.asciz/b' -e '/\\.ascii\\b/b' -e '/\\.string\\b/b' -e 's/\\.section __TEXT,__text/.text/' -e 's/\\.section __DATA,__data/.data/' -e 's/([_a-zA-Z][_a-zA-Z0-9]*)@PAGEOFF/:lo12:\\1/g' -e 's/@PAGEOFF/RAIL_TMP_PGOFF/g' -e 's/@PAGE//g' -e 's/RAIL_TMP_PGOFF/@PAGEOFF/g' -e '/\\.zerofill/d' -e 's/\\.comm ([^,]+),(.+),3/.comm \\1,\\2,8/g' ", macos, " > ", code])
+    shell (cat ["sed -E -e '/\\.asciz/b' -e '/\\.ascii\\b/b' -e '/\\.string\\b/b' -e 's/\\.section __TEXT,__text/.text/' -e 's/\\.section __DATA,__data/.data/' -e 's/([_a-zA-Z][_a-zA-Z0-9.]*)@PAGEOFF/:lo12:\\1/g' -e 's/@PAGEOFF/RAIL_TMP_PGOFF/g' -e 's/@PAGE//g' -e 's/RAIL_TMP_PGOFF/@PAGEOFF/g' -e '/\\.zerofill/d' -e 's/\\.comm ([^,]+),(.+),3/.comm \\1,\\2,8/g' ", macos, " > ", code])
   -- Mach-O auto-runs _rail_arena_init via __mod_init_func; on ELF we
   -- drop that stanza (awk pass 1) and must invoke the heap initializer
   -- ourselves before user code runs. Without this, the first _rail_alloc
@@ -8666,7 +8722,7 @@ build_linux sd stem out asm_text =
     -- out cannot be made (no directory, a directory in its place): the linker never ran
     let _ = print (cat ["  write: cannot write ", out])
     1
-  else if str_contains "_RAIL_UNDEFINED_IDENT_" ld_out then
+  else if str_contains "_RAIL_UNDEFINED_IDENT." ld_out then
     -- the program names what nothing defines (said by the compile above): refused, as on macOS
     let _ = print (cat [tool_output ld_out, "\n  ld: refused, undefined identifier(s); nothing written"])
     1
@@ -9406,7 +9462,7 @@ x86_gen_restore nregs =
   else ""
 
 x86_reg_restore env =
-  let n = efind "__nregs" env
+  let n = efind ".nregs" env
   if n == (0 - 1) || n == 0 then "" else x86_gen_restore n
 
 x86_extract_adt_fields binds scrut_sl idx next_sl env =
@@ -9434,7 +9490,7 @@ x86_cg_let_binds params args env ar lc sl fs =
   else
     let (aa, lc1, sl1) = x86_cg (head args) env ar lc sl false fs
     let env2 = cons (head params, sl) env
-    let env2 = if is_int (head args) env then cons (cat ["__int_", head params], 1) env2 else env2
+    let env2 = if is_int (head args) env then cons (cat [".int.", head params], 1) env2 else env2
     let (rest, env3, lc2, sl2) = x86_cg_let_binds (tail params) (tail args) env2 ar lc1 (sl + 8) fs
     (cat [aa, "    mov [rbp+", show sl, "], rax\n", rest], env3, lc2, sl2)
 
@@ -9659,7 +9715,7 @@ x86_cg_bi3 fname args env ar lc sl tp fs =
 -- A call to a name nothing defines goes to the marker compile_x86 refuses by name, as the ARM64
 -- backend's does (cg "A"). Until 2026-11-19 it was `call _<name>`: the emitted file assembled,
 -- `rail_native x86` exited 0, and the mistake surfaced at link time on another machine.
-x86_call_target fname ar_raw = if ar_raw == (0 - 1) then cat ["_RAIL_UNDEFINED_IDENT_", fname] else cat ["_", fname]
+x86_call_target fname ar_raw = if ar_raw == (0 - 1) then cat ["_RAIL_UNDEFINED_IDENT.", fname] else cat ["_", fname]
 
 -- The names behind the markers in emitted x86 assembly, each once, in order of first use.
 x86_undefined_idents lines acc =
@@ -9681,7 +9737,7 @@ x86_resolve_runtime asm names =
   else
     let nm = head names
     let a1 = if x86_runtime_defines asm nm then
-      str_replace (cat ["jmp _RAIL_UNDEFINED_IDENT_", nm, "\n"]) (cat ["jmp _", nm, "\n"]) (str_replace (cat ["call _RAIL_UNDEFINED_IDENT_", nm, "\n"]) (cat ["call _", nm, "\n"]) asm)
+      str_replace (cat ["jmp _RAIL_UNDEFINED_IDENT.", nm, "\n"]) (cat ["jmp _", nm, "\n"]) (str_replace (cat ["call _RAIL_UNDEFINED_IDENT.", nm, "\n"]) (cat ["call _", nm, "\n"]) asm)
     else asm
     x86_resolve_runtime a1 (tail names)
 x86_report_undefined asm names path =
@@ -9733,7 +9789,7 @@ x86_cg node env ar lc sl tp fs =
         else if ar_val != (0 - 1) then
           -- Function reference as closure value
           (cat ["    mov rdi, 24\n    call _rail_alloc\n    mov qword ptr [rax], 4\n    lea rcx, [rip+_", nm, "]\n    mov [rax+8], rcx\n    mov qword ptr [rax+16], 0\n"], lc, sl)
-        else (cat ["    ; ERROR undefined: ", nm, "\n    call _RAIL_UNDEFINED_IDENT_", nm, "\n"], lc, sl)
+        else (cat ["    ; ERROR undefined: ", nm, "\n    call _RAIL_UNDEFINED_IDENT.", nm, "\n"], lc, sl)
     else if off < 0 then (cat ["    mov rax, ", x86_callee_reg (0 - off), "\n"], lc, sl)
     else (cat ["    mov rax, [rbp+", show off, "]\n"], lc, sl)
   else if tg == "O" then
@@ -9808,7 +9864,7 @@ x86_cg2 node env ar lc sl tg tp fs =
     let bd = nd_n3 node
     let (va, lc1, sl1) = x86_cg vl env ar lc sl false fs
     let env2 = cons (nm, sl) env
-    let env2 = if is_int vl env then cons (cat ["__int_", nm], 1) env2 else env2
+    let env2 = if is_int vl env then cons (cat [".int.", nm], 1) env2 else env2
     let (ba, lc2, sl2) = x86_cg bd env2 ar lc1 (sl + 8) tp fs
     (cat [va, "    mov [rbp+", show sl, "], rax\n", ba], lc2, sl2)
   else if tg == "L" then
@@ -9826,7 +9882,7 @@ x86_cg2 node env ar lc sl tg tp fs =
     (cat [va, "    mov [rbp+", show sl, "], rax\n", ext, ba], lc2, sl3)
   else if tg == "A" then
     let (fname, args) = ast_flat node
-    if fname == "_expr" then
+    if fname == ".expr" then
       let fn_node = ast_app_fn node
       if nd_tag fn_node == "F" then
         let (params, inner_body) = ast_lam_params fn_node
@@ -9868,7 +9924,7 @@ x86_cg2 node env ar lc sl tg tp fs =
     let envns = env_names env
     let caps = fv_filter free envns
     let ncap = length caps
-    let flbl = cat ["_x86_lambda_", show lc]
+    let flbl = cat ["_x86_lambda.", show lc]
     let albl = cat [".Lx_after_lam_", show lc]
     let all_ps = append params caps
     let lam_env = mk_env all_ps 16
@@ -9942,7 +9998,7 @@ x86_compile_func d ar lc =
   let save_args = if nm == "main" then cat ["    lea r10, [rip+_rail_argc]\n    lea rax, [rdi*2+1]\n    mov [r10], rax\n    lea r10, [rip+_rail_argv]\n    mov [r10], rsi\n"] else ""
   -- Raw-register params (x19..x21, untagged) only when NO param is a float:
   -- all_params_int is syntactic and cannot see a float param the types proved
-  -- (__argf_ == 2), so `mul2c a b = a * b` called with floats got its params
+  -- (.argf. == 2), so `mul2c a b = a * b` called with floats got its params
   -- `asr`-untagged and `lsl/orr`-retagged: each float came back with its low
   -- bit set, 2 ulp high (known/float_param_bare_mul_lsb, 2026-09-07).
   let use_regs = nm != "main" && length ps >= 1 && length ps <= 3 && all_params_int ps bd && (argf_any_float ps nm ar 0 == false)
@@ -9951,7 +10007,7 @@ x86_compile_func d ar lc =
   -- and no int marks on the params when the types proved one of them float: a float param
   -- marked int sent `x < lo` down the raw int compare (known/x86_float_compare, 2026-10-29)
   let env = if length ps <= 3 && (argf_any_float ps nm ar 0 == false) then mark_int_params ps bd env else env
-  let env = cons ("__nregs", nregs) env
+  let env = cons (".nregs", nregs) env
   let first_sl = 16 + 8 * length ps
   let is_tp = nm != "main"
   let final_sl = max_sl bd first_sl
@@ -9960,7 +10016,7 @@ x86_compile_func d ar lc =
   let fs = show frame_size
   let sv = if use_regs then x86_save_params_reg ps 0 else x86_save_params ps 0 frame_size
   let base_int = if nd_tag bd == "?" then is_int (nd_n2 bd) env else false
-  let env = if base_int then cons (cat ["__rt_", nm], 1) env else env
+  let env = if base_int then cons (cat [".rt.", nm], 1) env else env
   let (body_asm, lc1, _) = x86_cg bd env ar lc first_sl is_tp fs
   -- _main returns a tagged value; x86_rt.s `main` wrapper does the sar rax,1
   -- before passing it back to libc. Untagging here too caused a double-shift
@@ -10029,7 +10085,7 @@ compile_x86 prefix path =
       1
     else
     let asm0 = x86_compile_checked_x86 decls rt
-    let marked = x86_undefined_idents (filter (\l -> str_contains "call _RAIL_UNDEFINED_IDENT_" l || str_contains "jmp _RAIL_UNDEFINED_IDENT_" l) (split "\n" asm0)) []
+    let marked = x86_undefined_idents (filter (\l -> str_contains "call _RAIL_UNDEFINED_IDENT." l || str_contains "jmp _RAIL_UNDEFINED_IDENT." l) (split "\n" asm0)) []
     let nundef = x86_report_undefined asm0 marked path
     let asm = x86_resolve_runtime asm0 marked
     if nundef > 0 then

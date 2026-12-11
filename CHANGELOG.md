@@ -5,6 +5,60 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **No name the compiler makes up can be written in a program** (2026-12-11). Tests t445 and
+  t446, 429/429. Every name the compiler makes up for itself now has a `.`, which the lexer never
+  puts in an identifier: the binder of a match on an expression (`.m<N>`), the markers code
+  generation reads (`.int.x`, `.float.x`, `.float_ret.f`, `.float_const.f`, `.bool.x`,
+  `.bool_ret.f`, `.argbool.f.i`, `.argf.f.i`, `.rt.f`, `.self.f`, `.self_lbl`, `.nregs`,
+  `.if_float`, `.ret_raw`, `.prog_float`, tools/types.rail's included), the labels `_lambda.N`,
+  `_x86_lambda.N`, `_f.gen`, `_memo.f` and `_RAIL_UNDEFINED_IDENT.f`, the head `.expr` that
+  `ast_flat` (tools/ast.rail) gives an application of an expression, the map-fusion parameter
+  `.fx`, the constructor-value binders `.ca<i>` and `.c<i>`, the `auth` binders and helpers (`.t`,
+  `.f<i>`, `.x`, `.v`, `.pbuf`, `.exp`, `.pj`, `.vbuf`, `.parts`, `auth.enc`, `auth.fields`; the
+  helpers' text still spells identifiers, and `auth_rename_toks` turns each `__auth_x` into
+  `auth.x` after the tokenizer) and the `#grad` binders and helpers (`.d`, `.go`, `.gi`,
+  `.rbar<i>`, `.radj.`, `.wrt`, `.gy`, `.gys`, `.vx`, `.vc` and the rest). The did-you-mean search
+  skips a name with a `.`. tools/v5/link_lib.rail reads a `.` in the symbol before `@PAGE` and the
+  Linux rewrite takes one before `@PAGEOFF`, so `_memo.f` links on both. An import found nowhere
+  is the empty string, which no path that was found can be; it was `_NOT_FOUND`.
+  - **Root cause.** The parser and the passes after it spelled each name they made up as an
+    identifier, with a `__` or `_` a program can also write, so a program that wrote one was
+    captured. `mk_match_bound` named the binder `__m<N>`, N the count of the tokens after the arms
+    with newlines counted: `mb_f __m19 x = match x + 0` with the arm `| y -> __m19` printed 2, not
+    1 (t445), and adding or deleting blank lines moves N onto or off such a name. t446 holds one
+    program per name, each spelling it; on the seed before this change: the float marker
+    (`__float_x` as a parameter) read x as a double and the program died with signal 11; so did
+    the register count marker (`__nregs`); the self-call marker (`__self_in_s`) sent the loop to
+    label -1, which the assembler refused; the lambda's label `_lambda_2` was the function
+    `lambda_2`'s, so `lambda_2 2` printed 3, not 200; the fused map's parameter took the program's
+    `_fx` (`[3, 6]`, not `[102, 104]`); the gradient's selector and output took the program's
+    constants `__gi` and `__go` (0, and the bits of a pointer read as a double, a denormal that
+    differs from run to run, not 3 and 3); the prover's buffer took the program's `__pbuf`
+    (`charlie charlie!`, not `charlie! charlie!`); and a call to the undefined `in_u` reached the
+    program's `RAIL_UNDEFINED_IDENT_in_u` and ran (42), where it is now refused at link. A path
+    was met the same way: `resolve_quoted_import` and `resolve_bare_import` answered `_NOT_FOUND`
+    for an import found nowhere and `pprog_pin` read any path that began with it as that, so
+    `import "_NOT_FOUND_lib.rail"` and `import _NOT_FOUND`, both files present, were "cannot open
+    import" (t446's last case; both print their value now).
+  - **Considered.** A count that skips newlines, for the binder, against a spelling no program can
+    write: the count would fix that one name and leave the class, so the spelling, for every name
+    the compiler makes up. A `.`, because the lexer never puts one in an identifier and the
+    in-process linker, GNU as and GNU ld accept it in a symbol. For an import found nowhere, the
+    empty string against a separate flag: a path that was found is never empty, so no second
+    value has to travel with it.
+  - **Measured.** The names do not reach a macOS binary, whose symbol table holds `_main` and the
+    imports: the self-compile reached its fixed point in one cycle (the base's seed and the new one
+    build the same 1321752 bytes from this source), and examples/fibonacci, closures,
+    pattern_matching, lists and hello, a memoized `fib`, a `#grad` and an `auth` program compile to
+    the bytes they did on the base's seed (cmp exit 0 for each). Linux ARM64: the `.text` of
+    closures and of the `#grad` program is the same; in the memoized program's, two `adrp` lines
+    differ because the memo table now follows `_rail_young_a` in the bss. x86-64: closures'
+    assembly differs only in the spelling `_x86_lambda.`, and GNU as makes objects that
+    disassemble the same.
+  - **Not claimed.** The names a program calls stay identifiers on purpose (`f__grad`, `f__rgrad`,
+    `f__prove`, `f__verify`, `proj_of_T`, `digest_T`, an import's `M_name`), and a function named
+    like a runtime label (`rail_alloc`) still meets the runtime's, which is not a name the compiler
+    makes up.
 - **The collector marks block starts only** (2026-12-11). Tests t423 to t429; 412/412. A program
   importing `stdlib/https_strict.rail` was refused with a false type error, or died with exit 139,
   at some output-prefix lengths and not at others; nothing in it was wrong.

@@ -79,7 +79,9 @@ multiplication, addition, comparison, `&&`, `||` and the pipe, and `pe` is the w
 expression including `if`, `match` and `try`.
 
 Patterns and declarations follow: `pmarms` parses match arms, `pguard` a guard,
-`mk_match` turns a lowercase name used as a pattern into a binding, `ptype` and
+`mk_match` turns a lowercase name used as a pattern into a binding (a scrutinee that is not a
+variable is bound first to `.m<N>`: every name the compiler makes up has a `.`, which no
+identifier has, so none can meet a program's own), `ptype` and
 `pvariants` parse a type declaration (`count_params` reads each constructor's fields, the
 `auth` modifier included), `pdcl` parses one declaration, and `pprog_ast` parses the
 program: imports first, each resolved by `resolve_quoted_import` or `resolve_bare_import` (the
@@ -191,7 +193,7 @@ Defined here: `self_loop_emit`, `check_bottom_test`, `self_dec_value`, `self_loo
 
 What `compile_func` (section 10) asks about a function before writing a byte of it.
 `all_params_int` and `body_has_float` are the syntactic questions; `mark_int_params` and
-`mark_float_params` plant the `__int_` and `__float_` markers the loaders read, the second
+`mark_float_params` plant the `.int.` and `.float.` markers the loaders read, the second
 conservatively (only a use that is unambiguously float marks a parameter; the long comment
 above `param_is_float` says what is deliberately not inferred and why). `is_self_rec` and
 `is_pure_fn` decide the register loop and the auto-memoisation. `max_sl` predicts the
@@ -335,7 +337,10 @@ without `--out-prefix` is private and leaves nothing, that the driver refuses an
 does not understand and names the fix. A probe a broken driver would turn into a suite run or a
 self-compile runs a hard link to the compiler (`probe_dir`) from a directory with no `tools/`. A test
 program writes its data beside its own binary; the suite keeps its other files and its probe
-prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
+prefixes in one directory of its own, removed at the end.
+`driver_invented_names` runs one program per name the compiler once made up as an identifier,
+each spelled by the program, and `driver_import_sentinel` imports files named like the value an
+import found nowhere once had. `run_infer_test` checks the kind the types give a result.
 `runner_judges_evidence` tests the judge itself.
 
 `run_tests` ends by counting its booleans and printing `N/N tests passed`; the exit
@@ -345,7 +350,7 @@ with a case missing. `tools/verify/tour_check.rail` compares that literal with e
 smoke run. Also here, between the infer tests and the dump: `compile_file`, the plain
 `./rail_native file.rail` driver, and `infer_dump_files` behind `rail infer`.
 
-Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_out_prefix_misplaced`, `driver_import_diamond`, `run_test`, `judge_test`, `get_test_result`, `run_env`, `runner_judges_evidence`, `run_infer_test`, `compile_file`, `infer_dump_files`, `run_tests_quick`, `run_tests`.
+Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_out_prefix_misplaced`, `driver_invented_names`, `driver_import_sentinel`, `driver_import_diamond`, `run_test`, `judge_test`, `get_test_result`, `run_env`, `runner_judges_evidence`, `run_infer_test`, `compile_file`, `infer_dump_files`, `run_tests_quick`, `run_tests`.
 
 ## 15. Self-compile
 
