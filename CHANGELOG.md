@@ -5,6 +5,64 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **Defaults that just work** (2026-12-11). Tests t402 to t410; t205 is retired; 393/393. A bare
+  `./rail_native self` compiles the compiler with no setting; the compiler finds its own files
+  from any directory; the driver refuses what it does not understand and names the fix.
+  - **Root cause.** `self_compile` (`tools/compile.rail`) refused below `RAIL_ARENA_MB=2000`
+    (`rail_self_min_mb`, `rail_link_arena_mb`, t205), a floor added 2026-09-10 when the arena
+    could not grow and a full one fell into a first-fit free-list scan; the arena has grown in
+    place since 2026-09-23 and the scan is next-fit since 2026-10-29, and every doc and script
+    copied the floor. "Beside the compiler" was `dirname argv[0]` at each site
+    (`resolve_quoted_import`, `resolve_bare_import`, `x86_compile_checked_x86`), which is the
+    current directory for a compiler started through PATH; `self_compile` read
+    `tools/compile.rail` from the current directory only; `build_linux` looked for
+    `linux_libc.s` in `tools/`, `~/tools` and a path naming one home layout, and handed the
+    word MISSING to `cat`. `parse_out_prefix` read `--out-prefix` in the first slot only, and
+    `main` compiled any other word as a source: `--version` compiled a file that does not exist
+    and exited 0, a source that cannot be read compiled as an empty program, `run --out-prefix P
+    f.rail` read `--out-prefix` as the file. A bare import found nowhere printed a line and the
+    compile went on (`pprog_at`). `run_binary` pasted the binary's path bare into its shell line:
+    `run --out-prefix P` exited 127 for a P with a space or no slash, and 0 after a shell syntax
+    error for a P with a quote. Each measured on the base seed before the change.
+  - **Now.** The refusal, its comment and `foreign getenv` are gone. `compiler_dir` is the one
+    place the compiler's directory is derived: argv[0]'s, else the directory `command -v` finds
+    argv[0] in (one shell call, only then). `self` reads its source here, else beside the
+    compiler, else says which path it could not read and exits 1; `tools_file` finds
+    `linux_libc.s` (and on Linux `linux_data.s`) in `tools/` here, beside the compiler, then
+    `~/tools`, and a missing one names the places searched and fails before anything is written;
+    `test` outside the repository root says so and exits 1. `argv_refused` refuses an unknown
+    option with the usage (`rail_usage`, which `--help`, `-h` and `help` print, exit 0) and an
+    `--out-prefix` with no path, with no command after it, or anywhere but first, showing the
+    form; the words after `run <file>` are the program's and are not read, nor are `generate`'s.
+    `read_source` reads the source of every command that takes one (compile, `run`, `asm`, `x86`,
+    `linux`, `types`, `infer`, `parse-check`, `deploy`): one it cannot read is `error: cannot read
+    <path>`, exit 1, nothing written; an empty file still reads as empty, and a pipe is read once.
+    A bare import found nowhere is a compile error naming the module and the places searched.
+    `run_binary` quotes the path and runs a path with no directory as `./P`. No script in the
+    tree refuses below a floor or sets the arena for a self-compile, the suite, `verify.rail`,
+    `gen_status`, the examples, the stdlib modules or `ddc_int.py`; the suite's small-arena tests
+    keep theirs (the arena is what they test). CI's self-compile runs with the variable unset.
+  - **Measured** (this seed, a 24 GB Mac, `/usr/bin/time -l`): `self` 9.9 s and 7.4 GB peak
+    footprint unset, 9.4 s and 9.1 GB at 3000, 8.7 s and 9.2 GB at 6000, all three byte-identical
+    to the seed; a program importing the TLS stack compiles in 3.4 s with a 3.9 GB peak at the
+    default (quoted as 1.9 s and 2.73 GB until now); `verify.rail` runs in 1.4 s, 1.6 GB unset
+    against 1.3 s, 2.1 GB at 2000. User programs are byte-identical to the base seed's (a
+    driver-only change).
+  - **Considered.** Keeping a floor and having `self` meet it itself (growing the arena through
+    the runtime's internal grow label, or re-running itself with the variable set) keeps the
+    0.5 to 1.2 s the larger arenas save, at about 1.7 GB more peak, but keeps code whose reason is
+    gone and leans on a label that is not an interface. Removing the refusal and keeping the
+    runtime default was chosen: the default measured the lowest peak.
+  - **Not claimed.** CI's self-compile at the default arena is not run here (GitHub's runner is
+    not this machine): this change's own CI run is its test. A failed arena reservation still
+    exits 1 with no message (a runtime assembly change: every binary's bytes would move; it waits
+    for the next runtime change). The Linux ARM64 target keeps its fixed 1 GB heap (no Linux host
+    here to measure on). A bare `./rail_native` with no arguments still runs the suite and then
+    self-compiles. `generate` and its cache file are untouched. Older seeds in other clones still
+    refuse a bare `self`. Words after a source file other than `--out-prefix` are still ignored
+    by the commands that take one file. A compiler started through a symlink finds its files
+    beside the link, not beside its target. The Linux-host branch of `tools_file` (`linux_data.s`)
+    was changed by reading and not run.
 - **No shared output path** (2026-12-11). Tests t386 to t401, 385/385. A path the caller did not
   name is private to the invocation; a path the caller named is written whole or not at all, and
   a failed write fails the build.

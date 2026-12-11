@@ -78,7 +78,6 @@ def ev(a, env):
 NOISE = ("Compiling", "as:", "ld:", "[tgl", "[rail-link", "wrote ", "Binary")
 def rail_run(src):
     txt = f"main =\n  let _ = print (show {src})\n  0\n"
-    env = dict(os.environ); env["RAIL_ARENA_MB"] = "4096"
     # Compile through an isolated --out-prefix (NOT the shared /tmp/rail_out), so a
     # concurrent rail_native process cannot make us execute *its* binary. Belt and
     # suspenders: our programs only ever print one integer, so a captured line that
@@ -90,7 +89,7 @@ def rail_run(src):
             f.write(txt); path = f.name
         try:
             r = subprocess.run([RAIL, "--out-prefix", OUTPREFIX, "run", path],
-                               capture_output=True, text=True, env=env, timeout=30)
+                               capture_output=True, text=True, timeout=30)
         finally:
             os.unlink(path)
         rc = r.returncode

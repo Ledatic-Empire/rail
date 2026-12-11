@@ -44,7 +44,8 @@ where their constants used to be written (the declaration order fixes the seed).
 | `tools/runtime_arm64.rail` | The runtime every program links, as `rt_core`, `rt_list`, `rt_io` and the other string constants, generated from `runtime/arm64/*.s` by `tools/gen_runtime.rail`. Imported in section 11. |
 | `tools/runtime_arm64_data.rail` | The runtime's data section (`rt_data`), from `runtime/arm64/data.s`. Imported in section 13. |
 
-`foreign getenv` is the one foreign declaration: the compiler reads `RAIL_ARENA_MB`.
+The compiler declares no foreign function (`foreign getenv`, which read `RAIL_ARENA_MB` for the
+self-compile's old arena floor, went on 2026-12-11).
 
 ## 1. Lexer: characters to tokens
 
@@ -81,7 +82,9 @@ Patterns and declarations follow: `pmarms` parses match arms, `pguard` a guard,
 `mk_match` turns a lowercase name used as a pattern into a binding, `ptype` and
 `pvariants` parse a type declaration (`count_params` reads each constructor's fields, the
 `auth` modifier included), `pdcl` parses one declaration, and `pprog_ast` parses the
-program: imports first, each resolved by `resolve_bare_import`, their declarations merged
+program: imports first, each resolved by `resolve_quoted_import` or `resolve_bare_import` (the
+current directory, then beside the compiler, which `compiler_dir` finds from argv[0] or, for a
+compiler started through PATH, from `command -v`; one found nowhere is a compile error), their declarations merged
 ahead of the program's own by `import_merge`, which drops a declaration imported twice along
 two paths (a diamond) and keeps a genuinely different one so a real conflict still fails.
 
@@ -92,7 +95,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `pprog_ast`, `pprog_at`, `import_merge`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_dir`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
 
 ## 3. Codegen support: names, literals, float classification
 
@@ -295,10 +298,12 @@ directory unless the assembler refused a line (then the assembly is kept and nam
 the caller named is written whole or not at all (`write_named` for text, which writes a device
 or a file whose directory takes no new file in place, as before), and a failed write or a
 directory in the output's place fails the build. `src_stem` names the directory and a private
-binary after the source file. On a Linux host the build goes through `build_native_linux`
+binary after the source file, and `read_source` reads the source every command is given: one it
+cannot read (missing, a directory) is `error: cannot read <path>` before anything is written,
+where it used to compile as an empty program. On a Linux host the build goes through `build_native_linux`
 instead. `trim` and `strip_trailing_ws` tidy shell results.
 
-Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_in`, `build_native_linux`, `scratch_dir`, `scratch_done`, `src_stem`, `write_named`, `trim`, `strip_trailing_ws`.
+Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_in`, `build_native_linux`, `scratch_dir`, `scratch_done`, `src_stem`, `read_source`, `write_named`, `trim`, `strip_trailing_ws`.
 
 ## 14. Test harness: the suite
 
@@ -308,8 +313,10 @@ run, and judged by `judge_test`: a program that prints nothing asserts on its ex
 a program that prints asserts on its whole stdout and must not have died by signal.
 `run_env` runs a case under an environment variable (the arena, the collector's stress
 knob). The functions named driver_ test the compiler as a command: that `run` hands back the
-program's exit code, that a bare `self` refuses, that `rail types` infers, that an import
-diamond builds once, that a `run` without `--out-prefix` is private and leaves nothing. A test
+program's exit code, that `rail types` infers, that an import diamond builds once, that a `run`
+without `--out-prefix` is private and leaves nothing, that the driver refuses an invocation it
+does not understand and names the fix. A probe a broken driver would turn into a suite run or a
+self-compile runs a link to the compiler (`probe_dir`) from a directory with no `tools/`. A test
 program writes its data beside its own binary; the suite keeps its other files and its probe
 prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
 `runner_judges_evidence` tests the judge itself.
@@ -321,20 +328,19 @@ with a case missing. `tools/verify/tour_check.rail` compares that literal with e
 smoke run. Also here, between the infer tests and the dump: `compile_file`, the plain
 `./rail_native file.rail` driver, and `infer_dump_files` behind `rail infer`.
 
-Defined here: `driver_run_returns_exit_code`, `driver_self_refuses_small_arena`, `driver_import_diamond`, `run_test`, `judge_test`, `get_test_result`, `run_env`, `runner_judges_evidence`, `run_infer_test`, `compile_file`, `infer_dump_files`, `run_tests_quick`, `run_tests`.
+Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_out_prefix_misplaced`, `driver_import_diamond`, `run_test`, `judge_test`, `get_test_result`, `run_env`, `runner_judges_evidence`, `run_infer_test`, `compile_file`, `infer_dump_files`, `run_tests_quick`, `run_tests`.
 
 ## 15. Self-compile
 
-`self_compile` reads `tools/compile.rail`, compiles it through `compile_program`, and links
-it from a private copy of its assembly to `/tmp/rail_self`, or to the `--out-prefix` (the
-assembly beside it, `.s`). It refuses, with exit 2, below `rail_self_min_mb`
-(2000 MB): under that the compiler's own source no longer fits the arena's bump window and
-a self-compile that takes seconds runs for hours. The seed does not depend on the arena;
-what the arena changes is time and peak memory. The fixed point is the proof:
-`cmp rail_native /tmp/rail_self` is silent, and CI rebuilds the committed seed at 3000 MB
-on a machine this house does not own.
+`self_compile` reads `tools/compile.rail` from the current directory, else from beside the
+compiler (`compiler_dir`), compiles it through `compile_program`, and links it from a private
+copy of its assembly to `/tmp/rail_self`, or to the `--out-prefix` (the assembly beside it,
+`.s`). It needs no arena setting: until 2026-12-11 it refused below 2000 MB, a floor from before
+the arena grew in place. The seed does not depend on the arena; what the arena changes is time
+and peak memory. The fixed point is the proof: `cmp rail_native /tmp/rail_self` is silent, and
+CI rebuilds the committed seed on a machine this house does not own.
 
-Defined here: `rail_self_min_mb`, `rail_link_arena_mb`, `self_compile`.
+Defined here: `self_compile`.
 
 ## 16. Command dispatch: run, parse-check, linux, generate, packages
 
@@ -345,14 +351,15 @@ it removes when the program exits, before the sentinel (a killed rail_native lea
 to die by SIGPIPE on that write).
 `dispatch_parse_check` parses without compiling. `build_linux` rewrites the macOS assembly
 into GNU syntax for an ELF cross-link (the Linux ARM64 target; `compile_linux` is the
-command); `ld_named` links to a temporary beside the output and tells a link that failed from
+command), with `tools/linux_libc.s` found by `tools_file` (`tools/` here, beside the compiler, then
+`~/tools`; found nowhere, the build says where it looked); `ld_named` links to a temporary beside the output and tells a link that failed from
 an output that cannot be written. `generate_code` asks a local model for a program and
 compiles what comes back.
 `dispatch_get`, `dispatch_pkg` and `dispatch_packages` are the package manager over
 a project's rail.toml. `guards_unsupported` refuses a program with match guards for the x86 back end,
 which compiles an arm without its guard.
 
-Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_report`, `dispatch_parse_check`, `build_linux`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_packages`.
+Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_packages`.
 
 ## 17. x86_64 backend: Linux, System V AMD64 ABI, glibc-linked
 
@@ -367,21 +374,25 @@ Defined here: `x86_cg`, `x86_cg2`, `x86_cg_bi`, `x86_cg_arms`, `x86_compile_func
 
 ## 18. Main: the command line
 
-`parse_out_prefix` strips an optional `--out-prefix <path>`, which every command that writes
-a product honors (without it the products keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
+`argv_refused` reads the words first and refuses what `main` would not understand, naming the
+fix: an unknown option (with `rail_usage`, the text `--help`, `-h` and `help` print), and an
+`--out-prefix` with no path, with no command after it, or anywhere but first (the words after
+`run <file>` are the program's and are not read). `parse_out_prefix` strips the
+`--out-prefix <path>`, which every command that writes a product honors (without it the products
+keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
 `self`, `run`, `x86`, `linux`, `parse-check`, `get`, `pkg`, `packages`, `asm`, `types`,
-`infer`, `generate`, `deploy`, or a file name to compile. With no arguments it runs the
-suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;
+`infer`, `generate`, `deploy`, or a file name to compile; `test` runs only at the repository
+root (`suite_at_root`). With no arguments it runs the suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;
 `dispatch_deploy` cross-compiles for Linux and copies the binary over ssh.
 
-Defined here: `parse_out_prefix`, `main`, `dispatch_asm`, `dispatch_deploy`.
+Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `suite_at_root`, `main`, `dispatch_asm`, `dispatch_deploy`.
 
 ## The gates, and where each lives
 
 | Claim | Command | Where |
 |---|---|---|
 | Every case passes | `./rail_native test` (exit 0 iff N/N) | section 14; CI |
-| The seed is its own source's output | `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self` | section 15; CI at 3000 MB |
+| The seed is its own source's output | `./rail_native self && cmp rail_native /tmp/rail_self` | section 15; CI |
 | The runtime's source and the compiler's copy agree | `./rail_native run tools/gen_runtime.rail check` | `tools/gen_runtime.rail`; CI |
 | The seed format is derivable from its document | `bash tools/independence/seed_format_gate.sh` | `tools/independence/`; CI |
 | This tour cites what exists, in file order | `./rail_native run tools/verify/tour_check.rail` | `tools/verify/`; CI |

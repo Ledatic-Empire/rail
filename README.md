@@ -9,14 +9,14 @@
 itself to a byte-identical copy, so anyone can rebuild the published binary from source and
 confirm it is the same file. That matters because a result you cannot reproduce has to be taken
 on trust, while one a stranger can recompute to the same bits can be checked. One command does
-it: `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self`.
+it: `./rail_native self && cmp rail_native /tmp/rail_self`.
 
 <p align="center">
   <a href="#releases"><img src="https://img.shields.io/badge/v5.6.0-The%20numerics%20contract%2C%20the%20runtime%20as%20source%2C%20and%20every%20claim%20gated-ff5500?style=for-the-badge" alt="v5.6.0"></a>
 </p>
 
 <p align="center">
-  <a href="#check-the-claims"><img src="https://img.shields.io/badge/tests-385%2F385-brightgreen" alt="tests 385/385"></a>
+  <a href="#check-the-claims"><img src="https://img.shields.io/badge/tests-393%2F393-brightgreen" alt="tests 393/393"></a>
   <a href="#check-the-claims"><img src="https://img.shields.io/badge/self--hosting-fixed%20point-blue" alt="self-hosting"></a>
   <a href="#2-speaks-https-natively"><img src="https://img.shields.io/badge/HTTPS-pure%20Rail-ff5500" alt="pure-Rail HTTPS"></a>
   <a href="#how-it-works"><img src="https://img.shields.io/badge/GC-ARM64%20assembly-purple" alt="GC in ARM64 asm"></a>
@@ -47,8 +47,8 @@ is, so every CI run rebuilds the committed seed from source on a machine this pr
 and compares the bytes.
 
 ```
-RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self   # silent: the seed is what its source builds
-./rail_native test                                                        # 385/385 tests passed
+./rail_native self && cmp rail_native /tmp/rail_self   # silent: the seed is what its source builds
+./rail_native test                                     # 393/393 tests passed
 ```
 
 ### What the self-hosting is for
@@ -79,13 +79,14 @@ targets. Nothing to install: the seed binary is in the repo and needs no toolcha
 ```bash
 ./rail_native <file.rail>          # compile to /tmp/rail_out (in-process assembler, linker and signer)
 ./rail_native run <file.rail>      # compile and execute
-./rail_native test                 # the suite; the last line is 385/385 tests passed and the exit code says so
+./rail_native test                 # the suite; the last line is 393/393 tests passed and the exit code says so
 ./rail_native quick                # the 15-case smoke subset, a few seconds
-RAIL_ARENA_MB=6000 ./rail_native self   # self-compile to /tmp/rail_self; cmp it with rail_native
+./rail_native self                 # self-compile to /tmp/rail_self; cmp it with rail_native
 ./rail_native x86 <file.rail>      # cross-compile to Linux x86_64 assembly (/tmp/rail_x86.s)
 ./rail_native linux <file.rail>    # cross-compile to a Linux ARM64 ELF (/tmp/rail_linux)
 ./rail_native types <file.rail>    # the type checker's report
 ./rail_native run tools/repl.rail  # a REPL
+./rail_native --help               # every command (--out-prefix P, before the command, names the output)
 ```
 
 [`docs/getting-started.md`](docs/getting-started.md) walks the first program;
@@ -101,8 +102,8 @@ here or read them there.
 
 | Claim | Command | CI |
 |---|---|---|
-| The committed seed is what its source builds, and the build is a fixed point | `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self` | `test`: seed reproduced, then gen1 == gen2 |
-| The suite passes and the runner reports its own count | `./rail_native test` (385/385 tests passed, exit 0 only then) | `test` |
+| The committed seed is what its source builds, and the build is a fixed point | `./rail_native self && cmp rail_native /tmp/rail_self` | `test`: seed reproduced, then gen1 == gen2 |
+| The suite passes and the runner reports its own count | `./rail_native test` (393/393 tests passed, exit 0 only then) | `test` |
 | The documents cite what exists and quote the suite's count (this badge included) | `./rail_native run tools/verify/tour_check.rail` | `test` |
 | The status matrix's numbers are the tree's | `./rail_native run tools/verify/gen_status.rail && git diff docs/STATUS.md` | `test` |
 | Rail's doubles are C's doubles, bit for bit, on arm64 and on x86-64 | `bash tools/verify/numerics_vs_c/run_ci.sh arm64` | `numerics`, `numerics-x86` |
@@ -124,10 +125,10 @@ check proves and what it does not.
 ### 1. Compiles itself, byte-identical
 
 ```
-RAIL_ARENA_MB=6000 ./rail_native self    -- the compiler and the seven modules it imports become
+./rail_native self                       -- the compiler and the seven modules it imports become
 cmp rail_native /tmp/rail_self           --   an ARM64 Mach-O, and it is the committed one
 cp /tmp/rail_self ./rail_gen1            -- gen1 compiles the compiler again
-RAIL_ARENA_MB=6000 ./rail_gen1 self
+./rail_gen1 self
 cmp rail_gen1 /tmp/rail_self             -- and the output is identical: the fixed point
 ```
 
@@ -155,9 +156,9 @@ curl. The stdlib is 64 modules in all, and the crypto in it (SHA-256/384/512, HM
 ChaCha20-Poly1305, X25519, Ed25519, ECDSA P-256/P-384/P-521, RSA-PSS and PKCS1) is validated
 against RFC and NIST vectors in the suite. Not constant-time; see [Honest limits](#honest-limits).
 
-A program that imports the TLS stack is 26 files and 269 KB of source with its imports and
-compiles in 1.9 s at the default arena (2026-10-29; until that day the allocator's first-fit
-scan made it take minutes, and `RAIL_ARENA_MB=1500` was the workaround).
+A program that imports the TLS stack is 27 files and 288 KB of source with its imports and
+compiles in 3.4 s at the default arena (measured 2026-12-11; until 2026-10-29 the allocator's
+first-fit scan made it take minutes, and `RAIL_ARENA_MB=1500` was the workaround).
 [`examples/life_beacon.rail`](examples/life_beacon.rail) is the stack in one page (HTTPS, JSON, a
 SHA-256 chain, deterministic replay) and runs in CI.
 

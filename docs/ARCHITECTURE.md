@@ -45,7 +45,7 @@ Programs that sit beside the compiler and import down only: `tools/verify` (gate
 | New stdlib module | `stdlib/<name>.rail`, importing what it uses | `stdlib_alone.rail`, regenerate `docs/site/stdlib.md`, the module count moves in `docs/STATUS.md` |
 | Runtime routine | the `.s` file, then `tools/gen_runtime.rail` | bootstrap twice (`runtime/arm64/README.md`) |
 | New suite test | a driver test in `tools/compile.rail` | every count of the suite (README, CLAUDE.md, `tour_check`) moves with it |
-| Any change the compiler compiles into itself (its imports, `tools/v5`, `runtime/`) | the source | `RAIL_ARENA_MB=6000 ./rail_native self` twice, `cmp`, regenerate `docs/STATUS.md` in the same commit |
+| Any change the compiler compiles into itself (its imports, `tools/v5`, `runtime/`) | the source | `./rail_native self` twice, `cmp`, regenerate `docs/STATUS.md` in the same commit |
 | A gate or check | `tools/verify/`, shared helpers in `tools/verify/lib.rail` | plant a defect and see it fail before trusting it |
 
 ## Not decided here

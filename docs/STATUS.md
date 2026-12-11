@@ -8,13 +8,13 @@
 | Fact | Value | Verify it yourself |
 |---|---|---|
 | Release | v5.6.0 | `git describe --tags` |
-| Compiler | 9117 lines of Rail | `wc -l tools/compile.rail` |
-| Seed binary | 1222856 bytes | `wc -c rail_native` |
-| Seed sha256 | `18e581d54d683bedeec60d2d55c64a20adfb84c31410284752f8f12654bae432` | `shasum -a 256 rail_native` |
+| Compiler | 9345 lines of Rail | `wc -l tools/compile.rail` |
+| Seed binary | 1239288 bytes | `wc -c rail_native` |
+| Seed sha256 | `201f37c8c5cd01399051613d945b472a640817f236ea6cbf3f2fe30407eb106f` | `shasum -a 256 rail_native` |
 | Stdlib | 65 modules | `ls stdlib/*.rail \| wc -l` |
 | Non-Rail surface | 31 in-tree files | `SHIMS.md` |
 | Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |
-| Self-host | byte-identical fixed point | `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self` |
+| Self-host | byte-identical fixed point | `./rail_native self && cmp rail_native /tmp/rail_self` |
 
 ## Dependency boundary
 
@@ -35,7 +35,7 @@ ARM64 macOS (native) - Linux ARM64 - Linux x86_64. WebAssembly left on 2026-10-2
 ## Runtime environment
 
 Variables every compiled program reads at start (`runtime/arm64/data.s`, the one source): `RAIL_ARENA_MB` `RAIL_ARENA_TRACE` `RAIL_GC_STRESS`.
-`RAIL_ARENA_MB` sets where the first collection happens; `RAIL_GC_STRESS=N` forces one every Nth allocation.
+`RAIL_ARENA_MB` sets where the first collection happens (the arena grows past it; nothing needs it); `RAIL_GC_STRESS=N` forces one every Nth allocation.
 Other `RAIL_*` names in the tree belong to one tool each and are read by that tool only.
 
 ## Known surprising behaviors

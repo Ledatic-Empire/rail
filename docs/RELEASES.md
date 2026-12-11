@@ -92,11 +92,9 @@ ld to succeed.
 errno=2 path=runtime/llm.o`.
 
 **Stale since the in-process linker (v5.2.0):** the v5.5.0 attest ran with no
-`runtime/llm.o` present and linked fine. Only the as/ld fallback path
-(`RAIL_ARENA_MB < 5000` or `/tmp/.rail_force_as_ld`) still wants it:
-```bash
-mkdir -p runtime && cp ~/projects/rail/runtime/llm.o runtime/
-```
+`runtime/llm.o` present and linked fine. The as/ld fallback path that still wanted it (chosen by
+an arena under 5000 MB or `/tmp/.rail_force_as_ld`) went with Tier 3 step 6 (2026-10-21): every
+compile links in process and nothing reads `runtime/llm.o`.
 
 ### #4: Plasma beacon owns `/tmp/rail_out`
 

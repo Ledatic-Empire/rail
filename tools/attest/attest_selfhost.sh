@@ -40,25 +40,16 @@ src_sha=$(shasum -a 256 "$src"   | awk '{print $1}')
 pulse_start=$(get_pulse)
 echo "selfhost: commit=$short seed=${seed_sha:0:16} pulse_start=$pulse_start"
 
-# Since Tier 3 step 6 (2026-10-21) there is one link path and the seed is the
-# same at any arena from 2000 up (measured 2000 to 8000). Below 2000 the
-# compiler refuses: its own source thrashes there (this script once ran at the
-# 1 GB default and sat in that for hours). 6000 is the default the other
-# checkers (verify_reproducible.sh, the nightly witness) use.
-ARENA="${RAIL_ARENA_MB:-6000}"
-if [ "$ARENA" -lt 2000 ]; then
-  echo "selfhost: RAIL_ARENA_MB=$ARENA < 2000: the compiler refuses to self-compile there." >&2
-  echo "selfhost: Re-run with RAIL_ARENA_MB>=2000 (6000 is the default)." >&2
-  exit 2
-fi
-
-echo "  pass 1 ... (arena=${ARENA}MB)"
-RAIL_ARENA_MB="$ARENA" ./"$bin" self >"$dest/pass1.log" 2>&1
+# Since Tier 3 step 6 (2026-10-21) there is one link path, and the seed is the
+# same bytes at any arena; no setting is needed (a RAIL_ARENA_MB in the
+# environment is passed on).
+echo "  pass 1 ..."
+./"$bin" self >"$dest/pass1.log" 2>&1
 mv /tmp/rail_self "$dest/rail_self_1"
 pass1_sha=$(shasum -a 256 "$dest/rail_self_1" | awk '{print $1}')
 
 echo "  pass 2 ..."
-RAIL_ARENA_MB="$ARENA" ./"$dest/rail_self_1" self >"$dest/pass2.log" 2>&1
+./"$dest/rail_self_1" self >"$dest/pass2.log" 2>&1
 mv /tmp/rail_self "$dest/rail_self_2"
 pass2_sha=$(shasum -a 256 "$dest/rail_self_2" | awk '{print $1}')
 

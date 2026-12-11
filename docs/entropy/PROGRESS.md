@@ -15,8 +15,8 @@ Not pushed. A human opens and merges the PR.
 ## Gate (run after every batch)
 
 ```
-RAIL_ARENA_MB=4096 ./rail_native test                      # 323/323
-RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self
+./rail_native test                                          # every test passes
+./rail_native self && cmp rail_native /tmp/rail_self
 bash tools/verify/check.sh                                  # passed 8, failed 0
 ```
 

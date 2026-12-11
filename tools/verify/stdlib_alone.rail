@@ -13,7 +13,8 @@
 -- And a naming rule: top-level names are one flat space, so no name is defined in two modules
 -- (a `foreign` declaration may repeat: it declares, it does not define).
 -- Run from the repo root:  ./rail_native run tools/verify/stdlib_alone.rail
--- `shell` passes no environment through, so the arena setting is in the command.
+-- Each module is compiled at the default arena (until 2026-12-11 at RAIL_ARENA_MB=3000, which no
+-- longer changed anything).
 
 import "tools/verify/lib.rail"
 
@@ -36,7 +37,7 @@ check_module path =
   let src = cat ["/tmp/stdlib_alone_", name, ".rail"]
   let bin = cat ["/tmp/stdlib_alone_", name]
   let _ = write_file src (cat ["import \"", path, "\"\nmain = 0\n"])
-  let out = shell (cat ["RAIL_ARENA_MB=3000 ./rail_native --out-prefix ", bin, " ", src, " 2>&1; echo \"EXIT $?\""])
+  let out = shell (cat ["./rail_native --out-prefix ", bin, " ", src, " 2>&1; echo \"EXIT $?\""])
   let lines = split "\n" (rstrip_nl out)
   let _ = shell (cat ["rm -f ", src, " ", bin])
   if last_of lines == "EXIT 0" then 0

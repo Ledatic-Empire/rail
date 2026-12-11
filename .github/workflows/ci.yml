@@ -98,16 +98,17 @@ jobs:
         - name: Self-compile reproduces the committed seed (one link path)
           # Since Tier 3 step 6 every compile assembles, links and signs in process
           # (tools/v5/link_lib.rail); there is no as/ld path for CI to fall back to.
-          # The seed is byte-identical at any RAIL_ARENA_MB from 2000 up (measured
-          # 2026-10-21, 2000 to 8000); the arena sets the first collection and so
-          # the peak: 5.4 GB resident at 3000, 6.4 GB at 6000, 7.1 GB at 5000 and
-          # 7000, on a 7 GB runner. The first cmp is the plan's proof: a machine the
-          # house does not own rebuilds the seed from source; the second is the fixed point.
+          # No arena setting (until 2026-12-11 this ran at RAIL_ARENA_MB=3000; a bare self
+          # refused below 2000). The seed is the same bytes at any arena; the default gives the
+          # lowest peak (measured 2026-12-11 on a 24 GB Mac: 7.4 GB peak footprint unset, 9.1 GB
+          # at 3000 and at 6000; this runner is not measured). The first cmp is the plan's
+          # proof: a machine the house does not own rebuilds the seed from source; the second is
+          # the fixed point.
           run: |
-            RAIL_ARENA_MB=3000 ./rail_native self
+            ./rail_native self
             cmp /tmp/rail_self ./rail_native && echo "Seed reproduced: source -> committed rail_native"
             cp /tmp/rail_self ./rail_gen1
-            RAIL_ARENA_MB=3000 ./rail_gen1 self
+            ./rail_gen1 self
             cmp /tmp/rail_self ./rail_gen1 && echo "Fixed point: gen1 == gen2"
         - name: The seed format is derivable from its document (two writers, one cmp)
           # docs/SEED_FORMAT.md: the Rail linker and a Python writer written from the document

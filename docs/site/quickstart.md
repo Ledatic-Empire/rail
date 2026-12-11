@@ -38,7 +38,7 @@ hello, rail
 42
 ```
 
-`run` compiles into a directory of its own under `/tmp` (named for the program), executes the binary there and removes the directory when the program exits. The two `OK` lines are the assembler and linker; the three lines below are the program output (`"hello, rail"`, `factorial 10`, `double 21`).
+`run` compiles into a directory of its own under `/tmp` (named for the program), executes the binary there and removes the directory when the program exits. The `wrote` line and the `link: OK` line are the compiler's own assembler, linker and signer writing the binary; the three lines below are the program output (`"hello, rail"`, `factorial 10`, `double 21`).
 
 ## 3. Inspect the program
 
@@ -69,7 +69,7 @@ Ten lines including the comment. Functions are `name args = body`. `main` is the
 
 ```
 ... (long test log) ...
-385/385 tests passed
+393/393 tests passed
 ```
 
 The test suite covers parser, codegen, type inference, the runtime allocator, and the standard library. Every test should pass. Two suites at once share no file, so a short count is a failure: read the `FAIL` lines.
@@ -77,14 +77,14 @@ The test suite covers parser, codegen, type inference, the runtime allocator, an
 ## 5. Self-compile
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 ```
 
-The compiler compiles itself to `/tmp/rail_self`. The arena setting is required: below 2000 MB the compiler's own source thrashes, so a bare `self` refuses with exit 2. On a clean checkout the first cycle may differ — the seed's shipped runtime asm doesn't always match what its own source emits. Install gen1 and re-run to confirm convergence at gen2:
+The compiler compiles itself to `/tmp/rail_self` (`--out-prefix P` before `self` writes P instead). No setting is needed. After an edit to the compiler the first cycle may differ: the seed's shipped runtime asm doesn't always match what its own source emits. Install gen1 and re-run to confirm convergence at gen2:
 
 ```bash
 cp /tmp/rail_self ./rail_native
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 cmp rail_native /tmp/rail_self && echo "byte-identical"
 ```
 

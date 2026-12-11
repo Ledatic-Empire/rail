@@ -1650,8 +1650,8 @@ hm_count_params st sa fi nf np ns =
 hm_count_static sa fi i n acc = if i >= n then acc else if i >= 32 then acc else hm_count_static sa fi (i + 1) n (if arr_get sa (fi * 32 + i) > 0 then acc + 1 else acc)
 hm_count_results st sa fi nf nr nrs = if fi >= nf then (nr, nrs) else hm_count_results st sa (fi + 1) nf (nr + 1) (if hm_result_kind st sa fi > 0 then nrs + 1 else nrs)
 
-types_file path =
-  let src = read_file path
+-- `rail types`: the driver reads the file (and refuses one it cannot read) and hands the text here.
+types_src path src =
   let wdecls = pprog_at (tokenize src)
   let decls = ctor_values (at_strip_decls wdecls)
   let (st, pre) = hm_prepare (hm_new_store 0) decls
