@@ -41,7 +41,7 @@ parse_headers lines =
     let line = head lines
     if length line <= 1 then []
     else
-      let parts = split ": " line
+      let parts = str_split ": " line
       if length parts >= 2 then
         let name = head parts
         let value = join ": " (tail parts)

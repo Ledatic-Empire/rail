@@ -777,14 +777,18 @@ let result = map double (map triple [1, 2, 3])
 
 ## Known Limitations
 
-1. **`split` is single-character only**: `split "abc" s` splits on each of `a`, `b`, and `c` individually, not on the substring `"abc"`.
+1. **`split` reads only the first character of its delimiter**: a delimiter computed at run time splits at its first character, not on the substring. A string literal delimiter that is not one byte (`split "abc" s`, `split "" s`) is a compile error that names `str_split` or `chars`.
 
 2. **No partial application**: nested lambdas flatten into one multi-parameter closure, and
    a closure called with the wrong number of arguments is not checked (see Nested Lambdas).
 
 3. **Closure arity**: a lambda takes at most 15 parameters (x0..x14; x15 and x16 carry the
-   closure and its code). Captures are unlimited.
+   closure and its code), and a top-level function at most 18 on ARM64 (arguments travel in
+   registers and none is spilled to the stack). Past either it is a compile error. Captures are
+   unlimited.
 
 5. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
 
-6. **No module system**: `import` is textual inclusion. Name collisions are not checked.
+6. **No module system**: `import` is textual inclusion, and top-level names are one flat space.
+   A name defined twice with different bodies (by the program and an import, or by two imports)
+   is a compile error that names both files; two identical definitions are one.

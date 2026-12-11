@@ -226,7 +226,7 @@ chars ""       -- returns []
 
 ### `split`
 
-Split a string by delimiter characters.
+Split a string at a one-character delimiter.
 
 ```rail
 split "," "a,b,c"          -- returns ["a", "b", "c"]
@@ -234,13 +234,15 @@ split " " "hello world"    -- returns ["hello", "world"]
 split "\n" "line1\nline2"  -- returns ["line1", "line2"]
 ```
 
-**Important**: `split` takes a *single-character* delimiter. If you pass a multi-character string, only the **first** character is used; it is not a set of delimiters, and not a substring:
+**Important**: `split` reads only the **first** character of its delimiter; it is not a set of delimiters, and not a substring. A string literal delimiter that is not exactly one byte is a compile error (since 2026-12-11) that names the fix: `str_split` for a longer one, `chars` for the empty one. A delimiter computed at run time is not judged:
 
 ```rail
-split "ab" "xaybz"    -- uses only "a" -> ["x", "ybz"]   ("b" is NOT a delimiter)
+let d = "ab"
+split d "xaybz"       -- uses only "a" -> ["x", "ybz"]   ("b" is NOT a delimiter)
+split "ab" "xaybz"    -- compile error: write `str_split "ab" "xaybz"`
 ```
 
-This is the most common gotcha in Rail. For multi-character (substring) delimiters, use `str_split`.
+For multi-character (substring) delimiters, use `str_split`.
 
 ### `append` (strings)
 
@@ -454,6 +456,7 @@ f32_bits 1.0                -- 1065353216
 ### `to_int`, `float_to_int`, `int_to_float`
 
 `to_int x` and `float_to_int x` convert a float to an integer, truncating toward zero.
+`to_int "42"` is a type error that names `parse_int`, which reads an int from a string.
 `int_to_float n` is `to_float n`.
 
 ```rail

@@ -742,7 +742,7 @@ ptype ts =
   let (_, r2) = xp "eq" r
   let r3 = sn r2
   let (variants, r4) = pvariants r3 0
-  (DType name variants, r4)
+  (DType name variants "", r4)
 
 -- A variant is Variant ctor idx arity authmask fields (tools/ast.rail).
 pvariants ts idx =
@@ -842,19 +842,66 @@ ast_private_fn d = match d
 -- reporter would read against the importing file's positions (2026-11-24: an error in
 -- l11/moe_ink.rail was printed as l11/test_dot_ink.rail:1:107). Here each such error is
 -- rewritten to name the imported file and its own line and column, and re-anchored at
--- the import statement (p_outer) in the importing file.
+-- the import statement (p_outer) in the importing file: a declaration that did not parse,
+-- and since 2026-12-11 an error inside a function's body too (issue #197: it was printed at
+-- a line and column of the importing file).
 relocate_import_errs decls path positions ntoks p_outer =
   if decls == [] then []
   else
     let d = head decls
     let rest = relocate_import_errs (tail decls) path positions ntoks p_outer
     match d
-    | DErr m p ->
-      let rem = str_to_int p
-      let idx = if ntoks > rem then ntoks - rem else 0
-      let (ln, col) = list_nth positions idx
-      cons (DErr (cat ["in import ", path, ":", show ln, ":", show col, ": ", m]) p_outer) rest
+    | DErr m p -> cons (DErr (reloc_msg m p path positions ntoks) p_outer) rest
+    | DFn n ps b -> if nd_has_err b then cons (DFn n ps (reloc_errs b (path, positions, ntoks, p_outer))) rest else cons d rest
     | _ -> cons d rest
+reloc_msg m p path positions ntoks =
+  let rem = str_to_int p
+  let idx = if ntoks > rem then ntoks - rem else 0
+  let (ln, col) = list_nth positions idx
+  cat ["in import ", path, ":", show ln, ":", show col, ": ", m]
+nd_has_err n = match n
+  | NErr m p -> true
+  | NAt q x -> nd_has_err x
+  | NSrc f x -> nd_has_err x
+  | NOp o l r -> nd_has_err l || nd_has_err r
+  | NApp f a -> nd_has_err f || nd_has_err a
+  | NLam p b -> nd_has_err b
+  | NList es -> nds_have_err es
+  | NTup es -> nds_have_err es
+  | NLet x v b -> nd_has_err v || nd_has_err b
+  | NLetTup xs v b -> nd_has_err v || nd_has_err b
+  | NIf c t e -> nd_has_err c || nd_has_err t || nd_has_err e
+  | NMatch s arms -> nd_has_err s || arms_have_err arms
+  | _ -> false
+nds_have_err ns = if ns == [] then false else nd_has_err (head ns) || nds_have_err (tail ns)
+arms_have_err arms = if arms == [] then false else arm_has_err (head arms) || arms_have_err (tail arms)
+arm_has_err a = match a
+  | Arm c bs b g -> nd_has_err b || guard_has_err g
+guard_has_err g = match g
+  | NoGuard -> false
+  | Guard n -> nd_has_err n
+-- cx is (path, positions, ntoks, p_outer)
+reloc_errs n cx = match n
+  | NErr m p -> let (path, positions, ntoks, p_outer) = cx in NErr (reloc_msg m p path positions ntoks) p_outer
+  | NAt q x -> NAt q (reloc_errs x cx)
+  | NSrc f x -> NSrc f (reloc_errs x cx)
+  | NOp o l r -> NOp o (reloc_errs l cx) (reloc_errs r cx)
+  | NApp f a -> NApp (reloc_errs f cx) (reloc_errs a cx)
+  | NLam p b -> NLam p (reloc_errs b cx)
+  | NList es -> NList (reloc_errs_l es cx)
+  | NTup es -> NTup (reloc_errs_l es cx)
+  | NLet x v b -> NLet x (reloc_errs v cx) (reloc_errs b cx)
+  | NLetTup xs v b -> NLetTup xs (reloc_errs v cx) (reloc_errs b cx)
+  | NIf c t e -> NIf (reloc_errs c cx) (reloc_errs t cx) (reloc_errs e cx)
+  | NMatch s arms -> NMatch (reloc_errs s cx) (reloc_errs_arms arms cx)
+  | _ -> n
+reloc_errs_l ns cx = if ns == [] then [] else cons (reloc_errs (head ns) cx) (reloc_errs_l (tail ns) cx)
+reloc_errs_arms arms cx = if arms == [] then [] else cons (reloc_errs_arm (head arms) cx) (reloc_errs_arms (tail arms) cx)
+reloc_errs_arm a cx = match a
+  | Arm c bs b g -> Arm c bs (reloc_errs b cx) (reloc_errs_guard g cx)
+reloc_errs_guard g cx = match g
+  | NoGuard -> NoGuard
+  | Guard n -> Guard (reloc_errs n cx)
 
 -- `import m as M`: the module's fns are renamed M_<name>
 prefix_decls_ast pfx decls =
@@ -883,7 +930,7 @@ pdcl ts =
         else "int"
       else "int"
       let r4 = if ct r2 == "ar" then ad (ad r2) else r2
-      (DForeign name arity ret_kind, r4)
+      (DForeign name arity ret_kind "", r4)
     else (DErr (cat ["expected decl, got kw '", cv ts2, "' (", show (length ts2), " toks left)"]) (show (length ts2)), ts2)
   else if ct ts2 == "id" then
     let n = cv ts2
@@ -907,15 +954,18 @@ gen_compile_time desc =
     let gen_toks = tokenize code2
     pprog_ast gen_toks
 
+-- The model's answer is the text of the response's "content" field: after `"content":"` and up to
+-- the `"},"` that closes the message (str_split: until 2026-12-11 these were split calls, which
+-- read only a delimiter's first character, so the "answer" was the response's first quoted word).
 gen_call_llm desc =
   let escaped = esc_json desc
   let req = cat ["{\"model\":\"local\",\"messages\":[{\"role\":\"user\",\"content\":\"Write Rail: ", escaped, ". Code only.\"}],\"max_tokens\":1024}"]
   let _ = write_file "/tmp/rail_gen_req.json" req
   let _ = shell "curl -s --connect-timeout 2 http://localhost:8080/v1/chat/completions -d @/tmp/rail_gen_req.json -H 'Content-Type: application/json' -o /tmp/rail_gen_resp.json"
   let raw = read_file "/tmp/rail_gen_resp.json"
-  let parts = split "\"content\":\"" raw
+  let parts = str_split "\"content\":\"" raw
   let after = if length parts >= 2 then head (tail parts) else ""
-  let code = head (split "\"},\"" after)
+  let code = head (str_split "\"},\"" after)
   let _ = write_file "/tmp/rail_gen_code.rail" code
   code
 
@@ -1221,8 +1271,8 @@ pprog_pin ts pin =
           let (imp_src, perr) = pin_read pin "b" name path
           if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
           else
-          let imp_toks = tokenize imp_src
-          let imp_decls = at_src_decls path (filter_exports_ast (pprog_pin imp_toks pin))
+          let (imp_toks, imp_pos) = tokenize_with_pos imp_src
+          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_pin imp_toks pin)) path imp_pos (length imp_toks) (show (length r2)))
           -- Check for "as Name" qualifier
           let r3 = sn r2
           if ct r3 == "id" then
@@ -1280,60 +1330,88 @@ decl_dup_in d n bucket =
   if bucket == [] then false
   else if decl_nm (head bucket) == n && decl_key (head bucket) == decl_key d then true
   else decl_dup_in d n (tail bucket)
--- A top-level name the program defines that an import also defines replaces the import's
--- definition everywhere, the import's own callers included; until 2026-10-29 nothing said so
--- (a program's hex_digit broke sha256 and sha512 through hex_to_bytes). The program's names are
--- read off its source text (a line that begins with an identifier and carries `=` is a
--- definition); a name the merged declarations hold more than once is reported (import_merge
--- has already dropped exact duplicates, so two holders are two different bodies).
-warn_shadowed src fname decls =
-  let idx = decl_index decls (arr_new asm_nbuckets [])
-  warn_shadowed_lines (split "\n" src) fname idx 0
-warn_shadowed_lines lines fname idx n =
-  if lines == [] then n
+-- A name defined twice is refused (2026-12-11). An import's declarations are spliced into one
+-- flat list with the program's, and of two definitions of one name the arity pass took the
+-- first while the type gate and the assembler took the last; nothing refused (a program's
+-- hex_digit replaced the one stdlib/bytes.rail gives sha256). Until a name belongs to
+-- its module, a function, value, foreign function or constructor that two declarations define
+-- differently is an error that names both places, wherever the two come from: the program, an
+-- import, two imports. Two identical declarations are one definition (import_merge drops the
+-- second where they meet across an import, a diamond or the `cat` idiom, and dedup_decls
+-- anywhere else). This replaced warn_shadowed, a WARNING that read definitions off the main
+-- file's text, so `n= 7` and a collision between two imports were never seen. dup_defs reads
+-- the declarations as parsed (an imported function's body carries its file in NSrc, a type or
+-- a foreign declaration in its last field) and returns the number of names refused; keys are
+-- computed only when two declarations share a name. A function's line is where its body starts.
+dup_defs wdecls fname = dup_defs_go wdecls fname (arr_new asm_nbuckets []) 0
+dup_defs_go ds fname idx n =
+  if ds == [] then n
+  else dup_defs_go (tail ds) fname idx (n + dup_def (head ds) fname idx)
+dup_def d fname idx = match d
+  | DFn nm ps b -> dup_enter nm d (dup_fn_file b fname) (at_pos b / 4096) "" idx
+  | DForeign nm a r f -> dup_enter nm d (dup_file f fname) 0 "as a foreign function " idx
+  | DType tn vs f -> dup_ctors vs d (dup_file f fname) (cat ["as a constructor of type ", tn, " "]) idx
+  | _ -> 0
+dup_ctors vs d file what idx = if vs == [] then 0 else dup_enter (variant_name (head vs)) d file 0 what idx + dup_ctors (tail vs) d file what idx
+dup_fn_file b fname = match b
+  | NSrc f x -> f
+  | _ -> fname
+dup_file f fname = if f == "" then fname else f
+dup_enter nm d file ln what idx =
+  let b = asm_hash_str nm
+  let bucket = arr_get idx b
+  let same = dup_named nm bucket
+  if same == [] then
+    let _ = arr_set idx b (cons (nm, d, file, ln, what) bucket)
+    0
+  else if dup_identical (decl_key d) same then 0
   else
-    let nm = src_def_name (head lines)
-    let k = if nm == "" then 0 else count_named nm (arr_get idx (asm_hash_str nm))
-    let _ = if k > 1 then print (cat ["  WARNING: '", nm, "' is defined in ", fname, " and by an import (or twice in ", fname, "); the later definition replaces the other everywhere, the import's own callers included"]) else 0
-    warn_shadowed_lines (tail lines) fname idx (if k > 1 then n + 1 else n)
-count_named nm bucket =
-  if bucket == [] then 0
-  else (if decl_nm (head bucket) == nm then 1 else 0) + count_named nm (tail bucket)
--- the identifier a top-level definition line begins with: a lowercase letter or underscore at
--- column 0, identifier characters, a space, and a ` = ` or a trailing ` =` on the line; not
--- import, type or foreign; "" for any other line
-src_def_name line =
-  let cs = chars line
-  if cs == [] then ""
+    let (_, d0, file0, ln0, what0) = head same
+    let _ = print (cat [dup_at file ln, ": error: '", nm, "' is defined twice, differently: ", what, "here and ", what0, "at ", dup_at file0 ln0, "; rename one of them (a program that wants its own version of an imported name must not import the other)"])
+    1
+dup_named nm bucket =
+  if bucket == [] then []
   else
-    let k = char_to_int (head cs)
-    if (k >= 97 && k <= 122) || k == 95 then
-      let (nm, rest) = lead_ident cs []
-      if nm == "import" || nm == "type" || nm == "foreign" then ""
-      else if rest == [] then ""
-      else if head rest == " " && (str_contains " = " line || (length line >= 2 && str_sub line (length line - 2) 2 == " =")) then nm
-      else ""
-    else ""
-lead_ident cs acc =
-  if cs == [] then (join "" (reverse acc), [])
+    let (n, d, f, l, w) = head bucket
+    if n == nm then cons (head bucket) (dup_named nm (tail bucket)) else dup_named nm (tail bucket)
+dup_identical k same =
+  if same == [] then false
   else
-    let k = char_to_int (head cs)
-    if (k >= 97 && k <= 122) || (k >= 65 && k <= 90) || (k >= 48 && k <= 57) || k == 95 || k == 39 then lead_ident (tail cs) (cons (head cs) acc)
-    else (join "" (reverse acc), cs)
+    let (n, d, f, l, w) = head same
+    if decl_key d == k then true else dup_identical k (tail same)
+dup_at file ln = if ln > 0 then cat [file, ":", show ln] else file
+-- Two identical declarations of one name are one definition: the later is dropped here, as
+-- import_merge drops one imported twice, so the assembler (which refuses a label defined twice)
+-- sees it once. That is an identical copy in one file, or a program's copy of an imported
+-- definition written above the import.
+dedup_decls ds = dedup_go ds (arr_new asm_nbuckets [])
+dedup_go ds idx =
+  if ds == [] then []
+  else
+    let d = head ds
+    let n = decl_nm d
+    if n == "" then cons d (dedup_go (tail ds) idx)
+    else
+      let b = asm_hash_str n
+      let bucket = arr_get idx b
+      if decl_dup_in d n bucket then dedup_go (tail ds) idx
+      else
+        let _ = arr_set idx b (cons d bucket)
+        cons d (dedup_go (tail ds) idx)
 
 -- the name a declaration defines ("" for a parse error, which is never merged away)
 decl_nm d = match d
   | DFn n ps b -> n
-  | DType n vs -> n
-  | DForeign n a r -> n
+  | DType n vs f -> n
+  | DForeign n a r f -> n
   | DLink l s -> cat ["#link:", l]
   | DGradMark g -> cat ["#grad:", g]
   | DErr m p -> ""
 -- a string two declarations share only when they are the same declaration
 decl_key d = match d
   | DFn n ps b -> cat ["F", n, "(", join " " ps, ")", ast_key b]
-  | DType n vs -> cat ["T", n, variants_key vs]
-  | DForeign n a r -> cat ["X", n, "/", show a, "/", r]
+  | DType n vs f -> cat ["T", n, variants_key vs]
+  | DForeign n a r f -> cat ["X", n, "/", show a, "/", r]
   | DLink l s -> cat ["L", l]
   | DGradMark g -> cat ["G", g]
   | DErr m p -> cat ["E", m, p]
@@ -3455,7 +3533,7 @@ foreign_float_ret_markers decls =
   if decls == [] then []
   else ffr_decl (head decls) (foreign_float_ret_markers (tail decls))
 ffr_decl d rest = match d
-  | DForeign n ar rk -> if rk == "float" then cons (cat [".float_ret.", n], 1) rest else rest
+  | DForeign n ar rk f -> if rk == "float" then cons (cat [".float_ret.", n], 1) rest else rest
   | _ -> rest
 
 decls_have_foreign_float decls =
@@ -3463,7 +3541,7 @@ decls_have_foreign_float decls =
   else if decl_float_foreign (head decls) then true
   else decls_have_foreign_float (tail decls)
 decl_float_foreign d = match d
-  | DForeign n ar rk -> rk == "float"
+  | DForeign n ar rk f -> rk == "float"
   | _ -> false
 
 -- .prog_float is the head entry of the arity map, so this is O(1).
@@ -3532,12 +3610,12 @@ get_arities_go decls base =
     let n = decl_ctor_count d
     get_arities_decl d base (get_arities_go (tail decls) (base + n))
 decl_ctor_count d = match d
-  | DType n variants -> length variants
+  | DType n variants f -> length variants
   | _ -> 0
 get_arities_decl d base rest = match d
-  | DType n variants -> append (ctor_arities variants base) rest
+  | DType n variants f -> append (ctor_arities variants base) rest
   -- 1000=int, 2000=str (strdup-wrapped), 3000=float, 4000=raw ptr
-  | DForeign nm arity ret -> cons (nm, (if ret == "str" then 2000 else if ret == "float" then 3000 else if ret == "ptr" then 4000 else 1000) + arity) rest
+  | DForeign nm arity ret f -> cons (nm, (if ret == "str" then 2000 else if ret == "float" then 3000 else if ret == "ptr" then 4000 else 1000) + arity) rest
   | DFn nm ps b -> cons (nm, length ps) rest
   | DLink l s -> cons (l, 0) rest
   | DGradMark g -> cons (g, 0) rest
@@ -3556,7 +3634,7 @@ ctor_tables_asm decls =
   cat ["\n.section __DATA,__data\n.p2align 3\n.global _rail_ctor_count\n_rail_ctor_count:\n    .quad ", show (length cs), "\n.global _rail_ctor_arity\n_rail_ctor_arity:\n", ctor_arity_quads cs, ".global _rail_ctor_name\n_rail_ctor_name:\n", ctor_name_quads cs 0, ctor_name_strs cs 0]
 ctor_list decls = if decls == [] then [] else append (decl_ctors (head decls)) (ctor_list (tail decls))
 decl_ctors d = match d
-  | DType n variants -> pat_variant_arities variants
+  | DType n variants f -> pat_variant_arities variants
   | _ -> []
 ctor_arity_quads cs = if cs == [] then "    .quad 0\n" else ctor_arity_quads_go cs
 ctor_arity_quads_go cs =
@@ -3605,7 +3683,7 @@ collect_auth_types decls =
   if decls == [] then []
   else append (auth_type_of (head decls)) (collect_auth_types (tail decls))
 auth_type_of d = match d
-  | DType nm vs -> if variants_have_auth vs then [(nm, vs)] else []
+  | DType nm vs f -> if variants_have_auth vs then [(nm, vs)] else []
   | _ -> []
 
 -- field bind names f0, f1, ... f(n-1) for a ctor of the given arity
@@ -5398,7 +5476,7 @@ build_ctor_siblings decls =
   if length decls == 0 then []
   else append (ctor_siblings_of (head decls)) (build_ctor_siblings (tail decls))
 ctor_siblings_of d = match d
-  | DType n variants -> tag_siblings variants (get_ctor_names variants)
+  | DType n variants f -> tag_siblings variants (get_ctor_names variants)
   | _ -> []
 variant_name v = match v
   | Variant c idx ar mask fs -> c
@@ -5514,7 +5592,7 @@ pat_ctor_table decls =
   if decls == [] then []
   else append (pat_ctors_of (head decls)) (pat_ctor_table (tail decls))
 pat_ctors_of d = match d
-  | DType n vs -> pat_variant_arities vs
+  | DType n vs f -> pat_variant_arities vs
   | _ -> []
 pat_variant_arities vs = if vs == [] then [] else cons (variant_name (head vs), variant_arity (head vs)) (pat_variant_arities (tail vs))
 pat_ctor_arity c tbl =
@@ -5709,7 +5787,6 @@ compile_program_with_file src fname pin =
   let ntoks = length toks
   let wdecls = pprog_pin toks pin
   let decls = inject_grad_fns (at_strip_decls wdecls)
-  let _ = warn_shadowed src fname decls
   let errs = ce_decls decls
   let nerrs = report_errors errs positions ntoks fname + int_literals_out_of_range toks positions fname 0 + float_builtin_redefined decls fname + builtin_redefined decls fname
   if nerrs > 0 then
@@ -5743,7 +5820,7 @@ decls_use_name nm decls =
 -- is a compile error at its file, line and column. It runs on what the programmer wrote, before
 -- the optimizer and before any synthesized function joins the program. Returns the error count.
 type_gate wdecls fname =
-  let errs = hm_type_errors wdecls fname
+  let errs = hm_type_errors wdecls fname (call_first_names 0)
   if errs == [] then 0
   else
     let _ = hm_print_all "" errs
@@ -5776,13 +5853,19 @@ dyn_erase_decl d = match d
   | _ -> d
 
 compile_checked decls0 wdecls fname pin =
-  let decls = inject_parse_float decls0
+  let dup_errs = dup_defs wdecls fname
+  if dup_errs > 0 then
+    let _ = print (cat [show dup_errs, " duplicate definition(s) -- a name is defined once"])
+    ""
+  else
+  let decls = inject_parse_float (dedup_decls decls0)
   let td = opt_decls (ctor_values decls)
   let ar = get_arities td
   let siblings = build_ctor_siblings td
   let match_errs = check_exhaustiveness td siblings
   let arity_errs = check_arities td (append (arity_fn_names td) (builtin_arities 0))
   let pat_errs = check_patterns td
+  let wide_errs = wide_errors td
   if match_errs > 0 then
     let _ = print (cat [show match_errs, " non-exhaustive match error(s) -- add missing arms or wildcard _"])
     ""
@@ -5791,6 +5874,9 @@ compile_checked decls0 wdecls fname pin =
     ""
   else if pat_errs > 0 then
     let _ = print (cat [show pat_errs, " pattern error(s)"])
+    ""
+  else if wide_errs > 0 then
+    let _ = print (cat [show wide_errs, " argument-count error(s) -- ARM64 passes at most ", show arm64_max_args, " arguments to a function and ", show closure_max_args, " to a closure"])
     ""
   else
   let ty_errs = type_gate wdecls fname
@@ -5952,6 +6038,70 @@ check_arities decls fns =
       let bound = arity_binders bd ps
       arity_walk bd fns bound nm + check_arities (tail decls) fns
     else check_arities (tail decls) fns
+
+-- More arguments than ARM64 carries (2026-12-11). A call passes its arguments in x0 up and
+-- spills none to the stack: the 19th lands in x18, which macOS clears at a context switch (a
+-- false flag read true in 96 to 98 of 100 long rounds), and the 20th on in x19 and up, which
+-- hold the caller's own values (a loop that should print 5005 printed 1001). A closure call
+-- needs x15 for the closure, so a lambda or a call through a closure carries at most 15
+-- (a 16th linked a call to a symbol nothing defines, and the program died at load). Each is a
+-- compile error until the code generator spills arguments to the stack. Only the ARM64 paths
+-- come here; the x86-64 back end has its own convention. The walk keeps the names in scope,
+-- so a call is through a closure exactly when cg2 would call it so.
+arm64_max_args = 18
+closure_max_args = 15
+wide_errors decls =
+  if decls == [] then 0
+  else
+    let d = head decls
+    let rest = wide_errors (tail decls)
+    if decl_is_fn d then
+      let nm = decl_fn_name d
+      let ps = decl_fn_params d
+      let n = length ps
+      let here = if n > arm64_max_args then wide_report (cat ["'", nm, "' takes ", show n, " parameters; ARM64 passes at most ", show arm64_max_args, " arguments (the 19th would travel in x18, which macOS may clear at any context switch, the 20th on in x19 and up, which hold the caller's own values)"]) else 0
+      here + wide_walk (decl_fn_body d) ps nm + rest
+    else rest
+wide_report what =
+  let _ = print (cat ["  error: ", what, "; bundle the rest into a tuple or a list"])
+  1
+closure_limit_words _ = cat ["a closure carries at most ", show closure_max_args, " arguments on ARM64 (x15 holds the closure itself)"]
+wide_walk node scope fnm = match node
+  | NApp f a -> wide_app node scope fnm
+  | NLam p b -> wide_lam node scope fnm
+  | NLet x v b -> wide_walk v scope fnm + wide_walk b (cons x scope) fnm
+  | NLetTup xs v b -> wide_walk v scope fnm + wide_walk b (append xs scope) fnm
+  | NMatch s arms -> wide_walk s scope fnm + wide_arms arms scope fnm
+  | NOp o l r -> wide_walk l scope fnm + wide_walk r scope fnm
+  | NIf c t e -> wide_walk c scope fnm + wide_walk t scope fnm + wide_walk e scope fnm
+  | NList es -> wide_list es scope fnm
+  | NTup es -> wide_list es scope fnm
+  | _ -> 0
+wide_list ns scope fnm = if ns == [] then 0 else wide_walk (head ns) scope fnm + wide_list (tail ns) scope fnm
+wide_arms arms scope fnm =
+  if arms == [] then 0
+  else
+    let a = head arms
+    let sc = append (arm_binds a) scope
+    wide_guard (arm_guard a) sc fnm + wide_walk (arm_body a) sc fnm + wide_arms (tail arms) scope fnm
+wide_guard g scope fnm = match g
+  | NoGuard -> 0
+  | Guard n -> wide_walk n scope fnm
+wide_lam node scope fnm =
+  let (ps, body) = ast_lam_params node
+  let here = if length ps > closure_max_args then wide_report (cat ["in ", fnm, ": a lambda takes ", show (length ps), " parameters; ", closure_limit_words 0]) else 0
+  here + wide_walk body (append ps scope) fnm
+-- `(\a b -> ..) x y` with as many arguments as parameters is bound in place by cg2, not called
+wide_app node scope fnm =
+  let (callee, args) = ast_flat node
+  let n = length args
+  let hd = ast_app_fn node
+  let (lps, lbody) = ast_lam_params hd
+  let inlined = callee == "_expr" && nd_tag hd == "F" && length lps == n
+  let through = if inlined then false else if callee == "_expr" then true else is_in callee scope
+  let here = if n > closure_max_args && through then wide_report (cat ["in ", fnm, ": `", (if callee == "_expr" then "(..)" else callee), "` is called through a closure with ", show n, " arguments; ", closure_limit_words 0]) else 0
+  let inner = if callee != "_expr" then 0 else if inlined then wide_walk lbody (append lps scope) fnm else wide_walk hd scope fnm
+  here + wide_list args scope fnm + inner
 
 -- Both entry points (the test runner / self-compile here, the file driver
 -- via compile_program_with_file) share compile_checked, so a check added to
@@ -6249,12 +6399,14 @@ driver_asm_ranges _ =
                  else cat ["  FAIL: ", show (length bad), " of ", show (length rows), " rows: ", join "; " bad])
   ok
 
--- The REPL (tools/repl.rail) takes a comparison as an expression and keeps going.
+-- The REPL (tools/repl.rail) takes a comparison as an expression and keeps going, and a later
+-- definition of a name replaces the earlier one (2026-12-11: the compiler refuses a name defined
+-- twice, so the session drops the old definition before it adds the new).
 driver_repl_comparison sd =
   let _ = print "  --- repl_comparison_is_an_expression ---"
-  let got = shell (cat ["printf '3 == 3\\n1 + 1\\n:q\\n' | ./rail_native --out-prefix ", sd, "/repl_t305 run tools/repl.rail 2>&1 | grep -cE '^  (true|2)$'; rm -f ", sd, "/repl_t305*"])
-  let ok = trim got == "2"
-  let _ = print (if ok then "  PASS: true, then 2" else cat ["  FAIL: matched ", trim got, " of 2 lines"])
+  let got = shell (cat ["printf 'f x = x + 1\\nf x = x + 2\\nf 1\\n3 == 3\\n1 + 1\\n:q\\n' | ./rail_native --out-prefix ", sd, "/repl_t305 run tools/repl.rail 2>&1 | grep -E '^  (true|2|3|\\(defined\\))$' | tr '\\n' ','; rm -f ", sd, "/repl_t305*"])
+  let ok = got == "  (defined),  (defined),  3,  true,  2,"
+  let _ = print (if ok then "  PASS: f redefined, f 1 is 3, then true, then 2" else cat ["  FAIL: got ", got])
   ok
 
 -- `rail run` reports the program's exit code when the program's last output line has no
@@ -7376,21 +7528,119 @@ driver_import_resolution _ =
   let _ = print (if b then "  PASS: resolved beside the compiler from /tmp" else cat ["  FAIL: ", out])
   a && b
 
--- t270: a program that defines a name an import defines is told so (the definition replaces
--- the import's everywhere; a program's hex_digit broke sha256 on 2026-10-29); one that does not
--- is told nothing
-driver_shadow_warning _ =
-  let _ = print "  --- shadow_warning ---"
-  let path = cat [trim (shell "mktemp -u /tmp/rail_shadow_XXXXXX"), ".rail"]
-  let _ = write_file path "import \"stdlib/bytes.rail\"\nhex_digit n = 7\nmain = hex_digit 1\n"
-  let out = shell (cat ["./rail_native --out-prefix ", path, ".bin ", path, " 2>&1"])
-  let _ = write_file path "import \"stdlib/bytes.rail\"\nmy_digit n = 7\nmain = my_digit 1\n"
-  let out2 = shell (cat ["./rail_native --out-prefix ", path, ".bin ", path, " 2>&1"])
-  let _ = shell (cat ["rm -f ", path, " ", path, ".bin"])
-  let a = str_contains "WARNING: 'hex_digit' is defined in" out
-  let b = str_contains "WARNING" out2 == false
-  let _ = print (if a && b then "  PASS: hex_digit warned, my_digit silent" else cat ["  FAIL: ", out, "\n---\n", out2])
+-- t270: a name defined twice with different bodies is refused, naming both places and the fix
+-- (2026-12-11; since 2026-10-29 it was a WARNING read off the main file's text, and the
+-- program's definition replaced the import's everywhere: a program's hex_digit broke sha256);
+-- a program that defines its own name compiles and runs
+driver_dup_def_refused sd =
+  let _ = print "  --- dup_def_refused ---"
+  let p = cat [sd, "/dup_hex.rail"]
+  let _ = write_file p "import \"stdlib/bytes.rail\"\nhex_digit n = 7\nmain = hex_digit 1\n"
+  let out = shell (cat ["./rail_native --out-prefix ", sd, "/dup_hex ", p, " 2>&1; echo \"rc=$?;\""])
+  let q = cat [sd, "/dup_mine.rail"]
+  let _ = write_file q "import \"stdlib/bytes.rail\"\nmy_digit n = 7\nmain =\n  let _ = print (show (my_digit 1))\n  0\n"
+  let out2 = shell (cat ["./rail_native --out-prefix ", sd, "/dup_mine run ", q, " 2>&1; echo \"rc=$?;\""])
+  let a = str_contains (cat [p, ":2: error: 'hex_digit' is defined twice, differently: here and at stdlib/bytes.rail:"]) out && str_contains "; rename one of them (a program that wants its own version of an imported name must not import the other)" out && str_contains "rc=1;" out
+  let b = str_contains "7\nrc=0;" out2 && str_contains "defined twice" out2 == false
+  let _ = print (if a && b then "  PASS: hex_digit refused with both places, my_digit runs" else cat ["  FAIL: ", out, "\n---\n", out2])
   a && b
+
+-- `./rail_native <args>` from the repository: ok when its output holds every one of wants and it
+-- exits with rc
+drv_cmd name args wants rc =
+  let _ = print (cat ["  --- ", name, " ---"])
+  let out = shell (cat ["./rail_native ", args, " 2>&1; echo \"rc=$?;\""])
+  let ok = has_all wants out && str_contains (cat ["rc=", show rc, ";"]) out
+  let _ = print (if ok then cat ["  PASS: ", name] else cat ["  FAIL: ", out])
+  ok
+has_all ws s = if ws == [] then true else str_contains (head ws) s && has_all (tail ws) s
+
+-- t470 to t474: the duplicate check reads the declarations, not the text (`n= 7` was missed),
+-- sees two imports and two constructors collide, runs on every path, and keeps quiet on one
+-- definition written twice the same way
+driver_dup_spelling sd =
+  let p = cat [sd, "/dup_sp.rail"]
+  let _ = write_file p "import \"stdlib/bytes.rail\"\nhex_digit n= 7\nmain = hex_digit 1\n"
+  drv_cmd "dup_spelling_n_eq" (cat ["--out-prefix ", sd, "/dup_sp ", p]) [cat [p, ":2: error: 'hex_digit' is defined twice, differently"]] 1
+driver_dup_two_imports sd =
+  let a = cat [sd, "/dup_a.rail"]
+  let b = cat [sd, "/dup_b.rail"]
+  let p = cat [sd, "/dup_ab.rail"]
+  let _ = write_file a "helper x = x + 1\nfrom_a x = helper x\n"
+  let _ = write_file b "helper x = x + 2\nfrom_b x = helper x\n"
+  let _ = write_file p (cat ["import \"", a, "\"\nimport \"", b, "\"\nmain = from_a 1 + from_b 1\n"])
+  drv_cmd "dup_two_imports" (cat ["--out-prefix ", sd, "/dup_ab ", p]) [cat [b, ":1: error: 'helper' is defined twice, differently: here and at ", a, ":1; rename one of them"]] 1
+driver_dup_constructors sd =
+  let a = cat [sd, "/dup_c.rail"]
+  let p = cat [sd, "/dup_cp.rail"]
+  let _ = write_file a "type A = | Leaf | Node int\nsize t = match t\n  | Leaf -> 0\n  | Node n -> n\n"
+  let _ = write_file p (cat ["import \"", a, "\"\ntype B = | Leaf | Tip\nmain = size (Node 3)\n"])
+  drv_cmd "dup_constructors" (cat ["--out-prefix ", sd, "/dup_cp ", p]) [cat [p, ": error: 'Leaf' is defined twice, differently: as a constructor of type B here and as a constructor of type A at ", a, "; rename one of them"]] 1
+-- the file driver is t270; here run, x86, linux, and compile_program (the suite's and self's)
+driver_dup_every_path sd =
+  let _ = print "  --- dup_every_path ---"
+  let src = "import \"stdlib/bytes.rail\"\nhex_digit n = 7\nmain = hex_digit 1\n"
+  let p = cat [sd, "/dup_ep.rail"]
+  let _ = write_file p src
+  let want = cat [p, ":2: error: 'hex_digit' is defined twice"]
+  let r = shell (cat ["./rail_native --out-prefix ", sd, "/dup_ep run ", p, " 2>&1; echo \"rc=$?;\""])
+  let x = shell (cat ["./rail_native --out-prefix ", sd, "/dup_epx x86 ", p, " 2>&1; echo \"rc=$?;\""])
+  let l = shell (cat ["./rail_native --out-prefix ", sd, "/dup_epl linux ", p, " 2>&1; echo \"rc=$?;\""])
+  let ok_r = str_contains want r && str_contains "rc=1;" r
+  let ok_x = str_contains want x && str_contains "rc=1;" x
+  let ok_l = str_contains want l && str_contains "rc=1;" l
+  let ok_c = compile_program src == ""
+  let ok = ok_r && ok_x && ok_l && ok_c
+  let _ = print (if ok then "  PASS: refused by run, x86, linux and compile_program" else cat ["  FAIL: run ", show ok_r, " x86 ", show ok_x, " linux ", show ok_l, " compile_program ", show ok_c, "\n", r, x, l])
+  ok
+
+-- t475: the assembler refuses a label defined twice (issue #200: a linked .s whose .Lsh_done was
+-- also the runtime's took _rail_shell's branches, and the program died with a bus error), and a
+-- data label defined twice; the same file with labels of its own links and runs. A refused link
+-- keeps its assembly in /tmp under the source's stem, which names this suite: removed here.
+driver_asm_label_twice sd =
+  let _ = print "  --- asm_label_defined_twice ---"
+  let tag = last_of (split "/" sd)
+  let s1 = cat [sd, "/lbl_dup.s"]
+  let s2 = cat [sd, "/lbl_own.s"]
+  let s3 = cat [sd, "/lbl_data.s"]
+  let _ = write_file s1 ".text\n.p2align 2\n_lbl_pick:\n    cbz x0, .Lsh_done\n    mov x0, #7\n.Lsh_done:\n    ret\n"
+  let _ = write_file s2 ".text\n.p2align 2\n_lbl_pick:\n    cbz x0, .Llbl_done\n    mov x0, #7\n.Llbl_done:\n    ret\n"
+  let _ = write_file s3 ".data\n.p2align 3\n_lbl_tab:\n    .quad 1\n_lbl_tab:\n    .quad 2\n.text\n.p2align 2\n_lbl_pick:\n    mov x0, #7\n    ret\n"
+  let p1 = cat [sd, "/lbl_dup_", tag, ".rail"]
+  let p2 = cat [sd, "/lbl_own.rail"]
+  let p3 = cat [sd, "/lbl_data_", tag, ".rail"]
+  let _ = write_file p1 (cat ["link \"", s1, "\"\nforeign lbl_pick x\nmain =\n  let _ = print (show (lbl_pick 1))\n  0\n"])
+  let _ = write_file p2 (cat ["link \"", s2, "\"\nforeign lbl_pick x\nmain =\n  let _ = print (show (lbl_pick 1))\n  0\n"])
+  let _ = write_file p3 (cat ["link \"", s3, "\"\nforeign lbl_pick x\nmain =\n  let _ = print (show (lbl_pick 1))\n  0\n"])
+  let o1 = shell (cat ["./rail_native --out-prefix ", sd, "/lbl_dup run ", p1, " 2>&1; echo \"rc=$?;\""])
+  let o2 = shell (cat ["./rail_native --out-prefix ", sd, "/lbl_own run ", p2, " 2>&1; echo \"rc=$?;\""])
+  let o3 = shell (cat ["./rail_native --out-prefix ", sd, "/lbl_data run ", p3, " 2>&1; echo \"rc=$?;\""])
+  let _ = shell (cat ["rm -rf /tmp/rail_lbl_dup_", tag, "_* /tmp/rail_lbl_data_", tag, "_*"])
+  let a = str_contains "asm: label '.Lsh_done' is defined twice; a label is defined once (give a linked file's labels a prefix of their own" o1 && str_contains "rc=1;" o1
+  let b = str_contains "7\nrc=0;" o2
+  let c = str_contains "asm: label '_lbl_tab' is defined twice" o3 && str_contains "rc=1;" o3
+  let _ = print (if a && b && c then "  PASS: .Lsh_done and _lbl_tab refused by name, .Llbl_done runs" else cat ["  FAIL: ", o1, "\n---\n", o2, "\n---\n", o3])
+  a && b && c
+
+-- t466: the x86-64 back end keeps its own convention: a 20-parameter function is not refused there
+driver_x86_wide sd =
+  let p = cat [sd, "/x86_wide.rail"]
+  let _ = write_file p "f20 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 a20 = a1 + a20\nmain = f20 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4\n"
+  drv_cmd "x86_takes_20_parameters" (cat ["--out-prefix ", sd, "/x86_wide x86 ", p]) ["Assembly: "] 0
+
+-- t469: the names the type gate refuses to call through a local are the names codegen answers
+-- first: everything cg_bi dispatches on (builtin_call_names, which t287 holds to the dispatch) and
+-- every builtin the arity map carries ahead of the locals (builtin_foreign_arities)
+driver_call_first_names _ =
+  let _ = print "  --- call_first_names_whole ---"
+  let s = call_first_names 0
+  let missing = names_not_in (append (pair_keys builtin_foreign_arities) builtin_call_names) s
+  let ok = missing == [] && length s > 500
+  let _ = print (if ok then "  PASS: every name codegen answers by name is refused as a called local" else cat ["  FAIL: not in call_first_names: ", join " " missing])
+  ok
+pair_keys ps = if ps == [] then [] else let (k, v) = head ps in cons k (pair_keys (tail ps))
+names_not_in ns s = if ns == [] then [] else if str_contains (cat ["|", head ns, "|"]) s then names_not_in (tail ns) s else cons (head ns) (names_not_in (tail ns) s)
 
 -- t271: a frame past 4,095 bytes. A main with 600 `let`s needs a 4,816-byte frame; until
 -- 2026-10-29 `sub sp, sp, #4816` was assembled as `#720` (its low 12 bits), the locals
@@ -7462,6 +7712,22 @@ driver_import_error_names_its_file _ =
   let a = str_contains "top.rail:1:" out && str_contains "in import sub.rail:2:1: expected decl" out
   let b = str_contains "rc=1" out
   let _ = print (if a && b then "  PASS: the import's own file and line are named" else cat ["  FAIL: ", out])
+  a && b
+
+-- t477: so does a parse error inside an imported function's body, through a quoted import and a
+-- bare one (issue #197, 2026-12-11: it was printed at a line and column of the importing file)
+driver_import_body_error_names_its_file sd =
+  let _ = print "  --- import_body_error_names_its_file ---"
+  let dir = cat [sd, "/imp_body"]
+  let _ = shell (cat ["mkdir -p ", dir])
+  let _ = write_file (cat [dir, "/sub.rail"]) "good x = x + 1\nbad x =\n  let y = (x + )\n  y\n"
+  let _ = write_file (cat [dir, "/top.rail"]) "import \"sub.rail\"\nmain =\n  let _ = print (show (good 1))\n  0\n"
+  let _ = write_file (cat [dir, "/bare.rail"]) "import sub\nmain =\n  let _ = print (show (good 1))\n  0\n"
+  let out = shell (cat ["d=$(pwd); cd ", dir, " && \"$d/rail_native\" --out-prefix ", dir, "/top.bin top.rail 2>&1; echo rc=$?"])
+  let out2 = shell (cat ["d=$(pwd); cd ", dir, " && \"$d/rail_native\" --out-prefix ", dir, "/bare.bin bare.rail 2>&1; echo rc=$?"])
+  let a = str_contains "top.rail:1:" out && str_contains "error: in import sub.rail:3:16: unexpected 'rp'" out && str_contains "rc=1" out
+  let b = str_contains "bare.rail:1:" out2 && str_contains "error: in import sub.rail:3:16: unexpected 'rp'" out2 && str_contains "rc=1" out2
+  let _ = print (if a && b then "  PASS: the import's own file, line and column, through both imports" else cat ["  FAIL: ", out, "\n---\n", out2])
   a && b
 
 -- the type gate's errors carry the file the function was written in
@@ -8270,7 +8536,7 @@ run_tests _ =
   let t232 = run_test "fold_elem_in_container" "main =\n  let r = fold (\\a b -> a + length [b]) 0 (range 5)\n  let s = fold (\\a b -> a + (match b | _ -> 1)) 0 (range 4)\n  let t = fold (\\a b -> a + (let (p, q) = (b, 1) in q)) 0 (range 3)\n  let _ = print (show r)\n  let _ = print (show s)\n  let _ = print (show t)\n  0" "5\n4\n3"
   let t233 = driver_checks_subtrees 0
   let t269 = driver_import_resolution 0
-  let t270 = driver_shadow_warning 0
+  let t270 = driver_dup_def_refused sd
   let t271 = driver_big_frame 0
   let t272 = driver_undefined_call 0
   -- t273: write_file names the path on stderr and returns 1 when its fopen fails (it returned 0
@@ -8703,13 +8969,53 @@ run_tests _ =
   let s_inv = (if t445 then 1 else 0) + (if t446 then 1 else 0)
   let s_pin = (if t430 then 1 else 0) + (if t431 then 1 else 0) + (if t432 then 1 else 0) + (if t433 then 1 else 0) + (if t434 then 1 else 0) + (if t435 then 1 else 0) + (if t436 then 1 else 0) + (if t437 then 1 else 0) + (if t438 then 1 else 0) + (if t439 then 1 else 0) + (if t440 then 1 else 0) + (if t441 then 1 else 0) + (if t442 then 1 else 0) + (if t443 then 1 else 0) + (if t444 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
+  -- t460 to t476: traps become compiler messages (2026-12-11). Each refusal has its test and a
+  -- control that must stay quiet. split with a literal delimiter that is not one byte:
+  let t460 = driver_expect_error "split_long_delimiter_refused" "asm" "main =\n  let _ = print (show (split \"::\" \"a::b\"))\n  0\n" ":2:24: error: in main: `split \"::\" \"a::b\"`: split uses only the first character of its delimiter; write `str_split \"::\" \"a::b\"`"
+  let t461 = driver_expect_error "split_empty_delimiter_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (split \"\" s))\n  0\n" ":3:24: error: in main: `split \"\" s`: an empty delimiter never splits; for the characters of s write `chars s`"
+  -- t462: one byte, the four escapes included, and any delimiter computed at run time, as before
+  let t462 = run_test "split_one_byte_delimiters" "main =\n  let _ = print (show (split \"\\n\" \"a\\nb\"))\n  let _ = print (show (split \"\\t\" \"a\\tb\"))\n  let _ = print (show (split \"\\\\\" \"a\\\\b\"))\n  let _ = print (show (split \"\\\"\" \"a\\\"b\"))\n  let _ = print (show (split \",\" \"a,b\"))\n  let d = \"::\"\n  let _ = print (show (split d \"a::b\"))\n  0" "[a, b]\n[a, b]\n[a, b]\n[a, b]\n[a, b]\n[a, , b]"
+  -- t463, t464: more arguments than ARM64 carries: a function past 18, a lambda or a closure call past 15
+  let t463 = driver_expect_error "params_past_18_refused" "asm" "f19 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 = a1 + a19\nmain = f19 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4\n" "error: 'f19' takes 19 parameters; ARM64 passes at most 18 arguments (the 19th would travel in x18, which macOS may clear at any context switch, the 20th on in x19 and up, which hold the caller's own values); bundle the rest into a tuple or a list"
+  let t464a = driver_expect_error "lambda_past_15_refused" "asm" "main =\n  let f = \\a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 -> a1 + a16\n  f 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" "error: in main: a lambda takes 16 parameters; a closure carries at most 15 arguments on ARM64 (x15 holds the closure itself); bundle the rest into a tuple or a list"
+  let t464b = driver_expect_error "closure_call_past_15_refused" "asm" "f16 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 = a1 + a16\nmain =\n  let g = f16\n  g 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" "error: in main: `g` is called through a closure with 16 arguments; a closure carries at most 15"
+  let t464 = t464a && t464b
+  -- t465: at the limits it runs right: 18 arguments from a loop (the 20th overwrote the loop's
+  -- own x19), a 15-parameter lambda, a 16-parameter lambda applied in place (bound, not called)
+  let t465 = run_test "params_at_the_limits" "f18 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 = a1 + a18\ng i acc = if i > 1000 then acc else g (i + 1) (acc + f18 i 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4)\nmain =\n  let _ = print (show (g 1 0))\n  let h = \\a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 -> a1 + a15\n  let _ = print (show (h 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15))\n  let _ = print (show ((\\a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 -> a1 + a16) 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16))\n  0" "504500\n16\n17"
+  let t466 = driver_x86_wide sd
+  -- t467: a call to a local named like a builtin reaches the builtin: a parameter, a let, a lambda
+  -- parameter, a pattern variable, a float builtin's name
+  let t467a = driver_expect_error "local_param_called_like_builtin" "asm" "twice length x = length (length x)\ninc x = x + 1\nmain = twice inc 5\n" ":1:18: error: in twice: `length` is a local here, but a call by that name reaches the builtin `length`: a builtin answers a call by name before any local; rename the local"
+  let t467b = driver_expect_error "local_let_called_like_builtin" "asm" "main =\n  let head = \\xs -> 99\n  head [1, 2]\n" ":3:3: error: in main: `head` is a local here, but a call by that name reaches the builtin `head`"
+  let t467c = driver_expect_error "lambda_param_called_like_builtin" "asm" "inc x = x + 1\nmain = length (map (\\length -> length 3) [inc])\n" ":2:32: error: in main: `length` is a local here"
+  let t467d = driver_expect_error "pattern_var_called_like_builtin" "asm" "type W = | W v\nmain = match W (\\x -> x + 1)\n  | W show -> show 3\n" ":3:15: error: in main: `show` is a local here"
+  let t467e = driver_expect_error "local_called_like_float_builtin" "asm" "main =\n  let sqrt = \\v -> v + 1.0\n  to_int (sqrt 4.0)\n" ":3:11: error: in main: `sqrt` is a local here"
+  let t467 = t467a && t467b && t467c && t467d && t467e
+  -- t468: such a local used as a value is right, and the builtin is still called outside its scope
+  let t468 = run_test "local_named_like_builtin_as_value" "f length = length + 1\napply2 g x = g x\nk xs = if length xs > 2 then (let length = 7 in length + 1) else 0\nmain =\n  let head = 5\n  let _ = print (show (f 3 + head))\n  let g = \\x -> x * 2\n  let _ = print (show (apply2 g 4))\n  let _ = print (show (k [1, 2, 3]))\n  0" "9\n8\n8"
+  let t469 = driver_call_first_names 0
+  let t470 = driver_dup_spelling sd
+  let t471 = driver_dup_two_imports sd
+  let t472 = driver_dup_constructors sd
+  let t473 = driver_dup_every_path sd
+  -- t474: one definition written twice the same way is one definition: a copy in one file, and
+  -- the `cat` idiom beside the module that defines it
+  let t474 = run_test "dup_identical_is_one" "import \"stdlib/string.rail\"\ncat parts = join \"\" parts\nf x = x + 1\nf x = x + 1\nmain =\n  let _ = print (cat [\"a\", show (f 1)])\n  0" "a2"
+  let t475 = driver_asm_label_twice sd
+  -- t476: to_int on a string is refused as before, and the message names parse_int
+  let t476a = driver_expect_error "to_int_names_parse_int" "asm" "main = to_int \"42\"\n" ":1:8: error: in main: argument 1 of `to_int \"42\"` is str but float is expected; parse_int reads an int from a string"
+  let t476b = run_test "to_int_and_parse_int" "main =\n  let _ = print (show (to_int 2.5 + parse_int \"40\"))\n  0" "42"
+  let t476 = t476a && t476b
+  let t477 = driver_import_body_error_names_its_file sd
+  let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/442 tests passed"]
+  let summary = cat [show total, "/460 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -9104,6 +9410,7 @@ gen_system_prompt =
 gen_examples =
   cat ["Example 1:\nfact n = if n <= 1 then 1 else n * fact (n - 1)\nmain =\n  let _ = print (show (fact 10))\n  0\n\nExample 2:\nadd a b = a + b\nmain =\n  let _ = print (show (fold add 0 [1, 2, 3, 4, 5]))\n  0\n\nExample 3:\ntype Option = | Some x | None\nsafe_div a b = match b\n  | 0 -> None\n  | _ -> Some (a / b)\nmain = match (safe_div 10 2)\n  | Some x -> x\n  | None -> 0"]
 
+-- The answer is read out of the response as gen_call_llm reads it.
 gen_llm_call sys_msg user_msg =
   let escaped_sys = esc_json sys_msg
   let escaped_usr = esc_json user_msg
@@ -9111,9 +9418,9 @@ gen_llm_call sys_msg user_msg =
   let _ = write_file "/tmp/rail_gen_req.json" req
   let _ = shell "curl -s http://localhost:8080/v1/chat/completions -H 'Content-Type: application/json' -d @/tmp/rail_gen_req.json > /tmp/rail_gen_resp.json"
   let raw = read_file "/tmp/rail_gen_resp.json"
-  let parts = split "\"content\":\"" raw
+  let parts = str_split "\"content\":\"" raw
   let after = if length parts >= 2 then head (tail parts) else ""
-  let code = head (split "\"},\"" after)
+  let code = head (str_split "\"},\"" after)
   let _ = write_file "/tmp/rail_gen_code.rail" code
   code
 
@@ -9226,6 +9533,11 @@ float_builtin_names = ["sqrt", "sin", "cos", "tanh", "exp", "log", "pow", "fabs"
 -- looks for a function of the program, so `range a b = a + b` compiled and `range 1 2`
 -- printed [0]. The list is every name cg_bi, cg_bi2 and cg_bi3 test; t287 (driver_builtin_names_listed) compares the two.
 builtin_call_names = ["alloc_stats_snapshot", "append", "arena_mark", "arena_reset", "arr_get", "arr_len", "arr_new", "arr_set", "bit_and", "bit_or", "bit_xor", "byte_at", "byte_set", "cat", "channel", "char_from_int", "char_to_int", "chars", "cons", "dyn", "err_msg", "error", "f32_bits", "fabs", "fiber_await", "fiber_init", "fiber_yield", "filter", "float_arr_from_f32_file", "float_arr_get", "float_arr_len", "float_arr_new", "float_arr_set", "float_arr_to_f32_file", "float_to_int", "fma32", "fneg", "fold", "fsqrt", "head", "int_to_float", "is_error", "join", "join_thread", "length", "map", "mul_shr", "mutex_lock", "mutex_new", "mutex_unlock", "not", "parse_float", "parse_int", "print", "range", "rc_alloc", "rc_release", "rc_retain", "read_file", "read_file_bytes", "read_line", "recv", "reverse", "rotl", "rotr", "round32", "send", "shell", "shl", "show", "show_float", "show_float_exact", "shr", "spawn", "spawn_thread", "split", "str_contains", "str_find", "str_replace", "str_split", "str_sub", "tail", "to_float", "to_int", "try", "write_file"]
+
+-- The names a call reaches by name before any local: cg_bi dispatches on builtin_call_names, and
+-- the float builtins go through the arity map ahead of the locals. The type gate refuses a call
+-- to a local of one of these names (tools/types.rail, hm_call_traps; t467 holds the set whole).
+call_first_names _ = cat ["|", join "|" builtin_call_names, "|", join "|" float_builtin_names, "|"]
 
 builtin_redefined decls path =
   if length decls == 0 then 0
@@ -10513,9 +10825,8 @@ compile_x86 prefix path =
   let ntoks = length toks
   let wdecls = pprog_pin toks pin
   let decls = at_strip_decls wdecls
-  let _ = warn_shadowed src path decls
   let errs = ce_decls decls
-  let nerrs0 = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path
+  let nerrs0 = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path + dup_defs wdecls path
   let nerrs = if nerrs0 > 0 then nerrs0 else type_gate wdecls path
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
@@ -10526,7 +10837,7 @@ compile_x86 prefix path =
       let _ = print (cat ["  x86: cannot find x86_rt.s (looked in tools/ here and in ", compiler_dir 0, "/tools/); nothing written"])
       1
     else
-    let asm0 = x86_compile_checked_x86 decls rt
+    let asm0 = x86_compile_checked_x86 (dedup_decls decls) rt
     let marked = x86_undefined_idents (filter (\l -> str_contains "call _RAIL_UNDEFINED_IDENT." l || str_contains "jmp _RAIL_UNDEFINED_IDENT." l) (split "\n" asm0)) []
     let nundef = x86_report_undefined asm0 marked path
     let asm = x86_resolve_runtime asm0 marked
@@ -10759,7 +11070,7 @@ main =
       if length a >= 3 then
         let p = head (tail (tail a))
         let (src, ok) = read_source p
-        if ok then types_src p src else 1
+        if ok then types_src p src (call_first_names 0) else 1
       else let _ = print "Usage: rail types <file.rail>"
       1
     else if cmd == "infer" then

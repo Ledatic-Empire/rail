@@ -199,6 +199,22 @@ lk_needs_sqlite imports =
   else if lk_sym_is_sqlite (head imports) then 1
   else lk_needs_sqlite (tail imports)
 -- The names behind the compiler's `_RAIL_UNDEFINED_IDENT.<name>` markers, in order.
+-- the data and bss symbols defined twice, or defined as a text label as well
+lk_dup_syms syms textlabels idx acc =
+  if syms == [] then reverse acc
+  else
+    let (n, s, o) = head syms
+    let b = asm_hash_str n
+    let bucket = arr_get idx b
+    let twice = asm_scan_bucket n bucket >= 0 || asm_lookup n textlabels >= 0
+    let _ = arr_set idx b (cons (n, o) bucket)
+    lk_dup_syms (tail syms) textlabels idx (if twice then cons n acc else acc)
+lk_report_dups names =
+  if names == [] then 0
+  else
+    let _ = print (cat ["  asm: label '", head names, "' is defined twice; a label is defined once (give a linked file's labels a prefix of their own, as .Lmyfile_ for myfile.s)"])
+    lk_report_dups (tail names)
+
 lk_undefined_idents imports acc =
   if imports == [] then reverse acc
   else
@@ -863,6 +879,16 @@ lk_link_file_via hex_path src_path out_path =
   if undef != [] then
     let _ = print (cat ["  link: refused, undefined identifier(s): ", join ", " undef])
     0 - 1
+  else
+  -- A label defined twice is refused by name (2026-12-11): the lookup took the newest, so a
+  -- linked .s that reused a runtime label (`.Lsh_done`, issue #200) redirected the runtime's
+  -- branches and the program died with a bus error. Text labels (asm_insert), data and bss
+  -- symbols, and a symbol defined in both.
+  let dups = append (asm_dup_labels textlabels) (lk_dup_syms syms textlabels (arr_new asm_nbuckets []) [])
+  if dups != [] then
+    let _ = lk_report_dups dups
+    let _ = print (cat ["  link: refused, ", src_path, " defines ", show (length dups), " label(s) twice (named above)"])
+    0 - 2
   else
   let n_imp = length imports
   let nx = lk_needs_sqlite imports

@@ -125,7 +125,7 @@ hm_fn_count st = hm_int st 6
 hm_ctor_count st = hm_int st 7
 
 hm_new_store _ =
-  let st = Store (arr_new hm_cap TNone) (arr_new hm_cap []) (arr_new 12 0) (arr_new 4 "") (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 (hm_no_forces 0)) (arr_new 1 (DErr "" "")) (arr_new 1 TNone) (arr_new hm_cap 0)
+  let st = Store (arr_new hm_cap TNone) (arr_new hm_cap []) (arr_new 12 0) (arr_new 5 "") (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 []) (arr_new 1 (hm_no_forces 0)) (arr_new 1 (DErr "" "")) (arr_new 1 TNone) (arr_new hm_cap 0)
   let _ = hm_reset st
   st
 hm_reset st =
@@ -776,6 +776,7 @@ hm_app st env cx node =
   let (fname, args) = ast_flat node
   let ats = hm_infer_l st env cx args
   let _ = hm_lost_write st env cx node fname args
+  let _ = hm_call_traps st env node fname args
   let r = hm_app_ty st env cx node fname args ats k
   if hm_forced_site st k then TDyn else r
 -- A function with no parameters is evaluated again at every use (`g = arr_new 4 0` is a new array
@@ -797,6 +798,47 @@ hm_lost_write st env cx node fname args =
           if hm_head x == "fn" && hm_tys x == [] then hm_err st (cat ["`", hm_ast node, "` writes into a new value: `", v, "` is a function with no parameters, evaluated again at every use, so the write is lost; make it once (`let a = ", v, "`) and pass it"])
           else 0
     | _ -> 0
+-- Two calls the code generator decides by name, refused here (2026-12-11).
+-- A local (a parameter, a let, a lambda parameter, a pattern variable) named like a builtin and
+-- called reaches the builtin: cg_bi answers a call by name before it looks at the locals, while
+-- this checker types the call as the local (`twice length x = length (length x)` gave 0 for
+-- `twice inc 5`, not 7). Slot 4 of the name array holds the names the code generator answers
+-- first, as "|head|tail|..|" (the gate passes them in); send and recv are answered first only
+-- at the counts cg_bi takes. Using such a local as a value is right and stays accepted.
+-- split with a literal delimiter that is not one byte: the runtime reads the delimiter's first
+-- byte (runtime/arm64/closure.s, tools/x86_rt.s), so `split "::" s` split at ':' and
+-- `split "" s` never split. The decoded literal is judged ("\n" is one byte); a delimiter
+-- computed at run time is not.
+hm_call_traps st env node fname args =
+  if fname == "_expr" then 0
+  else if hm_found (hm_local fname env) then
+    if hm_answered_first st fname (length args) then hm_err st (cat ["`", fname, "` is a local here, but a call by that name reaches the builtin `", fname, "`: a builtin answers a call by name before any local; rename the local"])
+    else 0
+  else if fname == "split" then hm_split_delim st args
+  else 0
+hm_answered_first st n nargs =
+  if n == "send" then nargs == 2
+  else if n == "recv" then nargs == 1
+  else str_contains (cat ["|", n, "|"]) (arr_get (hm_name_a st) 4)
+hm_split_delim st args =
+  if args == [] then 0
+  else match at_peel (head args)
+    | NStr d ->
+      let s = if length args >= 2 then hm_ast_paren (head (tail args)) 2 else "s"
+      if d == "" then hm_err st (cat ["`split \"\" ", s, "`: an empty delimiter never splits; for the characters of ", s, " write `chars ", s, "`"])
+      -- one byte: nothing at index 1 (not `length d == 1`: _rail_length reads a one-byte string
+      -- built at run time whose byte is 9 and whose next seven are zero as a tagged string, and
+      -- the lexer builds "\t" so)
+      else if str_sub d 1 1 == "" then 0
+      else hm_err st (cat ["`split ", hm_quote d, " ", s, "`: split uses only the first character of its delimiter; write `str_split ", hm_quote d, " ", s, "`"])
+    | _ -> 0
+-- a string as a Rail literal, for a message
+hm_quote s = cat ["\"", join "" (map hm_esc_ch (chars s)), "\""]
+hm_esc_ch c = if c == "\"" then "\\\"" else if c == "\\" then "\\\\" else if c == "\n" then "\\n" else if c == "\t" then "\\t" else if c == char_from_int 13 then "\\r" else c
+-- `to_int "42"` is refused (to_int takes a float); the message says what reads an int from a string
+hm_arg_hint st node a =
+  let (f, xs) = ast_flat node
+  if f == "to_int" && hm_head (hm_prune st a) == "str" then "; parse_int reads an int from a string" else ""
 hm_app_ty st env cx node fname args ats k =
   if fname == ".expr" then
     let ft = hm_infer st env cx (ast_app_fn node)
@@ -893,7 +935,7 @@ hm_call st ft ats node ck cf k =
 hm_args st ps phs ats node i ck cf k =
   if ps == [] then 0
   else
-    let _ = if hm_unify st (head ps) (head ats) then 0 else if hm_promotes st (head phs) (head ps) (head ats) then 0 else hm_err st (cat ["argument ", show i, " of `", hm_ast node, "` is ", hm_arg_clash st (head ps) (head ats)])
+    let _ = if hm_unify st (head ps) (head ats) then 0 else if hm_promotes st (head phs) (head ps) (head ats) then 0 else hm_err st (cat ["argument ", show i, " of `", hm_ast node, "` is ", hm_arg_clash st (head ps) (head ats), hm_arg_hint st node (head ats)])
     let _ = hm_record_flow st (Flow ck cf k (i - 1) (head ps) (head ats) (hm_int st 5))
     hm_args st (tail ps) (tail phs) (tail ats) node (i + 1) ck cf k
 -- "<given> but <wanted> is expected"; when the parameter is a variable that had to be a number,
@@ -1182,7 +1224,7 @@ hm_ctors decls =
   hm_ctors_go decls names (hm_np_table decls names []) [] 0
 hm_ty_names decls acc = if decls == [] then acc else hm_ty_names (tail decls) (hm_ty_name (head decls) acc)
 hm_ty_name d acc = match d
-  | DType n vs -> cons n acc
+  | DType n vs f -> cons n acc
   | _ -> acc
 -- a type's parameters: the placeholder names among its fields, in order of first appearance.
 -- A placeholder is a lowercase name that is neither a base type nor a declared one.
@@ -1202,7 +1244,7 @@ hm_is_placeholder t names =
 -- (type name, how many parameters): at most 32, the variables below hm_base
 hm_np_table decls names acc = if decls == [] then acc else hm_np_table (tail decls) names (hm_np_decl (head decls) names acc)
 hm_np_decl d names acc = match d
-  | DType n vs -> let k = length (hm_ty_params vs names []) in cons (n, if k > hm_base then hm_base else k) acc
+  | DType n vs f -> let k = length (hm_ty_params vs names []) in cons (n, if k > hm_base then hm_base else k) acc
   | _ -> acc
 hm_ctors_go decls names nps acc ci =
   if decls == [] then acc
@@ -1210,7 +1252,7 @@ hm_ctors_go decls names nps acc ci =
     let (acc2, ci2) = hm_decl_ctors (head decls) names nps acc ci
     hm_ctors_go (tail decls) names nps acc2 ci2
 hm_decl_ctors d names nps acc ci = match d
-  | DType n vs -> hm_ctor_list n vs names nps (hm_ty_params vs names []) acc ci
+  | DType n vs f -> hm_ctor_list n vs names nps (hm_ty_params vs names []) acc ci
   | _ -> (acc, ci)
 hm_ctor_list tyname vs names nps params acc ci =
   if vs == [] then (acc, ci)
@@ -1242,7 +1284,7 @@ hm_pos x xs i = if xs == [] then 0 - 1 else if head xs == x then i else hm_pos x
 -- a field that names a type nothing declares (`| Node Tre int`): refused, not read as dyn
 hm_decl_errors decls names fname acc = if decls == [] then reverse acc else hm_decl_errors (tail decls) names fname (hm_decl_err (head decls) names fname acc)
 hm_decl_err d names fname acc = match d
-  | DType n vs -> hm_vs_errs vs names fname n acc
+  | DType n vs f -> hm_vs_errs vs names fname n acc
   | _ -> acc
 hm_vs_errs vs names fname tn acc = if vs == [] then acc else hm_vs_errs (tail vs) names fname tn (hm_v_errs (head vs) names fname tn acc)
 hm_v_errs v names fname tn acc = match v
@@ -1258,7 +1300,7 @@ hm_foreign decls acc =
   if decls == [] then acc
   else hm_foreign (tail decls) (hm_foreign_decl (head decls) acc)
 hm_foreign_decl d acc = match d
-  | DForeign n ar rk -> cons (n, Forall [] (TFn (if rk == "float" then hm_float_n ar else hm_dyn_n ar) (hm_foreign_ret rk)) (0 - 1)) acc
+  | DForeign n ar rk f -> cons (n, Forall [] (TFn (if rk == "float" then hm_float_n ar else hm_dyn_n ar) (hm_foreign_ret rk)) (0 - 1)) acc
   | _ -> acc
 -- codegen converts every argument of a float-returning foreign call to a double
 hm_foreign_ret rk = if rk == "str" then TStr else if rk == "float" then TFloat else if rk == "ptr" then TPtr else TInt
@@ -1653,7 +1695,7 @@ hm_count_results st sa fi nf nr nrs = if fi >= nf then (nr, nrs) else hm_count_r
 -- `rail types`: the driver reads the file (and refuses one it cannot read) and hands the text here.
 -- What the parse refused (an import found nowhere, a declaration it could not read) is said at its
 -- line and column, as a compile says it, and the exit is 1 (until 2026-12-11 types dropped it).
-types_src path src =
+types_src path src firsts =
   let (toks, positions) = tokenize_with_pos src
   let wdecls = pprog_at toks
   let sdecls = at_strip_decls wdecls
@@ -1664,7 +1706,7 @@ types_src path src =
   let _ = print (cat ["--- ", path, " ---"])
   let nparse = report_errors (ce_decls sdecls) positions (length toks) path
   let (k, ns) = hm_report st fns genv 0 0
-  let errs = hm_type_errors wdecls path
+  let errs = hm_type_errors wdecls path firsts
   let _ = print (cat ["functions: ", show k, ", fully static: ", show ns, ", type errors: ", show (length errs), ", heterogeneous literals: ", show (hm_int st 1)])
   let _ = hm_print_all "" errs
   let _ = print (hm_codegen_summary (opt_decls (inject_auth_fns (inject_grad_fns decls))))
@@ -1675,9 +1717,11 @@ hm_print_all pre xs = if xs == [] then 0 else let _ = print (cat [pre, head xs])
 -- The type errors of a program, each placed at file:line:col: every clash between two concrete
 -- types that the first round of inference finds (later rounds run with slots forced to dyn,
 -- which would hide them). decls is the program as parsed, positions included (pprog_at);
--- fname is the file its own functions are reported in.
-hm_type_errors decls fname =
+-- fname is the file its own functions are reported in; firsts, the names the code generator
+-- answers by name before any local ("|head|tail|..|", hm_call_traps).
+hm_type_errors decls fname firsts =
   let (st, pre) = hm_prepare (hm_new_store 0) decls
   let _ = arr_set (hm_name_a st) 2 fname
+  let _ = arr_set (hm_name_a st) 4 firsts
   let _ = hm_round st pre
   append (hm_decl_errors decls (hm_ty_names decls []) fname []) (reverse (hm_errors st))

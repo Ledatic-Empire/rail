@@ -27,7 +27,7 @@ poll_node name host token =
 
 -- Parse nodes.json and poll each
 poll_all nodes_str token =
-  let entries = split "},{" nodes_str
+  let entries = str_split "},{" nodes_str
   poll_all_acc entries token []
 
 poll_all_acc entries token results =

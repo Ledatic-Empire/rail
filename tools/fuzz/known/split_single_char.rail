@@ -1,4 +1,8 @@
+-- split reads only the first character of its delimiter. A literal delimiter that is not one byte
+-- is a compile error since 2026-12-11 (write str_split); a delimiter computed at run time still
+-- splits at its first character, which is what this case pins.
 main =
   let _ = print (show (length (split "," "a,b,c")))
-  let _ = print (show (length (split ", " "a, b")))
+  let d = ", "
+  let _ = print (show (length (split d "a, b")))
   0

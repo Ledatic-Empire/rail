@@ -36,7 +36,7 @@ repl_loop dir defs n =
     repl_loop dir new_defs n
   else if str_sub line 0 4 == "let " then
     -- `let x = 5` is kept as the top-level definition `x = 5`
-    let new_defs = join "\n" [defs, str_sub line 4 (length line - 4)]
+    let new_defs = repl_define defs (str_sub line 4 (length line - 4))
     if defs_compile dir new_defs then
       let _ = print "  (defined)"
       repl_loop dir new_defs n
@@ -47,7 +47,7 @@ repl_loop dir defs n =
     -- Classify: definition (a bare = outside a string) or expression
     let is_def = is_definition line
     if is_def then
-      let new_defs = join "\n" [defs, line]
+      let new_defs = repl_define defs line
       if defs_compile dir new_defs then
         let _ = print "  (defined)"
         repl_loop dir new_defs n
@@ -61,6 +61,37 @@ repl_loop dir defs n =
       let result = shell (cat ["./rail_native run ", dir, "/expr.rail 2>&1"])
       let _ = print_result result
       repl_loop dir defs (n + 1)
+
+-- A later definition of a name replaces the earlier one (2026-12-11): the compiler refuses a name
+-- defined twice, so the session drops the old definition (its first line and the indented lines
+-- under it) before it adds the new one.
+repl_define defs line =
+  let key = def_key line
+  let kept = if key == "" then defs else join "\n" (drop_def (str_split "\n" defs) key false)
+  join "\n" [kept, line]
+
+-- what a definition line defines: its leading name, or `type T` and `foreign f`; "" for a line
+-- that starts with a space (the body of the definition above it)
+def_key line =
+  let w = lead_word (chars line) ""
+  if w == "type" || w == "foreign" then cat [w, " ", lead_word (chars (trim_left (str_sub line (length w) (length line - length w)))) ""]
+  else w
+
+lead_word cs acc =
+  if length cs == 0 then acc
+  else if is_name_char (head cs) then lead_word (tail cs) (cat [acc, head cs])
+  else acc
+
+is_name_char c = c == "_" || c == "'" || str_contains c "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+drop_def lines key dropping =
+  if length lines == 0 then []
+  else
+    let l = head lines
+    let k = def_key l
+    if k == key then drop_def (tail lines) key true
+    else if dropping && k == "" && length l > 0 then drop_def (tail lines) key true
+    else cons l (drop_def (tail lines) key false)
 
 -- :load file.rail — read every line and append it to the session defs.
 -- Skips bare comments (`-- ...`) and the trailing `main = ...` if any
