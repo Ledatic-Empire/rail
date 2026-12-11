@@ -6133,10 +6133,10 @@ wide_app node scope fx =
   let n = length args
   let hd = ast_app_fn node
   let (lps, lbody) = ast_lam_params hd
-  let inlined = callee == "_expr" && nd_tag hd == "F" && length lps == n
-  let through = if inlined then false else if callee == "_expr" then true else is_in callee scope
-  let here = if n > closure_max_args && through then wide_report fx (cat ["in ", wide_fn fx, ": `", (if callee == "_expr" then "(..)" else callee), "` is called through a closure with ", show n, " arguments; ", closure_limit_words 0]) else 0
-  let inner = if callee != "_expr" then 0 else if inlined then wide_walk lbody (append lps scope) fx else wide_walk hd scope fx
+  let inlined = callee == ".expr" && nd_tag hd == "F" && length lps == n
+  let through = if inlined then false else if callee == ".expr" then true else is_in callee scope
+  let here = if n > closure_max_args && through then wide_report fx (cat ["in ", wide_fn fx, ": `", (if callee == ".expr" then "(..)" else callee), "` is called through a closure with ", show n, " arguments; ", closure_limit_words 0]) else 0
+  let inner = if callee != ".expr" then 0 else if inlined then wide_walk lbody (append lps scope) fx else wide_walk hd scope fx
   here + wide_list args scope fx + inner
 
 -- Both entry points (the test runner / self-compile here, the file driver
@@ -6350,15 +6350,22 @@ driver_types_fields _ =
   ok
 
 -- compile `src` with `./rail_native <cmd>` and expect it refused with `want` in the output
-driver_expect_error name cmd src want =
+driver_expect_error sd name cmd src want =
   let _ = print (cat ["  --- ", name, " ---"])
-  let path = cat [trim (shell "mktemp -u /tmp/rail_err_XXXXXX"), ".rail"]
-  let _ = write_file path src
-  let out = shell (cat ["./rail_native ", cmd, " ", path, " 2>&1; echo \"rc=$?\""])
-  let _ = shell (cat ["rm -f ", path])
+  let out = driver_error_out sd cmd src
   let ok = str_contains want out && str_contains "rc=1" out
   let _ = print (if ok then cat ["  PASS: ", want] else cat ["  FAIL: ", out])
   ok
+-- what `./rail_native <cmd>` prints for src, then "rc=" and its exit. The source and the output
+-- are in sd, the suite's own directory (t490): a case that compiles after all writes its .s
+-- there, not where every build without a prefix writes (until 2026-12-11 it did).
+driver_error_out sd cmd src =
+  let base = trim (shell (cat ["mktemp -u ", sd, "/err_XXXXXX"]))
+  let path = cat [base, ".rail"]
+  let _ = write_file path src
+  let out = shell (cat ["./rail_native --out-prefix ", base, "_out ", cmd, " ", path, " 2>&1; echo \"rc=$?\""])
+  let _ = shell (cat ["rm -f ", path])
+  out
 
 -- A program's output and exit code through the driver. run_test does not assert the exit code
 -- of a program that prints; this does, and `want` is a substring of everything it wrote.
@@ -7539,13 +7546,13 @@ driver_import_sentinel sd =
 
 -- each check walks every subtree: a match inside a list literal, the head of an application
 -- that is an expression, a guard (all skipped before 2026-09-23); and x86 refuses guards
-driver_checks_subtrees _ =
-  let a = driver_expect_error "nonexh_in_list" "asm" "type C = | R | G | B\nf c =\n  let xs = [match c\n    | R -> 1]\n  0\nmain = f R\n" "non-exhaustive match -- missing: G, B"
-  let b = driver_expect_error "arity_in_expr_head" "asm" "f a b c = a\nmain = (if 1 > 0 then f 1 2 else f) 1 2\n" "'f' takes 3 argument(s), called with 2"
-  let c = driver_expect_error "parse_error_in_guard" "asm" "f x = match x\n  | _ if (x + ) -> 1\n  | _ -> 2\nmain = f 3\n" "unexpected 'rp'"
-  let d = driver_expect_error "x86_refuses_guards" "x86" "f x = match x\n  | _ if x > 6 -> 1\n  | _ -> x\nmain = f 3\n" "match guards"
+driver_checks_subtrees sd =
+  let a = driver_expect_error sd "nonexh_in_list" "asm" "type C = | R | G | B\nf c =\n  let xs = [match c\n    | R -> 1]\n  0\nmain = f R\n" "non-exhaustive match -- missing: G, B"
+  let b = driver_expect_error sd "arity_in_expr_head" "asm" "f a b c = a\nmain = (if 1 > 0 then f 1 2 else f) 1 2\n" "'f' takes 3 argument(s), called with 2"
+  let c = driver_expect_error sd "parse_error_in_guard" "asm" "f x = match x\n  | _ if (x + ) -> 1\n  | _ -> 2\nmain = f 3\n" "unexpected 'rp'"
+  let d = driver_expect_error sd "x86_refuses_guards" "x86" "f x = match x\n  | _ if x > 6 -> 1\n  | _ -> x\nmain = f 3\n" "match guards"
   -- a function named like a libm float builtin would be compiled as the builtin (fuzz A3)
-  let e = driver_expect_error "float_builtin_name_refused" "asm" "pow a b = a * b\nmain =\n  let _ = print (pow 3 5)\n  0\n" "names a float builtin"
+  let e = driver_expect_error sd "float_builtin_name_refused" "asm" "pow a b = a * b\nmain =\n  let _ = print (pow 3 5)\n  0\n" "names a float builtin"
   a && b && c && d && e
 
 -- a pattern that names no declared constructor, or binds more fields than its constructor has,
@@ -7553,8 +7560,8 @@ driver_checks_subtrees _ =
 -- t269: a quoted import that no directory has is a compile error naming the path (it was a
 -- WARNING per undefined name and a crash at load); one missing from the current directory is
 -- found beside the compiler, so a program compiles from any directory (2026-10-29)
-driver_import_resolution _ =
-  let a = driver_expect_error "import_missing" "asm" "import \"stdlib/no_such_module.rail\"\nmain = 0\n" "cannot open import \"stdlib/no_such_module.rail\""
+driver_import_resolution sd =
+  let a = driver_expect_error sd "import_missing" "asm" "import \"stdlib/no_such_module.rail\"\nmain = 0\n" "cannot open import \"stdlib/no_such_module.rail\""
   let _ = print "  --- import_beside_compiler ---"
   let path = cat [trim (shell "mktemp -u /tmp/rail_imp_XXXXXX"), ".rail"]
   let _ = write_file path "import \"stdlib/float_hex.rail\"\nmain = let _ = print (show_float_hex 1.0) in 0\n"
@@ -7734,8 +7741,8 @@ driver_dotted_no_type_warning _ =
 
 -- t338: a user function named after a float builtin is refused at compile with its name (the lowbit
 -- branch of 2026-11-08 let `fabs x = ...` through to the linker, which had no encoding for fabs d0, d0)
-driver_fabs_user_fn_refused _ =
-  driver_expect_error "fabs_user_fn_refused" "asm" "fabs x = if x <. 0.0 then 0.0 -. x else x\nmain =\n  let _ = print (show_float (fabs (0.0 -. 2.5)))\n  0\n" "'fabs' names a float builtin"
+driver_fabs_user_fn_refused sd =
+  driver_expect_error sd "fabs_user_fn_refused" "asm" "fabs x = if x <. 0.0 then 0.0 -. x else x\nmain =\n  let _ = print (show_float (fabs (0.0 -. 2.5)))\n  0\n" "'fabs' names a float builtin"
 
 -- t339: a declaration-level parse error inside an imported file names that file and its own line
 -- (2026-11-24: it was reported at a position in the importing file, read off the wrong token list)
@@ -7850,6 +7857,53 @@ driver_poll_nodes_parses sd =
   let _ = print (if a && b then "  PASS: mini at 127.0.0.1:1 and pi at 127.0.0.1:2" else cat ["  FAIL: ", out, "\n--- curl was asked for:\n", asked])
   a && b
 
+-- t488: a function the compiler makes up has a '.' in its name, which no program can write
+-- (#grad's f.grad_elt here): when one of its labels is defined twice, the program is not said to
+-- define it; a linked file does (2026-12-11, since the compiler's own names took a '.')
+driver_fn_label_invented sd =
+  let _ = print "  --- fn_label_invented_twice ---"
+  let tag = last_of (split "/" sd)
+  let s = cat [sd, "/fli_", tag, ".s"]
+  let p = cat [sd, "/fli_", tag, ".rail"]
+  let _ = write_file s ".text\n.p2align 2\n_f.grad_elt:\n    ret\n"
+  let _ = write_file p (cat ["import \"stdlib/float_arr.rail\"\nlink \"", s, "\"\n#grad g\ng x = x *. x\n#grad f\nf xs = float_arr_map g xs\nmain =\n  let d = f__grad (float_arr_new 2 3.0)\n  let _ = print (show_float (float_arr_get d 0))\n  0\n"])
+  let o = shell (cat ["./rail_native --out-prefix ", sd, "/fli run ", p, " 2>&1; echo \"rc=$?;\""])
+  let _ = shell (cat ["rm -rf /tmp/rail_fli_", tag, "_*"])
+  let ok = str_contains "asm: '_f.grad_elt' is defined twice: `f.grad_elt` is a function the compiler makes up" o && str_contains "the program defines" o == false && str_contains "defines 1 name(s) twice" o && str_contains "rc=1;" o
+  let _ = print (if ok then "  PASS: f.grad_elt named as the compiler's own, one line" else cat ["  FAIL: ", o])
+  ok
+
+-- t489: one file linked under two spellings is carried once and still read through pin_read under
+-- each: pinned, the program links once and runs; with the second spelling's entry gone from
+-- rail.toml, the compile is refused as linked and not pinned and writes nothing (2026-12-11)
+driver_pin_link_two_spellings sd =
+  let _ = print "  --- pin_link_two_spellings ---"
+  let d = cat [sd, "/pl2"]
+  let _ = shell (cat ["mkdir -p ", d, " && cp tools/test/link_add3.s ", d, "/add3.s"])
+  let _ = write_file (cat [d, "/main.rail"]) "link \"add3.s\"\nlink \"./add3.s\"\nforeign add3 a b c\nmain =\n  let _ = print (show (add3 1 2 3))\n  0\n"
+  let a = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; echo \"pin=$?:$(grep -c 'add3.s\" = ' rail.toml)\"; RN --out-prefix o1 run main.rail 2>&1 | tail -1"])
+  let b = shell (cat [pin_in d, "grep -v '^\"./add3.s\" = ' rail.toml > t.toml && mv t.toml rail.toml; RN --out-prefix o2 main.rail > o.out 2>&1; echo \"rc=$?:$(grep -c '^main.rail: error: link \"./add3.s\" (read from ./add3.s) is linked but not pinned' o.out):$(ls o2 2>/dev/null | wc -l | tr -d ' ')\""])
+  let oka = a == "pin=0:2\n6\n"
+  let okb = b == "rc=1:1:0\n"
+  let _ = print (if oka then "  PASS: both spellings pinned, linked once, ran" else cat ["  FAIL: pinned: [", a, "]"])
+  let _ = print (if okb then "  PASS: the second spelling unpinned: refused, nothing written" else cat ["  FAIL: unpinned spelling: [", b, "]"])
+  oka && okb
+
+-- t490: driver_expect_error compiles each case with an --out-prefix in sd, the suite's own
+-- directory: a case that compiles after all (planted here: it prints) writes its .s there, not to
+-- /tmp/rail_out.s (asm) or /tmp/rail_x86.s (x86), which every build without a prefix shares
+-- (2026-12-11; until then a case that compiled wrote those)
+driver_expect_error_own_dir sd =
+  let _ = print "  --- expect_error_writes_in_its_own_directory ---"
+  let tok = cat ["planted_", last_of (split "/" sd)]
+  let src = cat ["main =\n  let _ = print \"", tok, "\"\n  0\n"]
+  let a = driver_error_out sd "asm" src
+  let x = driver_error_out sd "x86" src
+  let n = trim (shell (cat ["grep -l '", tok, "' ", sd, "/err_*_out.s 2>/dev/null | wc -l | tr -d ' '"]))
+  let ok = str_contains (cat ["asm: ", sd, "/err_"]) a && str_contains (cat ["Assembly: ", sd, "/err_"]) x && str_contains "rc=0" a && str_contains "rc=0" x && n == "2"
+  let _ = print (if ok then "  PASS: both compiled cases wrote their assembly in the suite's directory" else cat ["  FAIL: [", n, "] ", a, x])
+  ok
+
 -- the type gate's errors carry the file the function was written in
 driver_ty_import_names_its_file _ =
   let _ = print "  --- ty_import_names_its_file ---"
@@ -7877,9 +7931,9 @@ driver_ty_file_bytes _ =
   let _ = print (if ok then "  PASS: the file's bytes are read through fopen" else cat ["  FAIL: ", out])
   ok
 
-driver_pattern_errors _ =
-  let a = driver_expect_error "pattern_unknown_ctor" "asm" "type C = | Red | Green\nf c = match c\n  | Rde -> 1\n  | Green -> 2\nmain = f Red\n" "'Rde' in a pattern is not a declared constructor"
-  let b = driver_expect_error "pattern_extra_binds" "asm" "type O = | Some int | None\nf o = match o\n  | Some a b -> a\n  | None -> 0\nmain = f None\n" "pattern 'Some' binds 2 field(s); Some has 1"
+driver_pattern_errors sd =
+  let a = driver_expect_error sd "pattern_unknown_ctor" "asm" "type C = | Red | Green\nf c = match c\n  | Rde -> 1\n  | Green -> 2\nmain = f Red\n" "'Rde' in a pattern is not a declared constructor"
+  let b = driver_expect_error sd "pattern_extra_binds" "asm" "type O = | Some int | None\nf o = match o\n  | Some a b -> a\n  | None -> 0\nmain = f None\n" "pattern 'Some' binds 2 field(s); Some has 1"
   a && b
 
 -- a library imported along two paths is defined once: until 2026-09-23 a diamond defined it
@@ -8644,7 +8698,7 @@ run_tests _ =
   -- until then it was reported by `rail types` only and the field fell back to generic).
   let t225 = driver_types_fields 0
   let t226 = run_test "adt_typed_fields" "type Expr =\n  | Num int\n  | Add Expr Expr\n  | Neg Expr\n  | Many [Expr]\n  | Name str\neval e = match e\n  | Num n -> n\n  | Add a b -> eval a + eval b\n  | Neg x -> 0 - eval x\n  | Many xs -> sum_all xs 0\n  | Name s -> length s\nsum_all xs acc = if xs == [] then acc else sum_all (tail xs) (acc + eval (head xs))\nmain =\n  let _ = print (show (eval (Add (Num 2) (Neg (Num 5)))))\n  let _ = print (show (eval (Many [Num 1, Name \"abc\", Add (Num 10) (Num 20)])))\n  0" "-3\n34"
-  let t227 = driver_expect_error "adt_field_fed_other_type" "asm" "type Box = | Box int | Pair float str\nget b = match b\n  | Box v -> v + 1\n  | Pair f s -> 0\nmain =\n  let _ = print (show (get (Box 5)))\n  let _ = print (get (Box \"a\"))\n  0\n" ":7:23: error: in main: argument 1 of `Box \"a\"` is str but int is expected"
+  let t227 = driver_expect_error sd "adt_field_fed_other_type" "asm" "type Box = | Box int | Pair float str\nget b = match b\n  | Box v -> v + 1\n  | Pair f s -> 0\nmain =\n  let _ = print (show (get (Box 5)))\n  let _ = print (get (Box \"a\"))\n  0\n" ":7:23: error: in main: argument 1 of `Box \"a\"` is str but int is expected"
   -- t230..t233: defects found while typing the compiler (2026-09-23). t230: a guarded `_` arm
   -- was compiled as the last arm, so when its guard failed the arms after it never ran and the
   -- match gave 0 (docs/language-reference.md's own `classify` printed 0 for a negative).
@@ -8654,8 +8708,8 @@ run_tests _ =
   -- t232: the fold-over-range rewrite drops the element binding only when the body never uses
   -- it; the use check skipped lists, matches and tuple lets, and `b` came out unbound
   let t232 = run_test "fold_elem_in_container" "main =\n  let r = fold (\\a b -> a + length [b]) 0 (range 5)\n  let s = fold (\\a b -> a + (match b | _ -> 1)) 0 (range 4)\n  let t = fold (\\a b -> a + (let (p, q) = (b, 1) in q)) 0 (range 3)\n  let _ = print (show r)\n  let _ = print (show s)\n  let _ = print (show t)\n  0" "5\n4\n3"
-  let t233 = driver_checks_subtrees 0
-  let t269 = driver_import_resolution 0
+  let t233 = driver_checks_subtrees sd
+  let t269 = driver_import_resolution sd
   let t270 = driver_dup_def_refused sd
   let t271 = driver_big_frame 0
   let t272 = driver_undefined_call 0
@@ -8666,7 +8720,7 @@ run_tests _ =
   -- (link pragmas were parsed and dropped until 2026-11-04); a link no directory has is refused
   -- naming the path, and a "-l" link is still ignored
   let t274 = run_test "link_asm_foreign" "link \"tools/test/link_add3.s\"\nlink \"-lm\"\nforeign add3 a b c\nmain =\n  let _ = print (show (add3 1 2 3))\n  let _ = print (show (add3 (0 - 7) 100 (add3 1 1 1)))\n  0" "6\n96"
-  let t275 = driver_expect_error "link_missing" "asm" "link \"tools/test/no_such.s\"\nmain = 0\n" "cannot open link \"tools/test/no_such.s\""
+  let t275 = driver_expect_error sd "link_missing" "asm" "link \"tools/test/no_such.s\"\nmain = 0\n" "cannot open link \"tools/test/no_such.s\""
   -- t276: the scalar forms lowbit's kernels read a bf16 scale and round with (2026-11-04): ldrh
   -- post-index, lsl w #imm, fmov s<-w, fcvt d<-s, scvtf d<-w (the w form; the x form read a
   -- zero-extended negative as 2e13), each held to clang in tools/verify/neon_enc.cases
@@ -8689,7 +8743,7 @@ run_tests _ =
   -- undeclared constructor or extra binds are compile errors.
   let t238 = run_test "var_patterns" "type T = | A int | B\nside x = let _ = print \"eval\" in x\nf x = match side x\n  | 0 -> 10\n  | n if n > 100 -> n - 100\n  | n -> n * 2\ng t = match t\n  | B -> 0\n  | other -> 1\nmain =\n  let _ = print (show (f 0))\n  let _ = print (show (f 150))\n  let _ = print (show (f 7))\n  let _ = print (show (g (A 3) * 10 + g B))\n  0" "eval\n10\neval\n50\neval\n14\n10"
   let t239 = run_test "bool_patterns" "flag b = match b\n  | true -> \"on\"\n  | false -> \"off\"\nmain =\n  let _ = print (flag true)\n  let _ = print (flag false)\n  let _ = print (flag (1 > 2))\n  0" "on\noff\noff"
-  let t240 = driver_pattern_errors 0
+  let t240 = driver_pattern_errors sd
   -- t241: a constructor with fields is a function value (`map Some xs`, `let f = Pair`), and
   -- one given fewer arguments than it has fields is a lambda over the rest, its given arguments
   -- evaluated once (code generation emitted a null pointer for it until 2026-09-23)
@@ -8775,7 +8829,7 @@ run_tests _ =
   -- t287: builtin_call_names is exactly the set of names cg_bi, cg_bi2 and cg_bi3 dispatch on (B5)
   let t287 = driver_builtin_names_listed 0
   -- t288: a character the lexer has no token for is an error (B1: `1 ^ 2` compiled as the application `1 2`)
-  let t288 = driver_expect_error "unknown_character_refused" "asm" "main =\n  let _ = print (show (1 ^ 2))\n  let x = 5\n  let _ = print (show (!x))\n  0\n" "unexpected character '^'"
+  let t288 = driver_expect_error sd "unknown_character_refused" "asm" "main =\n  let _ = print (show (1 ^ 2))\n  let x = 5\n  let _ = print (show (!x))\n  0\n" "unexpected character '^'"
   -- t289: `-f 3` is -(f 3) (C2: it was (-f) 3)
   let t289 = run_test "neg_binds_looser_than_application" "f x = x + 1\nmain =\n  let _ = print (show (-f 3))\n  0" "-4"
   -- t290: an arm left of the inner match's arms closes the inner match (B6: the inner match took every arm)
@@ -8783,17 +8837,17 @@ run_tests _ =
   -- t291: `rail run` gives the program's exit code when its output has no final newline (C11: it gave 0)
   let t291 = driver_run_keeps_output_and_code sd
   -- t292: a top-level definition named like a builtin is refused (B5: calls reached the builtin silently)
-  let t292 = driver_expect_error "builtin_redefinition_refused" "asm" "range a b = a + b\nmain =\n  let _ = print (show (range 1 2))\n  0\n" "'range' is a builtin"
+  let t292 = driver_expect_error sd "builtin_redefinition_refused" "asm" "range a b = a + b\nmain =\n  let _ = print (show (range 1 2))\n  0\n" "'range' is a builtin"
   -- t293: && and || do not evaluate a right operand they do not need (C4: both sides always ran)
   let t293 = run_test "and_or_short_circuit" "main =\n  let _ = print (show (if 1 == 1 || (print \"rhs ran\") == 0 then 1 else 0))\n  let _ = print (show (if 0 == 1 && (print \"rhs ran\") == 0 then 1 else 0))\n  let _ = print (show (if 1 == 1 && 2 == 2 then 1 else 0))\n  let _ = print (show (if 0 == 1 || 2 == 2 then 1 else 0))\n  let _ = print (show (0 == 1 || 0 == 2))\n  0" "1\n0\n1\n1\nfalse"
   -- t294: a call to a let-bound lambda passes as many arguments as it has parameters (C1: printed garbage)
-  let t294 = driver_expect_error "let_lambda_arity" "asm" "main =\n  let g = \\a -> \\b -> a * b\n  let h = g 6\n  let _ = print (show (h 7))\n  0\n" "'g' takes 2 argument(s), called with 1"
+  let t294 = driver_expect_error sd "let_lambda_arity" "asm" "main =\n  let g = \\a -> \\b -> a * b\n  let h = g 6\n  let _ = print (show (h 7))\n  0\n" "'g' takes 2 argument(s), called with 1"
   -- t295: B2: printed a number
-  let t295 = driver_expect_error "literal_to_arithmetic_parameter" "asm" "f x = x + 1.5\nmain =\n  let _ = print (show_float (f \"hello\"))\n  0\n" ":3:30: error: in main: argument 1 of `f \"hello\"` is str where a number is expected"
+  let t295 = driver_expect_error sd "literal_to_arithmetic_parameter" "asm" "f x = x + 1.5\nmain =\n  let _ = print (show_float (f \"hello\"))\n  0\n" ":3:30: error: in main: argument 1 of `f \"hello\"` is str where a number is expected"
   -- t296: B3: `let g = 5` then `g 3` ran
-  let t296 = driver_expect_error "literal_called" "asm" "f x = x + 1\nmain =\n  let _ = print (show (f \"abc\"))\n  let _ = print (show (f [1,2]))\n  let g = 5\n  let _ = print (show (g 3))\n  0\n" "'g' is bound to a literal, not a function"
+  let t296 = driver_expect_error sd "literal_called" "asm" "f x = x + 1\nmain =\n  let _ = print (show (f \"abc\"))\n  let _ = print (show (f [1,2]))\n  let g = 5\n  let _ = print (show (g 3))\n  0\n" "'g' is bound to a literal, not a function"
   -- t297: B4: `"a" - 1` printed -1
-  let t297 = driver_expect_error "literal_arithmetic" "asm" "main =\n  let _ = print (show (\"a\" - 1))\n  0\n" ":2:24: error: in main: `\"a\" - 1` mixes str and int"
+  let t297 = driver_expect_error sd "literal_arithmetic" "asm" "main =\n  let _ = print (show (\"a\" - 1))\n  0\n" ":2:24: error: in main: `\"a\" - 1` mixes str and int"
   -- t298: the literal checks let through number arithmetic, string + and a let-bound lambda call
   let t298 = run_test "literal_checks_allow_the_ordinary" "f x = x + 1\ng s = s + \"!\"\nmain =\n  let h = \\a -> a * 2\n  let _ = print (show (f 2))\n  let _ = print (g \"hi\")\n  let _ = print (show (h 4))\n  0" "3\nhi!\n8"
   -- t299: C5: arr_get past the end read the heap
@@ -8827,7 +8881,7 @@ run_tests _ =
   -- t313: C5: a negative length looped over memory it did not own
   let t313 = run_test "float_arr_new_negative" "main =\n  let xs = float_arr_new (0 - 2) 1.5\n  let _ = print \"not reached\"\n  0" "rail: arr_new: negative length"
   -- t314: C13: the literal compiled and printed -1
-  let t314 = driver_expect_error "int_literal_past_63_bits" "asm" "main =\n  let _ = print (show 9223372036854775807)\n  0\n" "integer literal 9223372036854775807 does not fit in 63 bits"
+  let t314 = driver_expect_error sd "int_literal_past_63_bits" "asm" "main =\n  let _ = print (show 9223372036854775807)\n  0\n" "integer literal 9223372036854775807 does not fit in 63 bits"
   -- t315: C13: ints are 63-bit two's complement and arithmetic wraps; pinned so a change is a decision
   let t315 = run_test "int_wraps_at_63_bits" "main =\n  let big = 4611686018427387903\n  let _ = print (show big)\n  let _ = print (show (big + 1))\n  let _ = print (show (big * 2))\n  let _ = print (show (3000000000 * 3000000000))\n  let _ = print (show (0 - 4611686018427387903 - 1))\n  0" "4611686018427387903\n-4611686018427387904\n-2\n-223372036854775808\n-4611686018427387904"
   -- t316: E4: cmp x0, #5000 assembled as cmp x0, #904 and gt5000 1000 answered 1
@@ -8837,19 +8891,19 @@ run_tests _ =
   -- t318: E4: a branch past its reach was masked into a branch somewhere else (a far cbz segfaulted)
   let t318 = driver_expect_exit "asm_branch_out_of_reach_refused" "link \"tools/test/link_tbz_far.s\"\nforeign tbzfar a -> int\nmain =\n  let _ = print (show (tbzfar 2))\n  0\n" "asm: no encoding for `tbz x0, #0, .Lend`" 1
   -- t319: E1: rail_native x86 emitted a call to a name nothing defines, assembled it and exited 0
-  let t319 = driver_expect_error "x86_undefined_call_refused" "x86" "main =\n  let _ = print (show (undefined_thing 3))\n  0\n" "error: 'undefined_thing' is not defined"
+  let t319 = driver_expect_error sd "x86_undefined_call_refused" "x86" "main =\n  let _ = print (show (undefined_thing 3))\n  0\n" "error: 'undefined_thing' is not defined"
   -- t320: wider type errors: one let away from the literal check, `s - 1` printed -1
-  let t320 = driver_expect_error "let_bound_literal_arith_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (s - 1))\n  0\n\n" ":3:24: error: in main: `s - 1` mixes str and int"
+  let t320 = driver_expect_error sd "let_bound_literal_arith_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (s - 1))\n  0\n\n" ":3:24: error: in main: `s - 1` mixes str and int"
   -- t321: wider type errors: a let-bound string passed where the callee does arithmetic printed 1
-  let t321 = driver_expect_error "let_bound_literal_arg_refused" "asm" "add1 x = x + 1\nmain =\n  let s = \"abc\"\n  let _ = print (show (add1 s))\n  0\n\n" ":4:24: error: in main: argument 1 of `add1 s` is str but int is expected"
+  let t321 = driver_expect_error sd "let_bound_literal_arg_refused" "asm" "add1 x = x + 1\nmain =\n  let s = \"abc\"\n  let _ = print (show (add1 s))\n  0\n\n" ":4:24: error: in main: argument 1 of `add1 s` is str but int is expected"
   -- t322: wider type errors: the let-bound check must not refuse ordinary uses
   let t322 = run_test "let_bound_literal_legit_uses" "main =\n  let s = \"ab\"\n  let xs = [1, 2, 3]\n  let _ = print (cat [s, \"c\"])\n  let _ = print (show (length xs + 1))\n  0\n" "abc\n4"
   -- t323: found 2026-11-19 while reproducing E10: a builtin ignored extra arguments, `range 1 8` printed [0]
-  let t323 = driver_expect_error "builtin_over_application_refused" "asm" "main =\n  let _ = print (show (range 1 8))\n  0\n\n" "'range' takes 1 argument(s), called with 2"
+  let t323 = driver_expect_error sd "builtin_over_application_refused" "asm" "main =\n  let _ = print (show (range 1 8))\n  0\n\n" "'range' takes 1 argument(s), called with 2"
   -- t324: a builtin given too few arguments read a register nobody set
-  let t324 = driver_expect_error "builtin_under_application_refused" "asm" "main =\n  let _ = print (str_sub \"abc\" 1)\n  0\n\n" "'str_sub' takes 3 argument(s), called with 2"
+  let t324 = driver_expect_error sd "builtin_under_application_refused" "asm" "main =\n  let _ = print (str_sub \"abc\" 1)\n  0\n\n" "'str_sub' takes 3 argument(s), called with 2"
   -- t325: E10: forward-mode AD returned 0 for a term it had no rule for (the slope is 6)
-  let t325 = driver_expect_error "grad_dropped_call_refused" "asm" "#grad f\nf x = sq (x +. 1.0)\nsq y = y *. y\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n\n" "#grad f: cannot differentiate the call to 'sq' with respect to 'x'"
+  let t325 = driver_expect_error sd "grad_dropped_call_refused" "asm" "#grad f\nf x = sq (x +. 1.0)\nsq y = y *. y\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n\n" "#grad f: cannot differentiate the call to 'sq' with respect to 'x'"
   -- t326: E10: a call that does not read the parameter still differentiates to 0, correctly
   let t326 = run_test "grad_inactive_call_is_zero" "#grad f\nf x = scale 2.0 *. x\nscale k = k *. 3.0\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n" "6"
   -- t327: E5: the collector scanned a frame to fp+2048 only, so the last of 300 let-bound lists were swept while live
@@ -8875,7 +8929,7 @@ run_tests _ =
   -- `<=` then an unexpected '.', so rail-lab lowbit/l11 did not build)
   let t336 = run_test "float_le_ge_dotted" "cls a = if a <=. 0.25 then 0 else if a <. 0.75 then 1 else if a >=. 2.0 then 9 else 2\nmain =\n  let _ = print (show (cls 0.25))\n  let _ = print (show (cls 0.5))\n  let _ = print (show (cls 2.0))\n  let _ = print (show (cls 1.0))\n  let _ = print (if 1.0 <=. 1.0 && 2.0 >=. 2.0 && (1.5 <=. 1.0) == false && (1.0 >=. 1.5) == false then \"ok\" else \"bad\")\n  0" "0\n1\n9\n2\nok"
   let t337 = driver_dotted_no_type_warning 0
-  let t338 = driver_fabs_user_fn_refused 0
+  let t338 = driver_fabs_user_fn_refused sd
   let t339 = driver_import_error_names_its_file 0
   let s_wl = (if t283 then 1 else 0) + (if t284 then 1 else 0) + (if t285 then 1 else 0) + (if t286 then 1 else 0) + (if t287 then 1 else 0) + (if t288 then 1 else 0) + (if t289 then 1 else 0) + (if t290 then 1 else 0) + (if t291 then 1 else 0) + (if t292 then 1 else 0) + (if t293 then 1 else 0) + (if t294 then 1 else 0) + (if t295 then 1 else 0) + (if t296 then 1 else 0) + (if t297 then 1 else 0) + (if t298 then 1 else 0) + (if t299 then 1 else 0) + (if t300 then 1 else 0) + (if t301 then 1 else 0) + (if t302 then 1 else 0) + (if t303 then 1 else 0) + (if t304 then 1 else 0) + (if t305 then 1 else 0) + (if t306 then 1 else 0) + (if t307 then 1 else 0) + (if t308 then 1 else 0) + (if t309 then 1 else 0) + (if t310 then 1 else 0) + (if t311 then 1 else 0) + (if t312 then 1 else 0) + (if t313 then 1 else 0) + (if t314 then 1 else 0) + (if t315 then 1 else 0) + (if t316 then 1 else 0) + (if t317 then 1 else 0) + (if t318 then 1 else 0) + (if t319 then 1 else 0) + (if t320 then 1 else 0) + (if t321 then 1 else 0) + (if t322 then 1 else 0) + (if t323 then 1 else 0) + (if t324 then 1 else 0) + (if t325 then 1 else 0) + (if t326 then 1 else 0) + (if t327 then 1 else 0) + (if t328 then 1 else 0) + (if t329 then 1 else 0) + (if t330 then 1 else 0) + (if t331 then 1 else 0) + (if t332 then 1 else 0) + (if t333 then 1 else 0) + (if t334 then 1 else 0) + (if t335 then 1 else 0) + (if t336 then 1 else 0) + (if t337 then 1 else 0) + (if t338 then 1 else 0) + (if t339 then 1 else 0)
   -- worklist 2026-11-18 end
@@ -8883,51 +8937,51 @@ run_tests _ =
   -- and printed a wrong answer, crashed, or worked by accident; each is refused at its line and
   -- column with the message pinned here. docs/TYPES.md has the rules.
   -- t340: a string reaches arithmetic through a parameter (it printed a number)
-  let t340 = driver_expect_error "ty_arith_through_variable" "asm" "f s = s - 1\nmain = f \"a\"\n" ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected"
+  let t340 = driver_expect_error sd "ty_arith_through_variable" "asm" "f s = s - 1\nmain = f \"a\"\n" ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected"
   -- t341: a parameter that is called is passed an int (it crashed)
-  let t341 = driver_expect_error "ty_call_of_non_function" "asm" "ap g = g 3\nmain = ap 5\n" ":2:8: error: in main: argument 1 of `ap 5` is int but int -> a is expected"
+  let t341 = driver_expect_error sd "ty_call_of_non_function" "asm" "ap g = g 3\nmain = ap 5\n" ":2:8: error: in main: argument 1 of `ap 5` is int but int -> a is expected"
   -- t342: a string as a condition
-  let t342 = driver_expect_error "ty_condition_not_bool" "asm" "main = if \"x\" then 1 else 2\n" ":1:8: error: in main: condition `\"x\"` is str, not a bool"
+  let t342 = driver_expect_error sd "ty_condition_not_bool" "asm" "main = if \"x\" then 1 else 2\n" ":1:8: error: in main: condition `\"x\"` is str, not a bool"
   -- t343: an int destructured as a pair
-  let t343 = driver_expect_error "ty_destructure_non_tuple" "asm" "main =\n  let (a, b) = 5\n  a\n" ":2:3: error: in main: `5` is int, destructured as a 2-tuple"
+  let t343 = driver_expect_error sd "ty_destructure_non_tuple" "asm" "main =\n  let (a, b) = 5\n  a\n" ":2:3: error: in main: `5` is int, destructured as a 2-tuple"
   -- t344: a value of one declared type where another is matched
-  let t344 = driver_expect_error "ty_wrong_adt" "asm" "type A = | A1 | A2\ntype B = | B1\nf x = match x\n  | A1 -> 1\n  | A2 -> 2\nmain = f B1\n" ":6:8: error: in main: argument 1 of `f B1` is B but A is expected"
+  let t344 = driver_expect_error sd "ty_wrong_adt" "asm" "type A = | A1 | A2\ntype B = | B1\nf x = match x\n  | A1 -> 1\n  | A2 -> 2\nmain = f B1\n" ":6:8: error: in main: argument 1 of `f B1` is B but A is expected"
   -- t345: an if whose branches are a string and an int
-  let t345 = driver_expect_error "ty_branches_disagree" "asm" "f x = if x > 0 then \"pos\" else 0\nmain = length (f 1)\n" ":1:7: error: in f: else-branch `0` is int where str is expected"
+  let t345 = driver_expect_error sd "ty_branches_disagree" "asm" "f x = if x > 0 then \"pos\" else 0\nmain = length (f 1)\n" ":1:7: error: in f: else-branch `0` is int where str is expected"
   -- t346: a float where the callee's own type says int
-  let t346 = driver_expect_error "ty_float_where_int" "asm" "inc x = x + 1\nmain = to_int (inc 2.5)\n" ":2:16: error: in main: argument 1 of `inc 2.5` is float but int is expected"
+  let t346 = driver_expect_error sd "ty_float_where_int" "asm" "inc x = x + 1\nmain = to_int (inc 2.5)\n" ":2:16: error: in main: argument 1 of `inc 2.5` is float but int is expected"
   -- t347: a float where a builtin takes an int
-  let t347 = driver_expect_error "ty_float_index" "asm" "main = length (str_sub \"abc\" 1.5 2)\n" ":1:16: error: in main: argument 2 of `str_sub \"abc\" 1.5 2` is float but int is expected"
+  let t347 = driver_expect_error sd "ty_float_index" "asm" "main = length (str_sub \"abc\" 1.5 2)\n" ":1:16: error: in main: argument 2 of `str_sub \"abc\" 1.5 2` is float but int is expected"
   -- t348: a bool is not a number
-  let t348 = driver_expect_error "ty_bool_arithmetic" "asm" "main = (1 == 1) + 1\n" ":1:8: error: in main: `(1 == 1) + 1` mixes bool and int"
+  let t348 = driver_expect_error sd "ty_bool_arithmetic" "asm" "main = (1 == 1) + 1\n" ":1:8: error: in main: `(1 == 1) + 1` mixes bool and int"
   -- t349: a string compared with an int
-  let t349 = driver_expect_error "ty_compare_never_equal" "asm" "main = if \"a\" == 1 then 1 else 0\n" ":1:11: error: in main: `\"a\" == 1` compares str with int (never equal)"
+  let t349 = driver_expect_error sd "ty_compare_never_equal" "asm" "main = if \"a\" == 1 then 1 else 0\n" ":1:11: error: in main: `\"a\" == 1` compares str with int (never equal)"
   -- t350: a string beside &&
-  let t350 = driver_expect_error "ty_and_operand" "asm" "main = if \"a\" && true then 1 else 0\n" ":1:11: error: in main: left side of `\"a\" && true` is str, not a bool"
+  let t350 = driver_expect_error sd "ty_and_operand" "asm" "main = if \"a\" && true then 1 else 0\n" ":1:11: error: in main: left side of `\"a\" && true` is str, not a bool"
   -- t351: a guard that is a string
-  let t351 = driver_expect_error "ty_guard_not_bool" "asm" "type T = | T v\nf t = match t\n  | T v if \"s\" -> 1\n  | _ -> 0\nmain = f (T 1)\n" ":2:7: error: in f: guard `\"s\"` is str, not a bool"
+  let t351 = driver_expect_error sd "ty_guard_not_bool" "asm" "type T = | T v\nf t = match t\n  | T v if \"s\" -> 1\n  | _ -> 0\nmain = f (T 1)\n" ":2:7: error: in f: guard `\"s\"` is str, not a bool"
   -- t352: an array indexed by a string
-  let t352 = driver_expect_error "ty_array_index" "asm" "main =\n  let a = arr_new 3 0\n  arr_get a \"x\"\n" ":3:3: error: in main: index of `arr_get a \"x\"` is str, not an int"
+  let t352 = driver_expect_error sd "ty_array_index" "asm" "main =\n  let a = arr_new 3 0\n  arr_get a \"x\"\n" ":3:3: error: in main: index of `arr_get a \"x\"` is str, not an int"
   -- t353: a list of mixed types without dyn
-  let t353 = driver_expect_error "ty_mixed_list" "asm" "main = (head [1, \"a\"]) - 1\n" ":1:9: error: in main: list element `\"a\"` is str where int is expected (a container of mixed types is written with `dyn`)"
+  let t353 = driver_expect_error sd "ty_mixed_list" "asm" "main = (head [1, \"a\"]) - 1\n" ":1:9: error: in main: list element `\"a\"` is str where int is expected (a container of mixed types is written with `dyn`)"
   -- t354: an array used as a record without dyn
-  let t354 = driver_expect_error "ty_mixed_store" "asm" "mk n =\n  let rec = arr_new n 0\n  let r = arr_new 3 0\n  let _ = arr_set r 0 rec\n  let _ = arr_set r 1 n\n  r\nmain = arr_len (mk 4)\n" ":5:11: error: in mk: stored value `n` is int where arr a is expected (a container of mixed types is written with `dyn`)"
+  let t354 = driver_expect_error sd "ty_mixed_store" "asm" "mk n =\n  let rec = arr_new n 0\n  let r = arr_new 3 0\n  let _ = arr_set r 0 rec\n  let _ = arr_set r 1 n\n  r\nmain = arr_len (mk 4)\n" ":5:11: error: in mk: stored value `n` is int where arr a is expected (a container of mixed types is written with `dyn`)"
   -- t355: a closure given more arguments than it takes
-  let t355 = driver_expect_error "ty_closure_arity" "asm" "main = (\\x -> x) 1 2\n" ":1:8: error: in main: `(..) 1 2` passes 2 arguments to a function of 1"
+  let t355 = driver_expect_error sd "ty_closure_arity" "asm" "main = (\\x -> x) 1 2\n" ":1:8: error: in main: `(..) 1 2` passes 2 arguments to a function of 1"
   -- t356: a parameter that must be a number, whichever one, is passed a string
-  let t356 = driver_expect_error "ty_number_class" "asm" "sq x = x * x\nmain = length (sq \"ab\")\n" ":2:16: error: in main: argument 1 of `sq \"ab\"` is str where a number is expected"
+  let t356 = driver_expect_error sd "ty_number_class" "asm" "sq x = x * x\nmain = length (sq \"ab\")\n" ":2:16: error: in main: argument 1 of `sq \"ab\"` is str where a number is expected"
   -- t357: the parameter beside a float is a number
-  let t357 = driver_expect_error "ty_number_beside_float" "asm" "f x = x + 1.5\nmain = to_int (f [1])\n" ":2:16: error: in main: argument 1 of `f [..]` is [int] where a number is expected"
+  let t357 = driver_expect_error sd "ty_number_beside_float" "asm" "f x = x + 1.5\nmain = to_int (f [1])\n" ":2:16: error: in main: argument 1 of `f [..]` is [int] where a number is expected"
   -- t358: lists have no order
-  let t358 = driver_expect_error "ty_order_class" "asm" "lt a b = a < b\nmain = if lt [1] [2] then 1 else 0\n" ":2:11: error: in main: argument 1 of `lt [..] [..]` is [int] where a number or a string is expected"
+  let t358 = driver_expect_error sd "ty_order_class" "asm" "lt a b = a < b\nmain = if lt [1] [2] then 1 else 0\n" ":2:11: error: in main: argument 1 of `lt [..] [..]` is [int] where a number or a string is expected"
   -- t359: a polymorphic function's uses are typed one by one
-  let t359 = driver_expect_error "ty_instances_are_separate" "asm" "id x = x\nmain = (id 1) + length (id \"a\") + (id \"b\")\n" ":2:8: error: in main: `(id .. + length (..)) + id \"b\"` mixes int and str"
+  let t359 = driver_expect_error sd "ty_instances_are_separate" "asm" "id x = x\nmain = (id 1) + length (id \"a\") + (id \"b\")\n" ":2:8: error: in main: `(id .. + length (..)) + id \"b\"` mixes int and str"
   -- t360: a constructor's declared field types
-  let t360 = driver_expect_error "ty_typed_field" "asm" "type P = | P int str\nmain = match P \"a\" 1\n  | P a b -> a\n" ":2:14: error: in main: argument 1 of `P \"a\" 1` is str but int is expected"
+  let t360 = driver_expect_error sd "ty_typed_field" "asm" "type P = | P int str\nmain = match P \"a\" 1\n  | P a b -> a\n" ":2:14: error: in main: argument 1 of `P \"a\" 1` is str but int is expected"
   -- t361: a string is not a list
-  let t361 = driver_expect_error "ty_string_not_a_list" "asm" "main = length (reverse \"abc\")\n" ":1:16: error: in main: argument 1 of `reverse \"abc\"` is str but [a] is expected"
+  let t361 = driver_expect_error sd "ty_string_not_a_list" "asm" "main = length (reverse \"abc\")\n" ":1:16: error: in main: argument 1 of `reverse \"abc\"` is str but [a] is expected"
   -- t362: a second backslash where a lambda's parameter belongs (the parser recursed until the stack ran out)
-  let t362 = driver_expect_error "ty_lambda_needs_a_name" "asm" "main = fold (\\\\a x -> a + x) 0 [1, 2]\n" ":1:15: error: expected a parameter name after '\\' in a lambda, got '\\' (16 toks left)"
+  let t362 = driver_expect_error sd "ty_lambda_needs_a_name" "asm" "main = fold (\\\\a x -> a + x) 0 [1, 2]\n" ":1:15: error: expected a parameter name after '\\' in a lambda, got '\\' (16 toks left)"
   -- t363: an int is accepted where a float is expected, in arguments, fields, merges and tuples
   let t363 = run_test "ty_numbers_promote" "type P = | P float str\nhalf x = x /. 2.0\nscale xs k = map (\\x -> x *. k) xs\nget p = match p\n  | P f s -> f *. 2.0\npick c = if c then 1.5 else 2\nmain =\n  let _ = print (show_float (get (P 3 \"a\")))\n  let _ = print (show_float (half 3))\n  let _ = print (show_float (head (scale [1.5, 2.5] 2)))\n  let _ = print (show_float (pick false +. 1))\n  let _ = print (show_float (pick true +. 1))\n  let t = (3, 1.5)\n  let (a, b) = t\n  let _ = print (show_float (a +. b))\n  0\n" "6\n1.5\n3\n3\n2.5\n4.5"
   -- t364: three arguments that are not statically float reach a float builtin and a foreign float fn whole (fma32 3 3 3 was 10: converting one destroyed the next)
@@ -8937,7 +8991,7 @@ run_tests _ =
   -- t366: a type error inside an imported file is reported in that file, at its own line
   let t366 = driver_ty_import_names_its_file 0
   -- t367: the x86-64 driver runs the same gate
-  let t367 = driver_expect_error "ty_x86_refused" "x86" "f s = s - 1\nmain = f \"a\"\n" ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected"
+  let t367 = driver_expect_error sd "ty_x86_refused" "x86" "f s = s - 1\nmain = f \"a\"\n" ":2:8: error: in main: argument 1 of `f \"a\"` is str but int is expected"
   -- t368: `rail types` prints the same errors and exits 1
   let t368 = driver_ty_report 0
   -- t369: tools/test/ftell_read_smoke.rail reads the seed's bytes (it died by signal from 2026-11-18 until the gate refused it)
@@ -8947,35 +9001,35 @@ run_tests _ =
   -- a parameter of the type (`| Some v` makes Opt a), so what a constructor holds is checked
   -- where it is taken out. Until then such a field was dyn and nothing through it was checked.
   -- t370: a placeholder field is a parameter of its type: what goes into Box comes out at that type (it was dyn and printed a number)
-  let t370 = driver_expect_error "pt_field_through_match" "asm" "type B = | B v\nunb b = match b\n  | B v -> v\nmain = (unb (B \"a\")) - 1\n" ":4:8: error: in main: `unb (B ..) - 1` mixes str and int"
+  let t370 = driver_expect_error sd "pt_field_through_match" "asm" "type B = | B v\nunb b = match b\n  | B v -> v\nmain = (unb (B \"a\")) - 1\n" ":4:8: error: in main: `unb (B ..) - 1` mixes str and int"
   -- t371: Opt a and its default must agree
-  let t371 = driver_expect_error "pt_parameter_used_twice" "asm" "type Opt = | Some v | None\nor_else o d = match o\n  | Some v -> v\n  | None -> d\nmain = or_else (Some \"a\") 0\n" ":5:8: error: in main: argument 2 of `or_else (Some \"a\") 0` is int but str is expected"
+  let t371 = driver_expect_error sd "pt_parameter_used_twice" "asm" "type Opt = | Some v | None\nor_else o d = match o\n  | Some v -> v\n  | None -> d\nmain = or_else (Some \"a\") 0\n" ":5:8: error: in main: argument 2 of `or_else (Some \"a\") 0` is int but str is expected"
   -- t372: area is Shape int a -> int, and a Shape float is passed
-  let t372 = driver_expect_error "pt_field_pinned_by_use" "asm" "type Shape = | Circ r | Sq s\narea sh = match sh\n  | Circ r -> r * r * 3\n  | Sq s -> s * s\nmain = area (Circ 1.5)\n" ":5:8: error: in main: argument 1 of `area (Circ 1.5)` is Shape float a but Shape int int is expected"
+  let t372 = driver_expect_error sd "pt_field_pinned_by_use" "asm" "type Shape = | Circ r | Sq s\narea sh = match sh\n  | Circ r -> r * r * 3\n  | Sq s -> s * s\nmain = area (Circ 1.5)\n" ":5:8: error: in main: argument 1 of `area (Circ 1.5)` is Shape float a but Shape int int is expected"
   -- t373: Opt int and Opt str in one list
-  let t373 = driver_expect_error "pt_list_of_two_instances" "asm" "type Opt = | Some v | None\nmain = length [Some 1, Some \"a\"]\n" ":2:8: error: in main: list element `Some \"a\"` is Opt str where Opt int is expected (a container of mixed types is written with `dyn`)"
+  let t373 = driver_expect_error sd "pt_list_of_two_instances" "asm" "type Opt = | Some v | None\nmain = length [Some 1, Some \"a\"]\n" ":2:8: error: in main: list element `Some \"a\"` is Opt str where Opt int is expected (a container of mixed types is written with `dyn`)"
   -- t374: a function that adds a pair's fields is passed a pair of an int and a string
-  let t374 = driver_expect_error "pt_fields_must_agree" "asm" "type P = | P a b\nsum p = match p\n  | P a b -> a + b\nmain = sum (P 1 \"x\")\n" ":4:8: error: in main: argument 1 of `sum (P 1 \"x\")` is P int str but P int int is expected"
+  let t374 = driver_expect_error sd "pt_fields_must_agree" "asm" "type P = | P a b\nsum p = match p\n  | P a b -> a + b\nmain = sum (P 1 \"x\")\n" ":4:8: error: in main: argument 1 of `sum (P 1 \"x\")` is P int str but P int int is expected"
   -- t375: a field that holds its own type must name it
-  let t375 = driver_expect_error "pt_recursive_field_unnamed" "asm" "type Tree = | Leaf | Node l v r\nsize t = match t\n  | Leaf -> 0\n  | Node l v r -> size l + 1 + size r\nmain = size (Node Leaf 1 Leaf)\n" ":4:19: error: in size: argument 1 of `size l` is Tree a b c, a type that would have to contain itself (a field that holds its own type names it, `| Node Tree int Tree`; a value nested to no fixed depth is `dyn`)"
+  let t375 = driver_expect_error sd "pt_recursive_field_unnamed" "asm" "type Tree = | Leaf | Node l v r\nsize t = match t\n  | Leaf -> 0\n  | Node l v r -> size l + 1 + size r\nmain = size (Node Leaf 1 Leaf)\n" ":4:19: error: in size: argument 1 of `size l` is Tree a b c, a type that would have to contain itself (a field that holds its own type names it, `| Node Tree int Tree`; a value nested to no fixed depth is `dyn`)"
   -- t376: a field type that nothing declares was read as dyn
-  let t376 = driver_expect_error "pt_unknown_field_type" "asm" "type T = | Node Tre int | Tip\nmain = 0\n" ": error: in type T: constructor Node has a field of type 'Tre', which no declaration defines"
+  let t376 = driver_expect_error sd "pt_unknown_field_type" "asm" "type T = | Node Tre int | Tip\nmain = 0\n" ": error: in type T: constructor Node has a field of type 'Tre', which no declaration defines"
   -- t377: one declared type at several parameters: Opt int and Opt str, a pair swapped, a tree whose own fields name it
   let t377 = run_test "pt_parametric_types" "type Opt = | Some v | None\ntype Pair = | Pair a b\ntype Tree = | Leaf | Node Tree v Tree\nunwrap o d = match o\n  | Some v -> v\n  | None -> d\nfst p = match p\n  | Pair a b -> a\nswap p = match p\n  | Pair a b -> Pair b a\nsize t = match t\n  | Leaf -> 0\n  | Node l v r -> size l + 1 + size r\ntotal t = match t\n  | Leaf -> 0\n  | Node l v r -> total l + v + total r\nfind xs k = if xs == [] then None else if fst (head xs) == k then Some (head xs) else find (tail xs) k\nmain =\n  let _ = print (show (unwrap (Some 3) 0 + 1))\n  let _ = print (unwrap (Some \"s\") \"d\")\n  let _ = print (unwrap None \"d\")\n  let _ = print (show (fst (swap (Pair \"a\" 2)) + 1))\n  let t = Node (Node Leaf 1 Leaf) 2 Leaf\n  let _ = print (show (size t + total t))\n  let _ = print (show (size (Node Leaf \"x\" Leaf)))\n  let _ = print (show (fst (unwrap (find [Pair 1 \"one\", Pair 2 \"two\"] 2) (Pair 0 \"\"))))\n  let _ = print (show [Some 1, None])\n  0\n" "4\ns\nd\n3\n5\n1\n2\n[Some 1, None]"
   -- t378: a list handed to C (a foreign function's arguments were unchecked)
-  let t378 = driver_expect_error "ty_foreign_takes_no_list" "asm" "foreign strlen s -> int\nmain = strlen [1, 2]\n" ":2:8: error: in main: argument 1 of `strlen [..]` is [int], which a foreign function cannot take (C takes numbers, strings, pointers and arrays)"
+  let t378 = driver_expect_error sd "ty_foreign_takes_no_list" "asm" "foreign strlen s -> int\nmain = strlen [1, 2]\n" ":2:8: error: in main: argument 1 of `strlen [..]` is [int], which a foreign function cannot take (C takes numbers, strings, pointers and arrays)"
   -- t379: a mutex is a handle, not a number
-  let t379 = driver_expect_error "ty_mutex_handle" "asm" "main =\n  let m = mutex_new 0\n  mutex_lock 5\n" ":3:3: error: in main: argument 1 of `mutex_lock 5` is int but ptr is expected"
+  let t379 = driver_expect_error sd "ty_mutex_handle" "asm" "main =\n  let m = mutex_new 0\n  mutex_lock 5\n" ":3:3: error: in main: argument 1 of `mutex_lock 5` is int but ptr is expected"
   -- t380: so is a channel
-  let t380 = driver_expect_error "ty_channel_handle" "asm" "main =\n  let ch = channel 0\n  let _ = send \"x\" 1\n  0\n" ":3:11: error: in main: argument 1 of `send \"x\" 1` is str but ptr is expected"
+  let t380 = driver_expect_error sd "ty_channel_handle" "asm" "main =\n  let ch = channel 0\n  let _ = send \"x\" 1\n  0\n" ":3:11: error: in main: argument 1 of `send \"x\" 1` is str but ptr is expected"
   -- t381: a JSON value is a declared type (it was a list whose head was a tag); the hash table
   -- reads a table of ints with ht_get_or
   let t381 = run_test "typed_json_and_hash" "import \"stdlib/json.rail\"\nimport \"stdlib/hash.rail\"\nmain =\n  let v = parse_json \"{\\\"name\\\": \\\"rail\\\", \\\"n\\\": 42, \\\"x\\\": 1.5, \\\"ok\\\": true, \\\"tags\\\": [\\\"a\\\", \\\"b\\\"], \\\"none\\\": null}\"\n  let _ = print (json_str (json_get v \"name\"))\n  let _ = print (show (json_int (json_get v \"n\") + 1))\n  let _ = print (show_float (json_float (json_get v \"x\") *. 2.0))\n  let _ = print (json_num_text (json_get v \"x\"))\n  let _ = print (show (json_bool (json_get v \"ok\")))\n  let _ = print (show (length (json_items (json_get v \"tags\"))))\n  let _ = print (json_kind (json_get v \"none\"))\n  let _ = print (json_kind (json_get v \"absent\"))\n  let _ = print (json_kind (json_get (json_get v \"n\") \"deeper\"))\n  let _ = print (show (length (json_pairs v)))\n  let _ = print (json_encode (JObj [(\"k\", JArr [JNum 7 \"\", JStr \"s\", JBool false, JNull])]))\n  let h = ht_put (ht_put (ht_new 0) \"a\" 1) \"b\" 2\n  let _ = print (show (ht_get_or h \"b\" 0 + ht_get_or h \"zz\" 40))\n  0\n" "rail\n43\n3\n1.5\ntrue\n2\nnull\nnull\nnull\n6\n{\"k\": [7, \"s\", false, null]}\n42"
   -- t382: the old representation, a tagged list, is refused where a Json is taken
-  let t382 = driver_expect_error "json_is_not_a_list" "asm" "import \"stdlib/json.rail\"\nmain = length (json_str (json_get [\"obj\", \"x\"] \"a\"))\n" ":2:26: error: in main: argument 1 of `json_get [..] \"a\"` is [str] but Json is expected"
+  let t382 = driver_expect_error sd "json_is_not_a_list" "asm" "import \"stdlib/json.rail\"\nmain = length (json_str (json_get [\"obj\", \"x\"] \"a\"))\n" ":2:26: error: in main: argument 1 of `json_get [..] \"a\"` is [str] but Json is expected"
   -- t383: a write whose target is a function with no parameters is refused (it compiled and the
   -- write was lost: the name is evaluated again at every use; rail-lab's Qwen 4 tables, 2026-12-07)
-  let t383 = driver_expect_error "write_into_no_param_fn" "asm" "g = arr_new 4 0\nmain =\n  let _ = arr_set g 0 7\n  print (show (arr_get g 0))\n" ":3:11: error: in main: `arr_set g 0 7` writes into a new value: `g` is a function with no parameters"
+  let t383 = driver_expect_error sd "write_into_no_param_fn" "asm" "g = arr_new 4 0\nmain =\n  let _ = arr_set g 0 7\n  print (show (arr_get g 0))\n" ":3:11: error: in main: `arr_set g 0 7` writes into a new value: `g` is a function with no parameters"
   -- t384: the same name made once and passed holds the write; a second use is still a new array
   let t384 = run_test "no_param_fn_made_once" "fresh = arr_new 4 0\nmain =\n  let a = fresh\n  let _ = arr_set a 0 7\n  let b = fresh\n  let _ = print (show (arr_get a 0 + arr_get b 0))\n  0\n" "7"
   -- t385: fwrite and fread answer in whole items as C's do, and a failed write is 0 (both answered
@@ -9091,14 +9145,14 @@ run_tests _ =
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   -- t460 to t476: traps become compiler messages (2026-12-11). Each refusal has its test and a
   -- control that must stay quiet. split with a literal delimiter that is not one byte:
-  let t460 = driver_expect_error "split_long_delimiter_refused" "asm" "main =\n  let _ = print (show (split \"::\" \"a::b\"))\n  0\n" ":2:24: error: in main: `split \"::\" \"a::b\"`: split uses only the first byte of its delimiter; write `str_split \"::\" \"a::b\"`"
-  let t461 = driver_expect_error "split_empty_delimiter_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (split \"\" s))\n  0\n" ":3:24: error: in main: `split \"\" s`: an empty delimiter never splits; for the characters of s write `chars s`"
+  let t460 = driver_expect_error sd "split_long_delimiter_refused" "asm" "main =\n  let _ = print (show (split \"::\" \"a::b\"))\n  0\n" ":2:24: error: in main: `split \"::\" \"a::b\"`: split uses only the first byte of its delimiter; write `str_split \"::\" \"a::b\"`"
+  let t461 = driver_expect_error sd "split_empty_delimiter_refused" "asm" "main =\n  let s = \"abc\"\n  let _ = print (show (split \"\" s))\n  0\n" ":3:24: error: in main: `split \"\" s`: an empty delimiter never splits; for the characters of s write `chars s`"
   -- t462: one byte, the four escapes included, and any delimiter computed at run time, as before
   let t462 = run_test "split_one_byte_delimiters" "main =\n  let _ = print (show (split \"\\n\" \"a\\nb\"))\n  let _ = print (show (split \"\\t\" \"a\\tb\"))\n  let _ = print (show (split \"\\\\\" \"a\\\\b\"))\n  let _ = print (show (split \"\\\"\" \"a\\\"b\"))\n  let _ = print (show (split \",\" \"a,b\"))\n  let d = \"::\"\n  let _ = print (show (split d \"a::b\"))\n  0" "[a, b]\n[a, b]\n[a, b]\n[a, b]\n[a, b]\n[a, , b]"
   -- t463, t464: more arguments than ARM64 carries: a function past 18, a lambda or a closure call past 15
-  let t463 = driver_expect_error "params_past_18_refused" "asm" "f19 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 = a1 + a19\nmain = f19 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4\n" ":1: error: 'f19' takes 19 parameters; ARM64 passes at most 18 arguments (the 19th would travel in x18, the platform register: macOS clears it at a context switch, and no ARM64 program may rely on it; the 20th on in x19 and up, which hold the caller's own values); bundle the rest into a tuple or a list"
-  let t464a = driver_expect_error "lambda_past_15_refused" "asm" "main =\n  let f = \\a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 -> a1 + a16\n  f 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" ":2: error: in main: a lambda takes 16 parameters; a closure carries at most 15 arguments on ARM64 (x15 holds the closure itself); bundle the rest into a tuple or a list"
-  let t464b = driver_expect_error "closure_call_past_15_refused" "asm" "f16 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 = a1 + a16\nmain =\n  let g = f16\n  g 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" ":3: error: in main: `g` is called through a closure with 16 arguments; a closure carries at most 15"
+  let t463 = driver_expect_error sd "params_past_18_refused" "asm" "f19 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 a17 a18 a19 = a1 + a19\nmain = f19 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 4\n" ":1: error: 'f19' takes 19 parameters; ARM64 passes at most 18 arguments (the 19th would travel in x18, the platform register: macOS clears it at a context switch, and no ARM64 program may rely on it; the 20th on in x19 and up, which hold the caller's own values); bundle the rest into a tuple or a list"
+  let t464a = driver_expect_error sd "lambda_past_15_refused" "asm" "main =\n  let f = \\a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 -> a1 + a16\n  f 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" ":2: error: in main: a lambda takes 16 parameters; a closure carries at most 15 arguments on ARM64 (x15 holds the closure itself); bundle the rest into a tuple or a list"
+  let t464b = driver_expect_error sd "closure_call_past_15_refused" "asm" "f16 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 = a1 + a16\nmain =\n  let g = f16\n  g 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" ":3: error: in main: `g` is called through a closure with 16 arguments; a closure carries at most 15"
   let t464 = t464a && t464b
   -- t465: at the limits it runs right: 18 arguments from a loop (the 20th overwrote the loop's
   -- own x19), a 15-parameter lambda, a 16-parameter lambda applied in place (bound, not called)
@@ -9106,11 +9160,11 @@ run_tests _ =
   let t466 = driver_x86_wide sd
   -- t467: a call to a local named like a builtin reaches the builtin: a parameter, a let, a lambda
   -- parameter, a pattern variable, a float builtin's name
-  let t467a = driver_expect_error "local_param_called_like_builtin" "asm" "twice length x = length (length x)\ninc x = x + 1\nmain = twice inc 5\n" ":1:18: error: in twice: `length` is a local here, but a call by that name reaches the builtin `length`: a builtin answers a call by name before any local; rename the local"
-  let t467b = driver_expect_error "local_let_called_like_builtin" "asm" "main =\n  let head = \\xs -> 99\n  head [1, 2]\n" ":3:3: error: in main: `head` is a local here, but a call by that name reaches the builtin `head`"
-  let t467c = driver_expect_error "lambda_param_called_like_builtin" "asm" "inc x = x + 1\nmain = length (map (\\length -> length 3) [inc])\n" ":2:32: error: in main: `length` is a local here"
-  let t467d = driver_expect_error "pattern_var_called_like_builtin" "asm" "type W = | W v\nmain = match W (\\x -> x + 1)\n  | W show -> show 3\n" ":3:15: error: in main: `show` is a local here"
-  let t467e = driver_expect_error "local_called_like_float_builtin" "asm" "main =\n  let sqrt = \\v -> v + 1.0\n  to_int (sqrt 4.0)\n" ":3:11: error: in main: `sqrt` is a local here"
+  let t467a = driver_expect_error sd "local_param_called_like_builtin" "asm" "twice length x = length (length x)\ninc x = x + 1\nmain = twice inc 5\n" ":1:18: error: in twice: `length` is a local here, but a call by that name reaches the builtin `length`: a builtin answers a call by name before any local; rename the local"
+  let t467b = driver_expect_error sd "local_let_called_like_builtin" "asm" "main =\n  let head = \\xs -> 99\n  head [1, 2]\n" ":3:3: error: in main: `head` is a local here, but a call by that name reaches the builtin `head`"
+  let t467c = driver_expect_error sd "lambda_param_called_like_builtin" "asm" "inc x = x + 1\nmain = length (map (\\length -> length 3) [inc])\n" ":2:32: error: in main: `length` is a local here"
+  let t467d = driver_expect_error sd "pattern_var_called_like_builtin" "asm" "type W = | W v\nmain = match W (\\x -> x + 1)\n  | W show -> show 3\n" ":3:15: error: in main: `show` is a local here"
+  let t467e = driver_expect_error sd "local_called_like_float_builtin" "asm" "main =\n  let sqrt = \\v -> v + 1.0\n  to_int (sqrt 4.0)\n" ":3:11: error: in main: `sqrt` is a local here"
   let t467 = t467a && t467b && t467c && t467d && t467e
   -- t468: such a local used as a value is right, and the builtin is still called outside its scope
   let t468 = run_test "local_named_like_builtin_as_value" "f length = length + 1\napply2 g x = g x\nk xs = if length xs > 2 then (let length = 7 in length + 1) else 0\nmain =\n  let head = 5\n  let _ = print (show (f 3 + head))\n  let g = \\x -> x * 2\n  let _ = print (show (apply2 g 4))\n  let _ = print (show (k [1, 2, 3]))\n  0" "9\n8\n8"
@@ -9124,7 +9178,7 @@ run_tests _ =
   let t474 = run_test "dup_identical_is_one" "import \"stdlib/string.rail\"\ncat parts = join \"\" parts\nf x = x + 1\nf x = x + 1\nmain =\n  let _ = print (cat [\"a\", show (f 1)])\n  0" "a2"
   let t475 = driver_asm_label_twice sd
   -- t476: to_int on a string is refused as before, and the message names parse_int
-  let t476a = driver_expect_error "to_int_names_parse_int" "asm" "main = to_int \"42\"\n" ":1:8: error: in main: argument 1 of `to_int \"42\"` is str but float is expected; parse_int reads an int from a string"
+  let t476a = driver_expect_error sd "to_int_names_parse_int" "asm" "main = to_int \"42\"\n" ":1:8: error: in main: argument 1 of `to_int \"42\"` is str but float is expected; parse_int reads an int from a string"
   let t476b = run_test "to_int_and_parse_int" "main =\n  let _ = print (show (to_int 2.5 + parse_int \"40\"))\n  0" "42"
   let t476 = t476a && t476b
   let t477 = driver_import_body_error_names_its_file sd
@@ -9132,9 +9186,9 @@ run_tests _ =
   let t478 = driver_link_same_file sd
   -- t479: a call to a local named like a declared foreign function (the program's, an import's)
   -- or a constructor reaches that, not the local, as a builtin's name does (t467)
-  let t479a = driver_expect_error "local_called_like_foreign" "asm" "foreign abs x\ntwice abs x = abs (abs x)\ninc x = x + 1\nmain = twice inc 5\n" ":2:15: error: in twice: `abs` is a local here, but a call by that name reaches the declared foreign function `abs`: a declared foreign function answers a call by name before any local; rename the local"
-  let t479b = driver_expect_error "local_called_like_imported_foreign" "asm" "import \"stdlib/file.rail\"\nmain =\n  let free = \\p -> p + 1\n  free 5\n" ":4:3: error: in main: `free` is a local here, but a call by that name reaches the declared foreign function `free`"
-  let t479c = driver_expect_error "local_called_like_constructor" "asm" "type T = | Mk v | Nope\nf Mk = Mk 1\ninc x = x + 1\nmain = f inc\n" ":2:8: error: in f: `Mk` is a local here, but a call by that name reaches the constructor `Mk`: a constructor answers a call by name before any local; rename the local"
+  let t479a = driver_expect_error sd "local_called_like_foreign" "asm" "foreign abs x\ntwice abs x = abs (abs x)\ninc x = x + 1\nmain = twice inc 5\n" ":2:15: error: in twice: `abs` is a local here, but a call by that name reaches the declared foreign function `abs`: a declared foreign function answers a call by name before any local; rename the local"
+  let t479b = driver_expect_error sd "local_called_like_imported_foreign" "asm" "import \"stdlib/file.rail\"\nmain =\n  let free = \\p -> p + 1\n  free 5\n" ":4:3: error: in main: `free` is a local here, but a call by that name reaches the declared foreign function `free`"
+  let t479c = driver_expect_error sd "local_called_like_constructor" "asm" "type T = | Mk v | Nope\nf Mk = Mk 1\ninc x = x + 1\nmain = f inc\n" ":2:8: error: in f: `Mk` is a local here, but a call by that name reaches the constructor `Mk`: a constructor answers a call by name before any local; rename the local"
   let t479 = t479a && t479b && t479c
   -- t480: what stays accepted: such a local used as a value, a called local named like a
   -- top-level function (the local answers), and the foreign function called outside the scope
@@ -9145,22 +9199,34 @@ run_tests _ =
   let t483 = driver_dup_one_file sd
   -- t484: a type name defined twice with other constructors, and a constructor written twice in
   -- one type, are names defined twice too
-  let t484a = driver_expect_error "type_defined_twice" "asm" "type T = | A | B\ntype T = | C | D\nmain = 0\n" ": error: 'T' is defined twice, differently: as a type here and as a type at "
-  let t484b = driver_expect_error "constructor_twice_in_one_type" "asm" "type T = | A | A\nmain = 0\n" ": error: 'A' is defined twice in type T; a constructor is defined once"
+  let t484a = driver_expect_error sd "type_defined_twice" "asm" "type T = | A | B\ntype T = | C | D\nmain = 0\n" ": error: 'T' is defined twice, differently: as a type here and as a type at "
+  let t484b = driver_expect_error sd "constructor_twice_in_one_type" "asm" "type T = | A | A\nmain = 0\n" ": error: 'A' is defined twice in type T; a constructor is defined once"
   let t484 = t484a && t484b
   -- t485: one type written twice the same way is one type, and a type may share its name with
   -- its constructor
   let t485 = run_test "type_identical_is_one" "type W = | W int\ntype T = | A | B\ntype T = | A | B\nf t = match t\n  | A -> 1\n  | B -> 2\nmain =\n  let _ = print (show (f B))\n  let _ = print (show (W 5))\n  0" "2\nW 5"
   let t486 = driver_poll_nodes_parses sd
+  -- t487 on: after the move onto the collector, the pin and the compiler's own names (2026-12-11).
+  -- t487: the head ast_flat gives an application of an expression is `.expr` since the compiler's
+  -- own names took a '.' (it was `_expr`), and the argument-count check reads that head again: a
+  -- call through an expression with 16 arguments, and a 16-parameter lambda in such a head, are
+  -- refused (with `_expr` both compiled)
+  let t487a = driver_expect_error sd "closure_call_through_an_expression_past_15_refused" "asm" "f16 a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 = a1 + a16\nmain = (if 1 > 0 then f16 else f16) 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" "error: in main: `(..)` is called through a closure with 16 arguments"
+  let t487b = driver_expect_error sd "lambda_past_15_in_an_applied_expression_refused" "asm" "main = (if 1 > 0 then \\a1 a2 a3 a4 a5 a6 a7 a8 a9 a10 a11 a12 a13 a14 a15 a16 -> a1 else \\b1 b2 b3 b4 b5 b6 b7 b8 b9 b10 b11 b12 b13 b14 b15 b16 -> b1) 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16\n" "error: in main: a lambda takes 16 parameters"
+  let t487 = t487a && t487b
+  let t488 = driver_fn_label_invented sd
+  let t489 = driver_pin_link_two_spellings sd
+  let t490 = driver_expect_error_own_dir sd
+  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/469 tests passed"]
+  let summary = cat [show total, "/473 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 

@@ -5,7 +5,7 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
-- **Traps become compiler messages** (2026-12-11). Tests t460 to t486, 469/469; t270 and t305
+- **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305
   changed with them. Where two parts of the toolchain disagreed and nothing compared them, and the
   compiler holds the fact, the program is refused with the fix named: each refused program was
   certainly wrong, so a warning would have left it reachable.
@@ -102,6 +102,29 @@ All notable changes to Rail are documented here.
     false type error at 8 in a row, the seed after dies with SIGSEGV at 8 in a row; a larger
     arena (`RAIL_ARENA_MB=4000`) makes it pass; a layout-dependent memory defect tied to
     collection, not root-caused here.
+  - **Moved onto the pin, the collector and the compiler's own names** (2026-12-11, t487 to
+    t490). The head `ast_flat` gives an application of an expression is `.expr` since the
+    compiler's own names took a `.`, and `wide_errors` still compared with `_expr`: after the
+    move a call through an expression with 16 arguments and a 16-parameter lambda in such a head
+    compiled (both exit 0) and are refused again (t487). `hm_call_traps` compared the same old
+    spelling, where it only skipped a lookup that finds nothing. A label of a function the
+    compiler makes up (`#grad`'s `f.grad_elt`) defined again by a linked file was reported as a
+    function the program defines; such a name has a `.`, which no program writes, so the line
+    now says the compiler makes it up and a linked file defines it too (t488). A file linked
+    under two spellings is carried once and still read through `pin_read` under each: pinned, it
+    links once and runs; with one spelling's entry gone from `rail.toml` it is refused (t489, a
+    guard that passed before the change too). `driver_expect_error` compiled each case with no
+    `--out-prefix`, so a case that compiled after all wrote `/tmp/rail_out.s` or
+    `/tmp/rail_x86.s`, which every build without a prefix shares; each case now compiles in the
+    suite's own directory (t490: a planted program that compiles goes through the helper for
+    `asm` and `x86`). Measured again after the move with `asm`, the base's seed against this
+    one, over the 236 tracked `.rail` files other than the compiler's own source: 230 of the 230
+    both accept compile to the same assembly, and the one outcome that changed is
+    `tools/fuzz/known/x86_many_params.rail`, refused for its 20-parameter `f20` (it printed the
+    right sums on the seed before, 3 runs of 3, with its 19th argument in x18); out of tree, 20
+    of 20 accepted alike and the other 3 refused alike. That refusal is meant: the file is an
+    x86-64 fixture, on ARM64 its 19th argument travelled in x18, and the x86-64 path still
+    accepts it.
 - **No name the compiler makes up can be written in a program** (2026-12-11). Tests t445 and
   t446, 429/429. Every name the compiler makes up for itself now has a `.`, which the lexer never
   puts in an identifier: the binder of a match on an expression (`.m<N>`), the markers code

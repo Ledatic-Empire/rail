@@ -813,7 +813,7 @@ hm_lost_write st env cx node fname args =
 -- `split "" s` never split. The decoded literal is judged ("\n" is one byte); a delimiter
 -- computed at run time is not.
 hm_call_traps st env cx node fname args =
-  if fname == "_expr" then 0
+  if fname == ".expr" then 0
   else if hm_found (hm_local fname env) then
     let what = hm_first_kind st cx fname (length args)
     if what == "" then 0
