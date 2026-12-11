@@ -5,9 +5,11 @@
 cat parts = join "" parts
 trim s = head (split "\n" s)
 
--- Extract value for a key from a simple JSON object fragment
+-- Extract value for a key from a simple JSON object fragment (str_split: the delimiter is the
+-- whole `"key":"`; split would read its first byte only, and the compiler does not judge a
+-- delimiter computed at run time)
 json_val fragment key =
-  let parts = split (cat ["\"", key, "\":\""]) fragment
+  let parts = str_split (cat ["\"", key, "\":\""]) fragment
   if length parts < 2 then ""
   else
     let after = head (tail parts)

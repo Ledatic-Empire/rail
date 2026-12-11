@@ -777,7 +777,7 @@ let result = map double (map triple [1, 2, 3])
 
 ## Known Limitations
 
-1. **`split` reads only the first character of its delimiter**: a delimiter computed at run time splits at its first character, not on the substring. A string literal delimiter that is not one byte (`split "abc" s`, `split "" s`) is a compile error that names `str_split` or `chars`.
+1. **`split` reads only the first byte of its delimiter**: a delimiter computed at run time splits at its first byte, not on the substring. A string literal delimiter that is not one byte (`split "abc" s`, `split "" s`) is a compile error that names `str_split` or `chars`.
 
 2. **No partial application**: nested lambdas flatten into one multi-parameter closure, and
    a closure called with the wrong number of arguments is not checked (see Nested Lambdas).

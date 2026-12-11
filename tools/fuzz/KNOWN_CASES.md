@@ -74,7 +74,7 @@ of 32767 and their negatives, in tail, comparison, and argument positions.
 |---|---|
 | `and_or_short_circuit` | `&&` and `||` short-circuit (since 2026-11-18; both sides ran before) |
 | `div_mod_truncate` | `/` truncates toward zero; `%` takes the dividend's sign |
-| `split_single_char` | `split` uses only the first character of a delimiter computed at run time; a string literal that is not one byte is a compile error (2026-12-11) |
+| `split_single_char` | `split` uses only the first byte of a delimiter computed at run time; a string literal that is not one byte is a compile error (2026-12-11) |
 | `concat_in_let` | `++` is not an operator anywhere in Rail; strings concatenate with `+` or `join "" [..]`; since 2026-09-07 the parser says exactly that |
 | `head_on_string` | `head`/`tail` walk cons cells only; a string, tuple, or other heap object yields 0 / `[]` like an empty list (was SIGSEGV before 2026-09-07, t195). Since 2026-12-05 the type gate refuses `head "abc"` at compile time; the case reaches the run-time rule through `dyn` |
 

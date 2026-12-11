@@ -226,7 +226,7 @@ chars ""       -- returns []
 
 ### `split`
 
-Split a string at a one-character delimiter.
+Split a string at a one-byte delimiter.
 
 ```rail
 split "," "a,b,c"          -- returns ["a", "b", "c"]
@@ -234,7 +234,7 @@ split " " "hello world"    -- returns ["hello", "world"]
 split "\n" "line1\nline2"  -- returns ["line1", "line2"]
 ```
 
-**Important**: `split` reads only the **first** character of its delimiter; it is not a set of delimiters, and not a substring. A string literal delimiter that is not exactly one byte is a compile error (since 2026-12-11) that names the fix: `str_split` for a longer one, `chars` for the empty one. A delimiter computed at run time is not judged:
+**Important**: `split` reads only the **first** byte of its delimiter; it is not a set of delimiters, and not a substring. A string literal delimiter that is not exactly one byte is a compile error (since 2026-12-11) that names the fix: `str_split` for a longer one, `chars` for the empty one. A delimiter computed at run time is not judged:
 
 ```rail
 let d = "ab"

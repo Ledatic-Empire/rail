@@ -98,8 +98,8 @@ lookup's own shell call, after a miss); one found nowhere is a compile error, an
 `import_after_as` skips its `as Name` as a found one's is skipped), their declarations merged
 ahead of the program's own by `import_merge`, which drops a declaration imported twice along
 two paths (a diamond) and keeps a genuinely different one. `dup_defs` refuses that conflict: a
-function, value, foreign function or constructor that two declarations define differently is an
-error naming both files (an imported body carries its file in `NSrc`, a type or a foreign
+function, value, foreign function, constructor or type that two declarations define differently
+is an error naming both files (an imported body carries its file in `NSrc`, a type or a foreign
 declaration in its last field), and `dedup_decls` keeps one of two identical declarations
 wherever they meet, so the assembler, which refuses a label defined twice, sees one.
 
@@ -319,7 +319,7 @@ program. Every clash between two concrete types is printed as `file:line:col: er
 <fn>: <what>` and the build stops. The rules are in [TYPES.md](TYPES.md). The gate also
 refuses two calls the code generator decides by name: a `split` whose literal delimiter is not
 one byte, and a call to a local named like a builtin (`call_first_names` passes the names
-`cg_bi` answers before any local). `dyn_erase_decls`
+`cg_bi` answers before any local), a constructor or a declared foreign function. `dyn_erase_decls`
 then removes each `dyn x` (the marker for a dynamically typed value) after `get_arities`
 has read it, so the code generators never see one. The x86-64 driver calls the same gate.
 

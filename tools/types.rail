@@ -776,7 +776,7 @@ hm_app st env cx node =
   let (fname, args) = ast_flat node
   let ats = hm_infer_l st env cx args
   let _ = hm_lost_write st env cx node fname args
-  let _ = hm_call_traps st env node fname args
+  let _ = hm_call_traps st env cx node fname args
   let r = hm_app_ty st env cx node fname args ats k
   if hm_forced_site st k then TDyn else r
 -- A function with no parameters is evaluated again at every use (`g = arr_new 4 0` is a new array
@@ -799,23 +799,37 @@ hm_lost_write st env cx node fname args =
           else 0
     | _ -> 0
 -- Two calls the code generator decides by name, refused here (2026-12-11).
--- A local (a parameter, a let, a lambda parameter, a pattern variable) named like a builtin and
--- called reaches the builtin: cg_bi answers a call by name before it looks at the locals, while
--- this checker types the call as the local (`twice length x = length (length x)` gave 0 for
--- `twice inc 5`, not 7). Slot 4 of the name array holds the names the code generator answers
--- first, as "|head|tail|..|" (the gate passes them in); send and recv are answered first only
--- at the counts cg_bi takes. Using such a local as a value is right and stays accepted.
+-- A local (a parameter, a let, a lambda parameter, a pattern variable) called by a name the code
+-- generator answers ahead of the locals reaches that, not the local, while this checker types the
+-- call as the local (`twice length x = length (length x)` gave 0 for `twice inc 5`, not 7). cg2
+-- tries, in order: a builtin (cg_bi; slot 4 of the name array holds their names as
+-- "|head|tail|..|", the float builtins included, passed in by the gate; send and recv only at the
+-- counts cg_bi takes), a constructor and a declared foreign function (the arity map), and only
+-- then the locals. A top-level function or value, the program's or an import's, does not answer
+-- first: the local does. A local named like a builtin or a foreign function and used as a value
+-- reads the local and stays accepted.
 -- split with a literal delimiter that is not one byte: the runtime reads the delimiter's first
 -- byte (runtime/arm64/closure.s, tools/x86_rt.s), so `split "::" s` split at ':' and
 -- `split "" s` never split. The decoded literal is judged ("\n" is one byte); a delimiter
 -- computed at run time is not.
-hm_call_traps st env node fname args =
+hm_call_traps st env cx node fname args =
   if fname == "_expr" then 0
   else if hm_found (hm_local fname env) then
-    if hm_answered_first st fname (length args) then hm_err st (cat ["`", fname, "` is a local here, but a call by that name reaches the builtin `", fname, "`: a builtin answers a call by name before any local; rename the local"])
-    else 0
+    let what = hm_first_kind st cx fname (length args)
+    if what == "" then 0
+    else hm_err st (cat ["`", fname, "` is a local here, but a call by that name reaches the ", what, " `", fname, "`: a ", what, " answers a call by name before any local; rename the local"])
   else if fname == "split" then hm_split_delim st args
   else 0
+-- what answers a call by the name n ahead of a local, in cg2's order; "" when the local does
+hm_first_kind st cx n nargs =
+  if hm_answered_first st n nargs then "builtin"
+  else
+    let (genv, ctors) = cx
+    if hm_is_ctor (hm_ctor n ctors) then "constructor"
+    else
+      let sch = hm_scheme n genv
+      if hm_is_scheme sch && hm_sch_fi sch < 0 then "declared foreign function"
+      else ""
 hm_answered_first st n nargs =
   if n == "send" then nargs == 2
   else if n == "recv" then nargs == 1
@@ -830,7 +844,7 @@ hm_split_delim st args =
       -- built at run time whose byte is 9 and whose next seven are zero as a tagged string, and
       -- the lexer builds "\t" so)
       else if str_sub d 1 1 == "" then 0
-      else hm_err st (cat ["`split ", hm_quote d, " ", s, "`: split uses only the first character of its delimiter; write `str_split ", hm_quote d, " ", s, "`"])
+      else hm_err st (cat ["`split ", hm_quote d, " ", s, "`: split uses only the first byte of its delimiter; write `str_split ", hm_quote d, " ", s, "`"])
     | _ -> 0
 -- a string as a Rail literal, for a message
 hm_quote s = cat ["\"", join "" (map hm_esc_ch (chars s)), "\""]
@@ -1717,7 +1731,7 @@ hm_print_all pre xs = if xs == [] then 0 else let _ = print (cat [pre, head xs])
 -- The type errors of a program, each placed at file:line:col: every clash between two concrete
 -- types that the first round of inference finds (later rounds run with slots forced to dyn,
 -- which would hide them). decls is the program as parsed, positions included (pprog_at);
--- fname is the file its own functions are reported in; firsts, the names the code generator
+-- fname is the file its own functions are reported in; firsts, the builtins the code generator
 -- answers by name before any local ("|head|tail|..|", hm_call_traps).
 hm_type_errors decls fname firsts =
   let (st, pre) = hm_prepare (hm_new_store 0) decls
