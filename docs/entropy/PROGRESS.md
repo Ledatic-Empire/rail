@@ -56,13 +56,13 @@ Measured with `git ls-files`, a content hash per file and an AST hash per Python
 
 | Repo | Result |
 |---|---|
-| fieldcraft | 169 tests and `tools/review/pass.py` pass; 12 modules, no import cycle, no repeated function body. Left: key lookup in two places with different precedence, `free_port` twice, test setup repeated in four files. Not worth the regression risk on the revenue repo. |
+| a product repo | 169 tests and `tools/review/pass.py` pass; 12 modules, no import cycle, no repeated function body. Left: key lookup in two places with different precedence, `free_port` twice, test setup repeated in four files. Not worth the regression risk. |
 | plasma-lab | 2,413 of 2,893 files are duplicate content: `tools/refute` holds about 2,600 files, snapshots of the engine tree per refutation run. They are experiment records. Deleting them is the owner's call. |
 | rail-lab | 1,027 of 3,914 files duplicate; 2,658 are fuzz corpus. Research data, not code. |
 | compound, lab | Patch files and notes; 14 and 2 duplicate files. No code to restructure. |
-| clerk, ledatic-life, ledatic-arm, wyandottewater, pursue, ledatic-eco, rail-plasma, dns-sink, fusion-workbench, ledatic-site | 5 to 41 Python files each; no repeated function body of 4 or more statements anywhere. |
-| detroitsalsa | Three-line scene helpers repeated across scene scripts (`slab` x3, `glow`, `empty`): an art project, not a system. |
-| wish-you-were-here | Hands-off by the owner's rule. One test helper (`outbox`) repeated in two test files. Untouched. |
+| ten smaller repos | 5 to 41 Python files each; no repeated function body of 4 or more statements anywhere. |
+| one more | Three-line scene helpers repeated across scene scripts (`slab` x3, `glow`, `empty`): an art project, not a system. |
+| one more | Hands-off by the owner's rule. One test helper (`outbox`) repeated in two test files. Untouched. |
 
 No repo in this list has a safe change whose value exceeds its risk. `plasma-lab/tools/refute` is the one
 large item and needs the owner.
@@ -90,4 +90,4 @@ the request chain is not done. One API key lookup since commit 9e6c701 (fieldcra
 - Measured: 307 tracked files; the only byte-duplicates are 14 repeated screenshots under `docs/plans/shots` (records, left). The 15 section links in the top nav are identical across 21 pages; drift is only in the per-page CTA link and active markers. `tios.html` has its own nav by design.
 - Added `tests/nav_consistency_test.sh` (fails on a planted typo, exit 1). README drops the stale "eight pages".
 - Pending, owner: two KV upload implementations, `deploy.sh` (bulk, 968 lines) and `railgen/cf_deploy.rail` (one file plus cache purge). Different callers (cron generators versus manual pushes); merging them touches the live deploy path, so left. Uncommitted `sitemap.xml` in the main checkout belongs to another session and was not touched.
-- Round 10: only the Mini, Air and Pi exist (owner, 2026-11-27; Studio sold 2026-10-13). Deleted the x86/Windows agent (no node, no caller) and the Studio entries in the fleet scripts.
+- Round 10: only three nodes exist (owner, 2026-11-27). Deleted the x86/Windows agent (no node, no caller) and the Studio entries in the fleet scripts.

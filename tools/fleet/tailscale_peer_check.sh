@@ -6,9 +6,9 @@
 # On drift: posts Slack DM + logs; does not modify anything.
 #
 # Baseline file format (one Tailscale hostname per line):
-#   mini
-#   homem1air-2
-#   fleet0
+#   <host-1>
+#   <host-2>
+#   <host-3>
 #
 # To reset the baseline after an intended fleet change:
 #   tailscale status | awk 'NR>1 {print $2}' | sort > ~/.fleet/allowed_tailnet_peers
