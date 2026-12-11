@@ -69,7 +69,7 @@ Ten lines including the comment. Functions are `name args = body`. `main` is the
 
 ```
 ... (long test log) ...
-405/405 tests passed
+410/410 tests passed
 ```
 
 The test suite covers parser, codegen, type inference, the runtime allocator, and the standard library. Every test should pass. Two suites at once share no file, so a short count is a failure: read the `FAIL` lines.

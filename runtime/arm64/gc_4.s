@@ -45,6 +45,130 @@ _rail_gc:
 .Lgc_have_stack:
     adrp x1, _gc_mark_top@PAGE
     str xzr, [x1, _gc_mark_top@PAGEOFF]
+// The start map: before anything is marked, walk the blocks by their headers (the sweep's walk,
+// same conditions, same steps) and set one bit per object start, bit (obj - base) >> 3. Until
+// 2026-12-11 _gc_try_mark took any 8-aligned heap address whose word read 1 to 9 for an object:
+// a word pointing inside a live object (a stale frame slot, the tail of a reused block, whose
+// header still gives its first size) set bit 63 in that object's data, which the sweep never
+// clears. Blocks are never split, merged or moved, and the heap pointer moves back only in
+// arena_reset, so the map is kept and the walk goes on from where the last one stopped. It
+// starts again from the base, after clearing every byte that may hold a bit, when
+// _rail_free_list_clear (arena_reset) has zeroed _gc_walk_end or the heap pointer lies below it.
+// The map is sized for the whole reservation when first taken (an mmap: only the pages the
+// heap's extent reaches are touched) and an old one is not returned, as the mark stack's is
+// not. x19 = base, x20 = heap_ptr, x21 = bytes the map needs, x22 = the map, x23 = a map word's
+// index; the frame walk below sets all five afresh.
+//@ piece
+    adrp x19, _rail_heap_base@PAGE
+    ldr x19, [x19, _rail_heap_base@PAGEOFF]
+    adrp x20, _rail_heap_ptr@PAGE
+    ldr x20, [x20, _rail_heap_ptr@PAGEOFF]
+    sub x21, x20, x19
+    lsr x21, x21, #9
+    add x21, x21, #2
+    lsl x21, x21, #3
+    adrp x22, _gc_start_map@PAGE
+    ldr x22, [x22, _gc_start_map@PAGEOFF]
+    cbz x22, .Lgcsm_new
+    adrp x0, _gc_start_map_cap@PAGE
+    ldr x0, [x0, _gc_start_map_cap@PAGEOFF]
+    cmp x0, x21
+    b.hs .Lgcsm_have
+// A new map: for the reservation's end (_rail_heap_limit when it lies past _rail_heap_end; on
+// Linux it is 0 and the fixed heap ends at _rail_heap_end), never smaller than the need. It is
+// fresh from mmap, all zero, and is walked from the base.
+//@ piece
+.Lgcsm_new:
+    adrp x0, _rail_heap_end@PAGE
+    ldr x0, [x0, _rail_heap_end@PAGEOFF]
+    adrp x1, _rail_heap_limit@PAGE
+    ldr x1, [x1, _rail_heap_limit@PAGEOFF]
+    cmp x1, x0
+    csel x0, x1, x0, hi
+    sub x0, x0, x19
+    lsr x0, x0, #9
+    add x0, x0, #2
+    lsl x0, x0, #3
+    cmp x0, x21
+    csel x0, x21, x0, lo
+    str x0, [x29, #24]
+    bl _malloc
+    cbz x0, .Lgcsm_oom
+    mov x22, x0
+    adrp x1, _gc_start_map@PAGE
+    str x0, [x1, _gc_start_map@PAGEOFF]
+    ldr x0, [x29, #24]
+    adrp x1, _gc_start_map_cap@PAGE
+    str x0, [x1, _gc_start_map_cap@PAGEOFF]
+    adrp x1, _gc_map_dirty@PAGE
+    str xzr, [x1, _gc_map_dirty@PAGEOFF]
+    adrp x1, _gc_walk_end@PAGE
+    str xzr, [x1, _gc_walk_end@PAGEOFF]
+//@ piece
+.Lgcsm_have:
+    adrp x0, _gc_walk_end@PAGE
+    ldr x0, [x0, _gc_walk_end@PAGEOFF]
+    cbz x0, .Lgcsm_full
+    cmp x0, x20
+    b.ls .Lgcsm_walk
+//@ piece
+.Lgcsm_full:
+    adrp x1, _gc_map_dirty@PAGE
+    ldr x1, [x1, _gc_map_dirty@PAGEOFF]
+    mov x0, x22
+    add x1, x22, x1
+.Lgcsm_zero:
+    cmp x0, x1
+    b.hs .Lgcsm_walk0
+    str xzr, [x0]
+    add x0, x0, #8
+    b .Lgcsm_zero
+.Lgcsm_walk0:
+    mov x0, x19
+// x0 = the header the walk starts at. The map word that holds the bit of the next object is kept
+// in x7 (its index in x23) and stored when the walk moves to the next word and when it stops.
+// The step is the sweep's, pos + 8 + round8(size), written (pos + 15 + size) & -8 (pos is a
+// multiple of 8) so the next header's address waits on the loaded size for two adds, not four.
+//@ piece
+.Lgcsm_walk:
+    add x1, x0, #8
+    sub x23, x1, x19
+    lsr x23, x23, #9
+    ldr x7, [x22, x23, lsl #3]
+//@ piece
+.Lgcsm_step:
+    add x1, x0, #8
+    cmp x1, x20
+    b.hi .Lgcsm_walked
+    ldr x2, [x0]
+    add x3, x1, x2
+    cmp x3, x20
+    b.hi .Lgcsm_walked
+    sub x4, x1, x19
+    lsr x4, x4, #3
+    lsr x5, x4, #6
+    cmp x5, x23
+    b.ne .Lgcsm_word
+.Lgcsm_set:
+    mov x6, #1
+    lsl x6, x6, x4
+    orr x7, x7, x6
+    add x0, x0, #15
+    add x0, x0, x2
+    and x0, x0, #-8
+    b .Lgcsm_step
+.Lgcsm_word:
+    str x7, [x22, x23, lsl #3]
+    mov x23, x5
+    ldr x7, [x22, x23, lsl #3]
+    b .Lgcsm_set
+//@ piece
+.Lgcsm_walked:
+    str x7, [x22, x23, lsl #3]
+    adrp x1, _gc_walk_end@PAGE
+    str x0, [x1, _gc_walk_end@PAGEOFF]
+    adrp x1, _gc_map_dirty@PAGE
+    str x21, [x1, _gc_map_dirty@PAGEOFF]
 // Walk stack frames via x29 chain
 //@ piece
     mov x19, x29
@@ -279,4 +403,15 @@ _rail_gc:
     ldp x21, x22, [x29, #64]
     ldp x29, x30, [sp], #96
     ret
+// No memory for the start map is fatal, said out loud. _write and _exit, not a Darwin svc: the
+// Linux build carries this text and links tools/linux_libc.s, which defines both.
+//@ piece
+.Lgcsm_oom:
+    mov x0, #2
+    adrp x1, _gc_map_msg@PAGE
+    add x1, x1, _gc_map_msg@PAGEOFF
+    mov x2, #30
+    bl _write
+    mov x0, #1
+    bl _exit
 

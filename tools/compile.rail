@@ -7522,8 +7522,11 @@ run_tests _ =
   -- _malloc (over 64 KB, so a fresh mmap) and released it with the no-op _free, so arena_reset
   -- could not reclaim it and the entropy beacon leaked 384 KB a frame. The fix (route it through
   -- _rail_chained_malloc) was lost twice, in May and again after July, so it is pinned here:
-  -- 600 write+read rounds leak 460,800 KB of address space without it and none with it.
-  let t253 = run_test "f32_staging_buffer_freed" "f32_path u = cat [head args, \".f32\"]\nvsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n src dst =\n  if i >= n then 0\n  else\n    let m = arena_mark 0\n    let _ = float_arr_to_f32_file (f32_path 0) src 98304\n    let _ = float_arr_from_f32_file (f32_path 0) dst 98304\n    let _ = arena_reset m\n    spin (i + 1) n src dst\nmain =\n  let src = float_arr_new 98304 0.5\n  let dst = float_arr_new 98304 0.0\n  let a = vsz 0\n  let _ = spin 0 600 src dst\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (to_int (float_arr_get dst 98303 *. 2.0)))\n  0" "true\n1"
+  -- 600 write+read rounds leak 460,800 KB of address space without it and none with it. The count
+  -- starts after 1,100 allocations, so under RAIL_GC_STRESS (gc_stress.py's N up to 1021) a first
+  -- collection has taken what it keeps once, the start map's 1 GB of address space among it
+  -- (2026-12-11).
+  let t253 = run_test "f32_staging_buffer_freed" "f32_path u = cat [head args, \".f32\"]\nvsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n src dst =\n  if i >= n then 0\n  else\n    let m = arena_mark 0\n    let _ = float_arr_to_f32_file (f32_path 0) src 98304\n    let _ = float_arr_from_f32_file (f32_path 0) dst 98304\n    let _ = arena_reset m\n    spin (i + 1) n src dst\nmain =\n  let src = float_arr_new 98304 0.5\n  let dst = float_arr_new 98304 0.0\n  let _ = length (range 1100)\n  let a = vsz 0\n  let _ = spin 0 600 src dst\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (to_int (float_arr_get dst 98303 *. 2.0)))\n  0" "true\n1"
   -- t254: a mark stack with more than 524,288 pending objects grows instead of dropping them.
   -- Each cell of a list of 600,000 two-element lists leaves its head pending, so the frontier
   -- passes the old cap; before the fix a collection at RAIL_ARENA_MB=16 cut the spine at cell
@@ -7532,7 +7535,9 @@ run_tests _ =
   let t254 = run_env "mark_stack_grows" "RAIL_ARENA_MB=16" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons [i, i + 1] acc)\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [7, 7, 7] acc)\nsum2 xs acc = if xs == [] then acc else\n  let l = head xs\n  sum2 (tail xs) (acc + head l + head (tail l))\nmain =\n  let xs = mk 0 600000 []\n  let ys = churn 0 2000000 []\n  let _ = print (show (sum2 xs 0))\n  let _ = print (show (length xs))\n  let _ = print (show (length ys))\n  0\n" "360000000000\n600000\n2000000\nrc=0"
   -- t255: the mark stack is kept across collections. 1,000 collections under RAIL_GC_STRESS=1
   -- took 4 GB of address space before the fix (one 4 MB mmap each, given to the no-op _free).
-  let t255 = run_stressed "mark_stack_kept" "1" "vsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n acc = if i >= n then acc else spin (i + 1) n (cons i acc)\nmain =\n  let a = vsz 0\n  let xs = spin 0 1000 []\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (length xs))\n  0\n" "true\n1000\nrc=0"
+  -- The first collection takes what is kept once (the mark stack, and since 2026-12-11 the
+  -- start map, 1 GB of address space for the 64 GB reservation), so the count starts after it.
+  let t255 = run_stressed "mark_stack_kept" "1" "vsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n acc = if i >= n then acc else spin (i + 1) n (cons i acc)\nmain =\n  let _ = vsz 0\n  let a = vsz 0\n  let xs = spin 0 1000 []\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (length xs))\n  0\n" "true\n1000\nrc=0"
   let s_mhd = (if t253 then 1 else 0)
   -- t256: frames on a fiber stack are walked by the collector. The fiber builds a list, churns
   -- allocations (a collection every third one), and sums the list; a nested fiber captures the
@@ -7808,14 +7813,39 @@ run_tests _ =
   let t420 = driver_extra_words_refused sd
   let t421 = driver_self_refused_source sd
   let t422 = driver_run_no_main sd
+  -- t423 to t427: the collector marks object starts only (runtime/arm64/gc_2.s and gc_4.s,
+  -- 2026-12-11). A word pointing inside a live object at a word that read 1 to 9 was taken for an
+  -- object: bit 63 went into the object's data and stayed, and 4 read back as -4611686018427387900.
+  -- memchr finds the address of an int array's element 4 (the word 9); each program holds it
+  -- across collections and prints the element. The array comes after 6,000 blocks, so a walk of
+  -- the headers that falls behind leaves it in the part the old test still governs.
+  -- t423: the word is a list's head (written while the element read 1000, so no frame can mark it)
+  let t423 = run_env "gc_interior_word_in_a_list" "RAIL_GC_STRESS=50" "foreign memchr p c n -> ptr\ninner a =\n  let _ = arr_set a 1 4\n  let w = memchr a 9 32\n  let _ = arr_set a 1 1000\n  [w]\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [i, i] acc)\nmain =\n  let pre = churn 0 2000 []\n  let a = arr_new 2 0\n  let keep = inner a\n  let _ = arr_set a 1 4\n  let g = churn 0 1000 []\n  let _ = print (show (arr_get a 1))\n  let _ = print (show (length keep + length g + length pre))\n  0\n" "4\n3001\nrc=0"
+  -- t424: the word is a local in main's frame
+  let t424 = run_env "gc_interior_word_in_a_frame" "RAIL_GC_STRESS=50" "foreign memchr p c n -> ptr\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [i, i] acc)\nsame p q = p == q\nmain =\n  let pre = churn 0 2000 []\n  let a = arr_new 2 0\n  let _ = arr_set a 1 4\n  let w = memchr a 9 32\n  let g = churn 0 1000 []\n  let _ = print (show (arr_get a 1))\n  let _ = print (show (same w w))\n  let _ = print (show (length g + length pre))\n  0\n" "4\ntrue\n3000\nrc=0"
+  -- t425: after arena_reset one 40-element array lies where 400 small blocks were, a word points
+  -- at each element, and every allocation collects: the record of starts is cleared and rebuilt
+  -- (left as it was before the reset, 31 of 40 survived)
+  let t425 = run_env "gc_starts_rebuilt_after_reset" "RAIL_GC_STRESS=1" "foreign memchr p c n -> ptr\nsmall i n acc = if i >= n then acc else small (i + 1) n (cons (i, i) acc)\nphase1 n = length (small 0 n [])\nfours a i n = if i >= n then 0 else\n  let _ = arr_set a i 4\n  fours a (i + 1) n\nptrs a i n acc = if i >= n then acc else\n  let _ = arr_set a i 4\n  let p = memchr a 9 (16 + 8 * n)\n  let _ = arr_set a i 0\n  ptrs a (i + 1) n (cons p acc)\ncount a i n c = if i >= n then c else count a (i + 1) n (if arr_get a i == 4 then c + 1 else c)\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [i] acc)\nmain =\n  let m = arena_mark 0\n  let k = phase1 200\n  let _ = arena_reset m\n  let a = arr_new 40 0\n  let ps = ptrs a 0 40 []\n  let _ = fours a 0 40\n  let g = churn 0 100 []\n  let _ = print (show (count a 0 40 0))\n  let _ = print (show (length ps + length g + k))\n  0\n" "40\n340\nrc=0"
+  -- t426: the word is in the tail of a reused block, the measured chain in small: dead pairs hold
+  -- it, and in a 1 MB arena the free list hands their 32-byte blocks to 16-byte constructed
+  -- values whose headers still say 32, so the collector reads the pairs' old fields as fields
+  -- (with the pairs holding 0 instead, the old collector printed 4)
+  let t426 = run_env "gc_stale_tail_of_a_reused_block" "RAIL_ARENA_MB=1" "foreign memchr p c n -> ptr\ntype N = | Nothing | Just int\ntlen t =\n  let (x, y) = t\n  1\nfill w i n acc = if i >= n then acc else fill w (i + 1) n (acc + tlen (w, w))\nphase_f a n =\n  let _ = arr_set a 1 4\n  let w = memchr a 9 32\n  let _ = arr_set a 1 1000\n  fill w 0 n 0\nholds i n acc = if i >= n then acc else holds (i + 1) n (cons Nothing acc)\nmain =\n  let a = arr_new 2 0\n  let k = phase_f a 60000\n  let _ = arr_set a 1 4\n  let h = holds 0 40000 []\n  let _ = print (show (arr_get a 1))\n  let _ = print (show (k + length h))\n  0\n" "4\n100000\nrc=0"
+  -- t427: the same with no collection between the reset and a 5 MB array laid past the point
+  -- where the last walk stopped (it recorded the first 4 MB of 5 MB of live pairs): the walk must
+  -- start again from the base (_rail_free_list_clear, arena_reset's, zeroes _gc_walk_end;
+  -- without that, 31 of 40 survived)
+  let t427 = run_env "gc_starts_rebuilt_when_reset_is_passed" "RAIL_ARENA_MB=4" "foreign memchr p c n -> ptr\nlive i n acc = if i >= n then acc else live (i + 1) n (cons (i, i) acc)\nphase1 n = length (live 0 n [])\nfours a i n = if i >= n then 0 else\n  let _ = arr_set a i 4\n  fours a (i + 1) n\nptrs a i n acc = if i >= n then acc else\n  let _ = arr_set a i 4\n  let p = memchr a 9 (16 + 8 * n)\n  let _ = arr_set a i 0\n  ptrs a (i + 1) n (cons p acc)\ncount a i n c = if i >= n then c else count a (i + 1) n (if arr_get a i == 4 then c + 1 else c)\nspin i n acc = if i >= n then acc else spin (i + 1) n (acc + length [i])\nmain =\n  let m = arena_mark 0\n  let k = phase1 70000\n  let _ = arena_reset m\n  let a = arr_new 655360 0\n  let ps = ptrs a 0 40 []\n  let _ = fours a 0 40\n  let g = spin 0 400000 0\n  let _ = print (show (count a 0 40 0))\n  let _ = print (show (length ps + g + k))\n  0\n" "40\n470040\nrc=0"
+  let s_gcs = (if t423 then 1 else 0) + (if t424 then 1 else 0) + (if t425 then 1 else 0) + (if t426 then 1 else 0) + (if t427 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/405 tests passed"]
+  let summary = cat [show total, "/410 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 

@@ -5,6 +5,70 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **The collector marks object starts only** (2026-12-11). Tests t423 to t427; 410/410. A program
+  importing `stdlib/https_strict.rail` was refused with a false type error, or died with exit 139,
+  at some output-prefix lengths and not at others; nothing in it was wrong.
+  - **Root cause.** `_gc_try_mark` (`runtime/arm64/gc_2.s`) took any 8-aligned heap address whose
+    word read 1 to 9 for an object: it set bit 63 in that word and traced it. A word that points
+    inside a live object reaches it from a stack frame (a slot is skipped only when its function's
+    descriptor says int or float), from any field `_gc_drain` (`gc_3.s`) traces, and from the
+    stale tail of a reused block: the drain counts a tuple's and a constructed value's fields
+    from the block's size header, and a block the free list hands out again keeps its first
+    size. The sweep (`gc_4.s`) clears mark bits only at block starts, so the bit stayed in the
+    object's data. The traced chain: a 32-byte block held a parser pair, then a one-character
+    string whose bytes rewrote the low bytes of the pair's stale pointer (now 8 bytes into a
+    live node), then a 16-byte constructed value; the drain read the stale word and set bit 63 in
+    the node's constructor index, and the type gate's match took the node for another
+    constructor. On the base seed an int array's element 4, pointed at from a list, a frame or
+    the stale tail of a reused block, reads back as -4611686018427387900 (t423, t424, t426).
+  - **Now.** Before anything is marked, `_rail_gc` walks the blocks by their headers (the sweep's
+    conditions and step) and sets one bit per object start in a map, one bit per 8 heap bytes;
+    `_gc_try_mark` refuses an address below the point that walk reached unless its bit is set
+    (past it, the tag test alone, as before). The map comes from `_malloc` at the first
+    collection, sized for the whole reservation (1 GB of address space for the 64 GB one; a page
+    is touched only when the heap reaches it), and is kept. Blocks are never split, merged or
+    moved, so each collection walks on from where the last walk stopped; when `arena_reset` has
+    run (`_rail_free_list_clear`, its only caller, zeroes `_gc_walk_end`) or the heap pointer
+    lies below the walk's end, every byte that may hold a bit is cleared and the walk starts
+    from the base. No memory for the map is fatal and said on stderr through `_write` and
+    `_exit`, which `tools/linux_libc.s` also defines. t255 (`mark_stack_kept`) and t253
+    (`f32_staging_buffer_freed`) count address space from after a first collection, which now
+    takes the map once (t253 had become `gc_stress.py`'s one DIFF: 1,052,688 KB where it allows
+    65,536). Every program's bytes change, since each carries the runtime.
+  - **Measured** (this seed against the base, a 24 GB Mac, median of 5 interleaved runs,
+    `/usr/bin/time -l`, another session's builds running alongside): `self` 10.94 s against
+    10.61 s (+3.1%; +2.4% in an earlier set), peak footprint 7.54 GB against 7.47 GB (+0.9%); a
+    two-line program importing the TLS stack 4.81 s against 4.70 s (+2.3%; +4.4% earlier), peak
+    5.12 GB against 5.08 GB (+0.7%); a program that holds 1,000,000 pairs while 20,000,000
+    three-element lists go by at `RAIL_ARENA_MB=16` (34 collections; 0.27 s with none) 0.77 s
+    against 0.76 s. Three examples and a program with `link` lines print what they printed; the
+    x86 text of `examples/fibonacci.rail` is the same bytes; `linux tools/compile.rail` writes an
+    ELF. A counting build (not shipped) ran the 377 programs of `gc_stress.py` and the suite's
+    `run_env` tests under `RAIL_GC_STRESS`: 657,467 walks, none stopped short of the heap pointer.
+    A two-line program importing `stdlib/https_strict.rail`, compiled from a directory holding a
+    fresh copy of the seed with an `--out-prefix` of each length from 1 to 120 (`abcd/` and s's):
+    the base seed exits 139 at 63, 69, 87, 89 and 94 and refuses it at 86 (a false type error in
+    `rsa_pkcs1_v15_verify_sha256`; 63 and 86 again on a second run), this seed builds it at all
+    120; `asm stdlib/https_strict.rail` to an output path of each length from 3 to 62: the base
+    seed exits 139 at 28 and 32, this seed at none. `tools/verify/stdlib_alone.rail` passes;
+    `gc_stress.py --jobs 3 --budget 30`: 0 DIFF (356 ok, 4 slow, 7 expected skips).
+  - **Considered.** Removing the stale words instead (clearing a reused block's tail, or tracing
+    only the fields an object has) is smaller and stops the traced chain, but a stale or interior
+    word in a frame still corrupts a live object (t424), and a guess such as "the word before it
+    looks like a size header" is wrong for ordinary data (in the tuple (20, 1) the second field
+    follows the word 41 and reads as 3). The map makes the test exact. A full rebuild of the map
+    at every collection was built first: `self` +7.1%, over the 5% this change allowed itself.
+    Walking on from the last walk's end alone gave +6.3%: `self` makes four collections and each
+    walks blocks no walk has seen (165 million in all), so the cost was the walk's step, not
+    repetition. Holding the map word in a register and writing the step as (pos + 15 + size) & -8
+    gave the numbers above. The bit test in `_gc_try_mark` costs nothing measurable.
+  - **Not claimed.** A stale word can still keep a dead object alive until it is overwritten; it
+    can no longer damage a live one (field counts from the header, precision, is a separate
+    change). An object reached only through an interior pointer was never kept alive and still
+    is not. The x86_64 collector (`tools/x86_rt.s`) is unchanged. The Linux ARM64 build links and
+    was not run (no Linux host here); by reading, its `_malloc` serves the 16 MB map with one
+    mmap. A program that defines a function named `write` has it called by the no-memory path,
+    as one named `exit` already is by the runtime's other fatal paths.
 - **Defaults that just work** (2026-12-11). Tests t402 to t422; t205 is retired; 405/405. A bare
   `./rail_native self` compiles the compiler with no setting; the compiler finds its own files
   from any directory; the driver refuses what it does not understand and names the fix.
