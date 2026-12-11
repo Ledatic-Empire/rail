@@ -201,7 +201,7 @@ tc3 c r acc pacc ln col =
     tc af (cons ("dir", wr) acc) (cons (ln, col) pacc) ln (col + 1 + wn)
   -- A character the language has no use for is a token the parser refuses. Until
   -- 2026-11-18 it was dropped, so `2 ^ 3` compiled as the application `2 3`. A carriage
-  -- return is still dropped: a third of the tracked sources have CRLF line ends.
+  -- return is still dropped, without a column, so a CRLF source reads as its LF twin (t452).
   else if c == "\r" then tc r acc pacc ln col
   else tc r (cons ("bad", c) acc) (cons (ln, col) pacc) ln (col + 1)
 
@@ -311,6 +311,85 @@ tok_zip ts ps acc =
     let (tg, v) = head ts
     let (ln, col) = head ps
     tok_zip (tail ts) (tail ps) (cons (tg, v, ln * 4096 + (if col > 4095 then 4095 else col)) acc)
+
+-- The canonical form of a source, version 1 (`rail_native fmt`, 2026-12-11). Only whitespace the
+-- lexer does not read changes: a line ends in LF, with no space, tab or CR before it; a tab outside
+-- a string literal or a comment becomes one space (tc counts a tab as one column, so a wider one
+-- could move a match arm); a run of blank lines becomes one; no blank line opens or closes the
+-- text, and it ends in one newline. The bytes of a string literal never change (a newline inside
+-- one does not end a line, for tc or here), and a comment changes only at the end of its line.
+-- The walk reads as tc does: `"` outside a comment opens a string, a backslash in a string takes
+-- the next character whatever it is, `--` outside a string comments out the rest of the line. A
+-- text that ends inside a string keeps its end as it is. A text with no line that is not blank
+-- becomes empty. A CR that does not end a line is kept, inside a string or not (tc drops one
+-- outside a string without counting a column).
+fmt_text src =
+  let (lines, open) = fmt_walk (chars src) 0 [] 0 0 []
+  let kept = fmt_keep lines false false []
+  if kept == [] then ""
+  else if open then join "\n" kept
+  else cat [join "\n" kept, "\n"]
+
+-- st: 0 code, 1 inside a string, 2 inside a comment. acc is the line so far, reversed, n its
+-- length, prot the length up to the last byte of a string (the end of a line is trimmed back to
+-- it, no further); lines the lines done, reversed, a blank one as "".
+fmt_walk cs st acc n prot lines =
+  if cs == [] then
+    let (a2, _) = if st == 1 then (acc, n) else fmt_strip acc n prot
+    (rev (cons (join "" (rev a2)) lines), st == 1)
+  else
+    let c = head cs
+    let r = tail cs
+    if st == 1 then
+      if c == "\\" && r != [] then fmt_walk (tail r) 1 (cons (head r) (cons c acc)) (n + 2) (n + 2) lines
+      else if c == "\"" then fmt_walk r 0 (cons c acc) (n + 1) (n + 1) lines
+      else fmt_walk r 1 (cons c acc) (n + 1) (n + 1) lines
+    else if c == "\n" then
+      let (a2, _) = fmt_strip acc n prot
+      fmt_walk r 0 [] 0 0 (cons (join "" (rev a2)) lines)
+    else if st == 2 then fmt_walk r 2 (cons c acc) (n + 1) prot lines
+    else if c == "\"" then fmt_walk r 1 (cons c acc) (n + 1) (n + 1) lines
+    else if c == "-" && lx_pk r == "-" then fmt_walk r 2 (cons c acc) (n + 1) prot lines
+    else if c == "\t" then fmt_walk r 0 (cons " " acc) (n + 1) prot lines
+    else fmt_walk r 0 (cons c acc) (n + 1) prot lines
+
+fmt_strip acc n prot =
+  if n > prot && acc != [] && fmt_ws (head acc) then fmt_strip (tail acc) (n - 1) prot
+  else (acc, n)
+fmt_ws c = c == " " || c == "\t" || c == "\r"
+
+-- the lines kept, in order: no blank line before the first or after the last, one for a run
+fmt_keep lines started pending acc =
+  if lines == [] then rev acc
+  else
+    let l = head lines
+    if l == "" then fmt_keep (tail lines) started started acc
+    else if pending then fmt_keep (tail lines) true false (cons l (cons "" acc))
+    else fmt_keep (tail lines) true false (cons l acc)
+
+-- fmt's self-check: two texts mean the same when the parser receives the same tokens from both
+-- (tc, then both layout passes), positions dropped, a run of newlines read as one and newlines
+-- at the start and the end read as none (the parser skips them there).
+fmt_same_tokens a b = fmt_teq (fmt_toks a) (fmt_toks b)
+fmt_toks src =
+  let (toks, pos) = tc (chars src) [] [] 1 1
+  let (toks1, pos1) = strip_nl_pp toks pos
+  let (toks2, _) = layout_match toks1 pos1
+  fmt_norm toks2 [] false
+fmt_norm ts acc gap =
+  if ts == [] then rev acc
+  else
+    let (tg, v) = head ts
+    if tg == "nl" then fmt_norm (tail ts) acc true
+    else if gap && acc != [] && tg != "eof" then fmt_norm (tail ts) (cons (tg, v) (cons ("nl", "") acc)) false
+    else fmt_norm (tail ts) (cons (tg, v) acc) false
+fmt_teq xs ys =
+  if xs == [] then ys == []
+  else if ys == [] then false
+  else
+    let (xt, xv) = head xs
+    let (yt, yv) = head ys
+    if xt == yt && xv == yv then fmt_teq (tail xs) (tail ys) else false
 
 -- ===========================================================================
 -- PARSER: tokens to the typed syntax tree
@@ -606,7 +685,7 @@ pat_literal c bs =
 -- scrutinee that is not already a variable is bound once first, to `.m<N>` (N the count of the
 -- tokens after the arms): the `.` keeps it from every name a program writes. It was `__m<N>`
 -- until 2026-12-11, which a parameter could be named, and N counts newlines, so deleting
--- blank lines could rename the binder onto it (t445). Until 2026-09-23 the name was read
+-- blank lines could rename the binder onto it (t454, t445). Until 2026-09-23 the name was read
 -- as a constructor that does not exist: the arm never matched, or crashed on a tag load, or
 -- bound nothing.
 mk_match scrut arms r = if arms_have_var_pat arms then mk_match_bound scrut arms r else NMatch scrut arms
@@ -6978,6 +7057,260 @@ driver_linux_refused sd =
   let _ = print (if built then "  PASS: a good source is an ELF" else if notools then "  PASS: no aarch64 assembler here; refused, nothing written" else cat ["  FAIL: good: ", good])
   okb && (built || notools)
 
+-- t447 to t450: `rail_native fmt` (2026-12-11). fmt_probe_src has at once every fault the
+-- canonical form removes (blank lines at the start, CRLF, spaces, tabs and a CR at the end of a
+-- line, tabs that indent and tabs between tokens, a run of blank lines, three blank lines before
+-- a `(` line, no final newline) and what must survive: a string holding a tab, two spaces and a
+-- CR before a raw newline, and `--`; a comment holding a tab. Its arms are indented with tabs, so
+-- a tab made wider moves one into the other match (fp_h 2 0 then prints two, not other), and the
+-- `(` line is a continuation if its blank lines go.
+fmt_probe_src = "\n  \t\n-- fmt probe: every fault at once\t  \r\nfp_h x y = match x\r\n\t| 1 -> match y\n\t\t| 0 -> \"a\"\n\t\t| _ -> \"b\"   \n  | 2 -> \"two\"\n\t| _ -> \"other\"\n\n   \n\r\nfp_pair x =\n  let a = x + 1\n\n\n\n    (a, x)\nfp_s = \"tab\there  \r\n-- kept\t\"\nmain =\t-- a\tcomment\t\n  let (p, q) = fp_pair 4\n  let _ = print (fp_h 2 0)\n  let _ = print fp_s\n  let v\t=\tp + q\n  let _ = print (show v)\n  0"
+fmt_probe_want = "-- fmt probe: every fault at once\nfp_h x y = match x\n | 1 -> match y\n  | 0 -> \"a\"\n  | _ -> \"b\"\n  | 2 -> \"two\"\n | _ -> \"other\"\n\nfp_pair x =\n  let a = x + 1\n\n    (a, x)\nfp_s = \"tab\there  \r\n-- kept\t\"\nmain = -- a\tcomment\n  let (p, q) = fp_pair 4\n  let _ = print (fp_h 2 0)\n  let _ = print fp_s\n  let v = p + q\n  let _ = print (show v)\n  0\n"
+-- what a formatter that made each tab outside strings and comments two spaces would write
+fmt_probe_wide = "-- fmt probe: every fault at once\nfp_h x y = match x\n  | 1 -> match y\n    | 0 -> \"a\"\n    | _ -> \"b\"\n  | 2 -> \"two\"\n  | _ -> \"other\"\n\nfp_pair x =\n  let a = x + 1\n\n    (a, x)\nfp_s = \"tab\there  \r\n-- kept\t\"\nmain =  -- a\tcomment\n  let (p, q) = fp_pair 4\n  let _ = print (fp_h 2 0)\n  let _ = print fp_s\n  let v  =  p + q\n  let _ = print (show v)\n  0\n"
+
+-- t447: fmt writes exactly fmt_probe_want and names the file; a second fmt writes and prints
+-- nothing; the file before and after compile to the same bytes
+driver_fmt_canonical sd =
+  let _ = print "  --- fmt_canonical_form ---"
+  let d = cat [sd, "/fc"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/fp.rail"]) fmt_probe_src
+  let _ = write_file (cat [d, "/orig.rail"]) fmt_probe_src
+  let _ = write_file (cat [d, "/want.rail"]) fmt_probe_want
+  let got = shell (cat ["r=$(pwd); cd ", d, " && \"$r/rail_native\" fmt fp.rail > o1 2>&1; echo \"first=$?:$(cat o1)\"; cmp -s fp.rail want.rail; echo \"want=$?\"; cp fp.rail once.rail; \"$r/rail_native\" fmt fp.rail > o2 2>&1; echo \"second=$?:$(cat o2)\"; cmp -s fp.rail once.rail; echo \"again=$?\"; \"$r/rail_native\" --out-prefix b_orig orig.rail > o3 2>&1; a=$?; \"$r/rail_native\" --out-prefix b_fmt fp.rail > o3 2>&1; echo \"built=$a$?\"; cmp -s b_orig b_fmt; echo \"same=$?\""])
+  let okw = str_contains "first=0:fp.rail\nwant=0\n" got
+  let oki = str_contains "second=0:\nagain=0\n" got
+  let okb = str_contains "built=00\nsame=0\n" got
+  let _ = print (if okw then "  PASS: every fault removed, the string and the comment kept, the file named" else cat ["  FAIL: form: [", got, "]"])
+  let _ = print (if oki then "  PASS: a second fmt changes nothing and prints nothing" else cat ["  FAIL: second pass: [", got, "]"])
+  let _ = print (if okb then "  PASS: the file and its formatted form compile to the same bytes" else cat ["  FAIL: same binary: [", got, "]"])
+  okw && oki && okb
+
+-- t448: fmt --check names the file that is not canonical and not the one that is, exits 1 and
+-- writes nothing; after fmt it is silent and exits 0
+driver_fmt_check sd =
+  let _ = print "  --- fmt_check ---"
+  let d = cat [sd, "/fk"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/fp.rail"]) fmt_probe_src
+  let _ = write_file (cat [d, "/orig.rail"]) fmt_probe_src
+  let _ = write_file (cat [d, "/ok.rail"]) fmt_probe_want
+  let got = shell (cat ["r=$(pwd); cd ", d, " && \"$r/rail_native\" fmt --check ok.rail fp.rail > o 2>&1; echo \"check=$?:$(tr '\\n' ' ' < o)\"; cmp -s fp.rail orig.rail; echo \"untouched=$?:$(ls -A | tr '\\n' ' ')\"; \"$r/rail_native\" fmt fp.rail > o 2>&1; \"$r/rail_native\" fmt --check fp.rail ok.rail > o 2>&1; echo \"after=$?:$(cat o)\""])
+  let okc = str_contains "check=1:fp.rail \nuntouched=0:fp.rail o ok.rail orig.rail \n" got
+  let oka = str_contains "after=0:\n" got
+  let _ = print (if okc then "  PASS: --check named only the file that is not canonical, exit 1, nothing written" else cat ["  FAIL: check: [", got, "]"])
+  let _ = print (if oka then "  PASS: after fmt, --check is silent and exits 0" else cat ["  FAIL: after: [", got, "]"])
+  okc && oka
+
+-- t449: the self-check. fmt_settle is what fmt does with a file and its canonical form; handed
+-- fmt_probe_wide for the probe, it refuses (exit 1, the error said, the file untouched), and
+-- handed fmt_probe_want it writes it. fmt_text cannot make a text that means something else, so
+-- the suite makes one.
+driver_fmt_refuses sd =
+  let _ = print "  --- fmt_refuses_a_change_of_meaning ---"
+  let p = cat [sd, "/fr.rail"]
+  let _ = write_file p fmt_probe_src
+  let (rc, said) = fmt_settle false p fmt_probe_src fmt_probe_wide
+  let okr = rc == 1 && read_file p == fmt_probe_src && str_contains (cat ["error: formatting ", p, " would change what it means; the file is untouched. This is a bug in the formatter."]) said
+  let (rc2, said2) = fmt_settle false p fmt_probe_src fmt_probe_want
+  let okw = rc2 == 0 && said2 == p && read_file p == fmt_probe_want
+  let _ = print (if okr then "  PASS: a text that moves an arm refused, the file untouched" else cat ["  FAIL: refused: rc=", show rc, " [", said, "]"])
+  let _ = print (if okw then "  PASS: the canonical text written" else cat ["  FAIL: written: rc=", show rc2, " [", said2, "]"])
+  okr && okw
+
+-- t450: fmt with no file, with only --check, with a word it does not read, with --check after a
+-- file, or after --out-prefix is refused, exit 1, the file untouched (all but the last with the
+-- usage); a file that cannot be read is named, exit 1, and the next file is still formatted
+driver_fmt_words sd =
+  let _ = print "  --- fmt_words ---"
+  let d = cat [sd, "/fw"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/fw.rail"]) fmt_probe_src
+  let _ = write_file (cat [d, "/orig.rail"]) fmt_probe_src
+  let a = fmt_word_case d "fmt" "111"
+  let b = fmt_word_case d "fmt --check" "111"
+  let c = fmt_word_case d "fmt --bogus fw.rail" "111"
+  let e = fmt_word_case d "fmt fw.rail --check" "111"
+  let f = fmt_word_case d "--out-prefix fw_p fmt fw.rail" "101"
+  let got = shell (cat ["r=$(pwd); cd ", d, " && cmp -s fw.rail orig.rail; echo \"untouched=$?:$(ls -A | tr '\\n' ' ')\"; \"$r/rail_native\" fmt fw_missing.rail fw.rail > o 2>&1; echo \"missing=$?:$(tr '\\n' ' ' < o)\""])
+  let oku = str_contains "untouched=0:fw.rail o orig.rail \n" got
+  let okm = str_contains "missing=1:error: cannot read fw_missing.rail fw.rail \n" got
+  let _ = print (if oku then "  PASS: after the five, the file untouched and nothing written" else cat ["  FAIL: untouched: [", got, "]"])
+  let _ = print (if okm then "  PASS: a file that cannot be read named, exit 1, the next one formatted" else cat ["  FAIL: unreadable: [", got, "]"])
+  a && b && c && e && f && oku && okm
+
+-- one fmt invocation in d: its exit status, then how many usage lines and error lines it printed
+fmt_word_case d words want =
+  let got = trim (shell (cat ["r=$(pwd); cd ", d, " && \"$r/rail_native\" ", words, " > o 2>&1; echo \"$?$(grep -c '^usage: rail_native ' o)$(grep -c '^error: ' o)\""]))
+  let ok = got == want
+  let _ = print (if ok then cat ["  PASS: ", words, ": refused, exit 1"] else cat ["  FAIL: ", words, ": [", got, "], want [", want, "]"])
+  ok
+
+-- t451 to t453: the layout facts fmt relies on, which no test pinned. t451 (in run_tests): a tab
+-- is one column (fmt makes it one space). t452: a CRLF source compiles to the bytes of its LF
+-- twin (fmt drops the CR). t453: one blank line and three before a `(` line mean the same (fmt
+-- keeps one): the line is the let's body, not an argument.
+driver_layout_crlf sd =
+  let _ = print "  --- layout_crlf_is_lf ---"
+  let _ = write_file (cat [sd, "/lc_lf.rail"]) "-- one source, two line ends\nlc_f x = match x\n  | 0 -> \"zero\"\n  | _ -> \"many\"\nmain =\n  let _ = print (lc_f 2)\n  0\n"
+  let _ = write_file (cat [sd, "/lc_crlf.rail"]) "-- one source, two line ends\r\nlc_f x = match x\r\n  | 0 -> \"zero\"\r\n  | _ -> \"many\"\r\nmain =\r\n  let _ = print (lc_f 2)\r\n  0\r\n"
+  let got = shell (cat ["r=$(pwd); cd ", sd, " && echo \"crlf=$(grep -c \"$(printf '\\r')$\" lc_crlf.rail)\"; \"$r/rail_native\" --out-prefix lc_a lc_lf.rail > lc.out 2>&1; a=$?; \"$r/rail_native\" --out-prefix lc_b lc_crlf.rail > lc.out 2>&1; echo \"built=$a$?\"; cmp -s lc_a lc_b; echo \"same=$?\""])
+  let ok = got == "crlf=7\nbuilt=00\nsame=0\n"
+  let _ = print (if ok then "  PASS: seven CRLF lines, the same bytes as LF" else cat ["  FAIL: [", got, "]"])
+  ok
+
+driver_layout_blank_lines sd =
+  let _ = print "  --- layout_blank_lines ---"
+  let one = "lb_pair x =\n  let a = x + 1\n\n    (a, x)\nmain =\n  let (p, q) = lb_pair 4\n  let _ = print (show (p + q))\n  0\n"
+  let three = "lb_pair x =\n  let a = x + 1\n\n\n\n    (a, x)\nmain =\n  let (p, q) = lb_pair 4\n  let _ = print (show (p + q))\n  0\n"
+  let _ = write_file (cat [sd, "/lb_one.rail"]) one
+  let _ = write_file (cat [sd, "/lb_three.rail"]) three
+  let got = shell (cat ["r=$(pwd); cd ", sd, " && \"$r/rail_native\" --out-prefix lb_a run lb_one.rail 2>&1; echo \"ran=$?\"; \"$r/rail_native\" --out-prefix lb_b lb_three.rail > lb.out 2>&1; echo \"built=$?\"; cmp -s lb_a lb_b; echo \"same=$?\""])
+  let ok = str_contains "9\nran=0\nbuilt=0\nsame=0\n" got
+  let _ = print (if ok then "  PASS: one blank line and three: the let's body, 9, the same bytes" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t454 to t456: what the review of fmt found, each reproduced on the seed before its fix.
+-- t454: blank lines rename nothing. A match on a scrutinee that is not a variable binds it to
+-- a name made of N, the count of the tokens after its arms, and the newlines fmt removes are
+-- counted: with the name spelled __m<N>, this file printed 1, and after fmt 2 (the binder took
+-- the parameter's name). N is read from the text before and after fmt_text by the compiler's
+-- own parser (binder_n), so an edit to the program cannot move it off the parameter, and the
+-- two must differ, or the file could not show a rename.
+fb_src n = cat ["fb_f __m", show n, " x = match x + 0\n  | y -> __m", show n, "\nmain =\n  let _ = print (show (fb_f 1 2))\n\n\n\n  0\n\n\n"]
+driver_fmt_binder sd =
+  let _ = print "  --- fmt_renames_no_binder ---"
+  let n = binder_n (fmt_text (fb_src 0)) "fb_f"
+  let n0 = binder_n (fb_src n) "fb_f"
+  let okn = n >= 0 && n0 >= 0 && n0 != n && binder_n (fmt_text (fb_src n)) "fb_f" == n
+  let _ = print (if okn then cat ["  PASS: the binder's N is ", show n0, " before fmt and ", show n, " after, read by the parser"] else cat ["  FAIL: the binder's N before fmt ", show n0, ", after ", show n])
+  let d = cat [sd, "/fb"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/fb.rail"]) (fb_src n)
+  let got = shell (cat ["r=$(pwd); cd ", d, " && \"$r/rail_native\" --out-prefix fb_a run fb.rail > o 2>&1; echo \"before=$?:$(tail -1 o)\"; \"$r/rail_native\" fmt fb.rail > o 2>&1; echo \"fmt=$?:$(cat o)\"; \"$r/rail_native\" --out-prefix fb_b run fb.rail > o 2>&1; echo \"after=$?:$(tail -1 o)\"; cmp -s fb_a fb_b; echo \"same=$?\""])
+  let ok = got == "before=0:1\nfmt=0:fb.rail\nafter=0:1\nsame=0\n"
+  let _ = print (if ok then "  PASS: before and after fmt it prints 1, the same bytes" else cat ["  FAIL: [", got, "]"])
+  okn && ok
+
+-- The N in the binder the parser gives the match that opens fname's body (the digits that end
+-- the name of its first let), read with the compiler's own tokenizer and parser; 0 - 1 when the
+-- body opens with no such let. t445 and t454 name a parameter after it.
+binder_n src fname = binder_n_in (pprog_ast (tokenize src)) fname
+binder_n_in ds fname =
+  if ds == [] then 0 - 1
+  else
+    let n = binder_n_dcl (head ds) fname
+    if n == 0 - 2 then binder_n_in (tail ds) fname else n
+binder_n_dcl d fname = match d
+  | DFn nm ps body -> if nm == fname then binder_n_let body else 0 - 2
+  | _ -> 0 - 2
+binder_n_let body = match body
+  | NLet x v b -> binder_n_digits (rev (chars x)) []
+  | _ -> 0 - 1
+binder_n_digits rc acc =
+  if rc != [] && is_digit (head rc) then binder_n_digits (tail rc) (cons (head rc) acc)
+  else if acc == [] then 0 - 1
+  else str_to_int (join "" acc)
+
+-- t445: a parameter spelled like the binder of a match on an expression (__m<N>, N read from
+-- the program by binder_n) is not the binder. It was, and this printed 2.
+mb_src n = cat ["mb_f __m", show n, " x = match x + 0\n  | y -> __m", show n, "\nmain =\n  let _ = print (show (mb_f 1 2))\n  0\n"]
+match_binder_test _ =
+  let n = binder_n (mb_src 0) "mb_f"
+  if n < 0 then
+    let _ = print "  FAIL: match_binder_not_a_user_name: mb_f's body does not open with the binder's let"
+    false
+  else run_test "match_binder_not_a_user_name" (mb_src n) "1"
+
+-- t455: fmt through a symbolic link formats the file it points to and keeps the link (a new
+-- file was renamed over the link: it became a copy, its target unformatted). A file with a
+-- second hard link is refused, named, untouched and still one file with the other name (a new
+-- file renamed over one name parts it from the other), with a way that keeps the links (until
+-- 2026-12-11 it said to move a formatted copy over the file, which parts them as fmt would);
+-- --check names it like any other.
+driver_fmt_links sd =
+  let _ = print "  --- fmt_links ---"
+  let d = cat [sd, "/fl"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/real.rail"]) "main = 0   \n"
+  let _ = write_file (cat [d, "/hard.rail"]) "main = 0   \n"
+  let _ = write_file (cat [d, "/want.rail"]) "main = 0\n"
+  let got = shell (cat ["r=$(pwd); cd ", d, " && ln -s real.rail link.rail && ln hard.rail hard2.rail && cp hard.rail orig.rail && \"$r/rail_native\" fmt link.rail > o 2>&1; echo \"link=$?:$(cat o)\"; test -L link.rail; echo \"still=$?\"; cmp -s real.rail want.rail; echo \"target=$?\"; \"$r/rail_native\" fmt hard.rail > o 2>&1; echo \"hard=$?:$(cat o)\"; test hard.rail -ef hard2.rail; echo \"one=$?\"; cmp -s hard.rail orig.rail; echo \"untouched=$?\"; \"$r/rail_native\" fmt --check hard.rail > o 2>&1; echo \"check=$?:$(cat o)\""])
+  let okl = str_contains "link=0:link.rail\nstill=0\ntarget=0\n" got
+  let okh = str_contains "hard=1:error: hard.rail has 2 hard links; fmt would part them, so the file is untouched. To keep the links, format a copy elsewhere and cp it over the file (cp writes into the same file, so every link sees it).\none=0\nuntouched=0\ncheck=1:hard.rail\n" got
+  let _ = print (if okl then "  PASS: through a symbolic link the target formatted, the link kept" else cat ["  FAIL: symbolic link: [", got, "]"])
+  let _ = print (if okh then "  PASS: a file with two hard links refused and untouched, --check names it" else cat ["  FAIL: hard link: [", got, "]"])
+  okl && okh
+
+-- t456: a file with a NUL byte is refused by fmt and by --check, named with where the NUL is,
+-- and left as it is (read_file stops at a NUL, as the compiler does, and fmt wrote back the part
+-- before it: a comment's end, a string's end and the declarations after them were gone).
+driver_fmt_nul sd =
+  let _ = print "  --- fmt_nul_byte ---"
+  let d = cat [sd, "/fn"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let got = shell (cat ["r=$(pwd); cd ", d, " && printf 'main = 0  \\n-- before \\000 after\\nfn_z = 1\\n' > nc.rail && printf 'main =   \\n  let _ = print \"a\\000b\"\\n  0\\n' > ns.rail && cp nc.rail nc.orig && cp ns.rail ns.orig && \"$r/rail_native\" fmt nc.rail ns.rail > o 2>&1; echo \"fmt=$?:$(grep -c '^error: n[cs].rail has a NUL byte after ' o)\"; cmp -s nc.rail nc.orig && cmp -s ns.rail ns.orig; echo \"untouched=$?\"; \"$r/rail_native\" fmt --check nc.rail > o 2>&1; echo \"check=$?:$(cat o)\""])
+  let ok = got == "fmt=1:2\nuntouched=0\ncheck=1:error: nc.rail has a NUL byte after 21 bytes, where the compiler stops reading; the file is untouched\n"
+  let _ = print (if ok then "  PASS: fmt and --check refuse a NUL byte, name where it is, and leave both files whole" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t457: fmt keeps the mode of the file it replaces (a 0600 file became 0644 and a 0755 one lost
+-- its x bits: the new file had the mode write_named gives), and refuses, names and leaves
+-- untouched a file this user cannot write (it was replaced: the rename needs only the
+-- directory) and a file in a directory that takes no new file, saying what mktemp said
+-- (write_named wrote it in place, where a failed write leaves part of it).
+driver_fmt_mode sd =
+  let _ = print "  --- fmt_keeps_mode ---"
+  let d = cat [sd, "/fm"]
+  let _ = shell (cat ["mkdir -p ", d, "/ro"])
+  let got = shell (cat ["r=$(pwd); cd ", d, " && for m in 600 755 444; do printf 'main = 0   \\n' > m$m.rail; chmod $m m$m.rail; done; printf 'main = 0   \\n' > ro/in.rail; cp m444.rail m444.orig; cp ro/in.rail in.orig; chmod a-w ro; \"$r/rail_native\" fmt m600.rail m755.rail m444.rail ro/in.rail > o 2>&1; echo \"fmt=$?\"; cat o; chmod u+w ro; for f in m600 m755 m444; do echo \"$f=$(ls -l $f.rail | cut -c1-10):$(wc -c < $f.rail | tr -d ' ')\"; done; cmp -s m444.rail m444.orig; echo \"ro=$?\"; cmp -s ro/in.rail in.orig; echo \"dir=$?:$(ls -A ro | tr '\\n' ' ')\""])
+  let okm = str_contains "fmt=1\nm600.rail\nm755.rail\n" got && str_contains "m600=-rw-------:9\nm755=-rwxr-xr-x:9\n" got
+  let okr = str_contains "\nerror: m444.rail cannot be written by this user (its mode, an ACL or a file flag forbids it); fmt leaves it untouched (make it writable, for example chmod u+w m444.rail, then fmt it)\n" got && str_contains "m444=-r--r--r--:12\nro=0\n" got
+  let okd = str_contains "\nerror: ro/in.rail: fmt writes the new text to a temporary beside the file, and mktemp failed: mktemp: mkstemp failed on ro/in.rail." got && str_contains ": Permission denied; the file is untouched\n" got && str_contains "dir=0:in.rail \n" got
+  let _ = print (if okm then "  PASS: a 0600 file stays 0600 and a 0755 file 0755, both formatted" else cat ["  FAIL: mode: [", got, "]"])
+  let _ = print (if okr then "  PASS: a 0444 file refused with the fix named, untouched" else cat ["  FAIL: read-only: [", got, "]"])
+  let _ = print (if okd then "  PASS: a file in a directory that takes no new file refused, untouched, nothing left beside it" else cat ["  FAIL: directory: [", got, "]"])
+  okm && okr && okd
+
+-- t458: fmt replaces a file only with one that has its owner, group, mode, ACL and extended
+-- attributes, and only when this user may write it. Until 2026-12-11 a 0640 file of group
+-- staff came back in the directory's group (wheel), an extended attribute and an ACL were
+-- dropped, and a file an ACL let no one write was replaced (the owner write bit was what fmt
+-- read) and came back writable. A setuid file stays setuid (a write clears the bit, so fmt
+-- sets the mode again). A file in group wheel moved into a staff directory is refused when this
+-- user is not in wheel (no copy this user makes can have that group), and formatted with its
+-- group kept when the user is.
+driver_fmt_owner sd =
+  let _ = print "  --- fmt_keeps_owner_acl_xattr ---"
+  let d = cat [sd, "/fo"]
+  let _ = shell (cat ["mkdir -p ", d, "/sg && chgrp staff ", d, "/sg"])
+  let got = shell (cat ["r=$(pwd); cd ", d, " && for f in g x ar ad su w; do printf 'main = 0   \\n' > $f.rail; done; chgrp staff g.rail; chmod 640 g.rail; xattr -w user.tag keepme x.rail; chmod +a 'everyone allow read' ar.rail; chmod +a 'everyone deny write' ad.rail; chmod 4755 su.rail; mv w.rail sg/w.rail; cp ad.rail ad.orig; cp sg/w.rail w.orig; \"$r/rail_native\" fmt g.rail x.rail ar.rail ad.rail su.rail sg/w.rail > o 2>&1; echo \"fmt=$?\"; cat o; echo \"g=$(stat -f '%Sg %Mp%Lp %z' g.rail)\"; echo \"x=$(xattr -p user.tag x.rail 2>&1):$(wc -c < x.rail | tr -d ' ')\"; echo \"ar=$(ls -le ar.rail | sed -n 2p | sed 's/^ *//'):$(wc -c < ar.rail | tr -d ' ')\"; cmp -s ad.rail ad.orig; echo \"ad=$?:$(ls -le ad.rail | sed -n 2p | sed 's/^ *//')\"; echo \"su=$(stat -f '%Mp%Lp %z' su.rail)\"; if id -Gn | tr ' ' '\\n' | grep -qx wheel; then echo wheel=in; else echo wheel=out; fi; cmp -s sg/w.rail w.orig; echo \"w=$?:$(stat -f '%Sg' sg/w.rail):$(ls -A sg | tr '\\n' ' ')\""])
+  let okg = str_contains "fmt=1\ng.rail\nx.rail\nar.rail\n" got && str_contains "\ng=staff 0640 9\n" got
+  let okx = str_contains "\nx=keepme:9\n" got && str_contains "\nar=0: group:everyone allow read:9\n" got
+  let okd = str_contains "\nerror: ad.rail cannot be written by this user (its mode, an ACL or a file flag forbids it); fmt leaves it untouched (make it writable, for example chmod u+w ad.rail, then fmt it)\nsu.rail\n" got && str_contains "\nad=0:0: group:everyone deny write\n" got
+  let oks = str_contains "\nsu=4755 9\n" got
+  let wout = str_contains "\nwheel=out\n" got
+  let okw = if wout then str_contains "\nerror: sg/w.rail: a copy this user makes of it has owner, group and mode [" got && str_contains " 20 0644], the file [" got && str_contains " 0 0644]; fmt replaces a file only with one that has the same, so it is untouched (format a copy elsewhere and cp it over the file: cp writes into the same file, which keeps them)\n" got && str_contains "\nw=0:wheel:w.rail \n" got else str_contains "\nsg/w.rail\n" got && str_contains "\nw=1:wheel:w.rail \n" got
+  let _ = print (if okg then "  PASS: a 0640 file of group staff formatted, still staff and 0640" else cat ["  FAIL: group: [", got, "]"])
+  let _ = print (if okx then "  PASS: an extended attribute and an ACL kept" else cat ["  FAIL: xattr or ACL: [", got, "]"])
+  let _ = print (if okd then "  PASS: a file an ACL lets no one write refused with the fix named, untouched, the ACL kept" else cat ["  FAIL: ACL deny: [", got, "]"])
+  let _ = print (if oks then "  PASS: a setuid 4755 file stays 4755" else cat ["  FAIL: setuid: [", got, "]"])
+  let _ = print (if okw then (if wout then "  PASS: a wheel file in a staff directory refused, its group kept (this user is not in wheel)" else "  PASS: a wheel file in a staff directory formatted, still wheel (this user is in wheel)") else cat ["  FAIL: foreign group: [", got, "]"])
+  okg && okx && okd && oks && okw
+
+-- t459: when fmt cannot make its temporary it says what mktemp said. A legal 245-byte name
+-- leaves no room for `.XXXXXX` under the 255-byte limit; fmt said the directory took no new
+-- file, which was false.
+driver_fmt_mktemp sd =
+  let _ = print "  --- fmt_mktemp_message ---"
+  let d = cat [sd, "/ft"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let got = shell (cat ["r=$(pwd); cd ", d, " && n=$(printf '%0245d' 0 | tr 0 a); printf 'main = 0   \\n' > \"$n.rail\"; cp \"$n.rail\" orig; \"$r/rail_native\" fmt \"$n.rail\" > o 2>&1; echo \"fmt=$?\"; cmp -s \"$n.rail\" orig; echo \"untouched=$?\"; echo \"said=$(grep -c \"^error: $n.rail: fmt writes the new text to a temporary beside the file, and mktemp failed: mktemp: mkstemp failed on $n.rail.[A-Za-z0-9]*: File name too long; the file is untouched\\$\" o):$(wc -l < o | tr -d ' ')\"; echo \"left=$(ls -A | wc -l | tr -d ' ')\""])
+  let ok = got == "fmt=1\nuntouched=0\nsaid=1:1\nleft=3\n"
+  let _ = print (if ok then "  PASS: a 250-byte name refused with mktemp's own message, untouched, nothing left" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- t446: no name the compiler makes up can be written in a program. Each one has a `.`, which
 -- no identifier has; until 2026-12-11 each of these was spelled as an identifier, and a program
 -- that used that spelling was captured: the float marker read x as a double (a crash), the
@@ -8348,20 +8681,35 @@ run_tests _ =
   let t442 = driver_pin_running_binary sd
   let t443 = driver_self_refused_more sd
   let t444 = driver_linux_refused sd
-  -- t445: a parameter spelled like the binder of a match on an expression (__m<N>, N the count
-  -- of the tokens after its arms: 19 here) is not the binder. It was, and this printed 2.
-  let t445 = run_test "match_binder_not_a_user_name" "mb_f __m19 x = match x + 0\n  | y -> __m19\nmain =\n  let _ = print (show (mb_f 1 2))\n  0\n" "1"
+  let t445 = match_binder_test 0
   let t446 = driver_invented_names sd
+  let t447 = driver_fmt_canonical sd
+  let t448 = driver_fmt_check sd
+  let t449 = driver_fmt_refuses sd
+  let t450 = driver_fmt_words sd
+  -- t451: a tab is one column. The arms are indented with tabs: `  | 2` is at the column of the
+  -- inner arms and joins that match, `\t| _` closes it. A tab two columns wide puts `  | 2` in
+  -- the outer match, and the program prints two.
+  let t451 = run_test "layout_tab_one_column" "lt_h x y = match x\n\t| 1 -> match y\n\t\t| 0 -> \"a\"\n\t\t| _ -> \"b\"\n  | 2 -> \"two\"\n\t| _ -> \"other\"\nmain =\n  let _ = print (lt_h 2 0)\n  0\n" "other"
+  let t452 = driver_layout_crlf sd
+  let t453 = driver_layout_blank_lines sd
+  let t454 = driver_fmt_binder sd
+  let t455 = driver_fmt_links sd
+  let t456 = driver_fmt_nul sd
+  let t457 = driver_fmt_mode sd
+  let t458 = driver_fmt_owner sd
+  let t459 = driver_fmt_mktemp sd
+  let s_fmt = (if t447 then 1 else 0) + (if t448 then 1 else 0) + (if t449 then 1 else 0) + (if t450 then 1 else 0) + (if t451 then 1 else 0) + (if t452 then 1 else 0) + (if t453 then 1 else 0) + (if t454 then 1 else 0) + (if t455 then 1 else 0) + (if t456 then 1 else 0) + (if t457 then 1 else 0) + (if t458 then 1 else 0) + (if t459 then 1 else 0)
   let s_inv = (if t445 then 1 else 0) + (if t446 then 1 else 0)
   let s_pin = (if t430 then 1 else 0) + (if t431 then 1 else 0) + (if t432 then 1 else 0) + (if t433 then 1 else 0) + (if t434 then 1 else 0) + (if t435 then 1 else 0) + (if t436 then 1 else 0) + (if t437 then 1 else 0) + (if t438 then 1 else 0) + (if t439 then 1 else 0) + (if t440 then 1 else 0) + (if t441 then 1 else 0) + (if t442 then 1 else 0) + (if t443 then 1 else 0) + (if t444 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/429 tests passed"]
+  let summary = cat [show total, "/442 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -9017,6 +9365,101 @@ pkg_strip_end_quote cs =
     let r = reverse cs
     if head r == "\"" then reverse (tail r)
     else cs
+
+-- `rail_native fmt [--check] <file.rail> ...` (2026-12-11): each file put in the canonical form
+-- (fmt_text, section 1), its name printed when that changed it; with --check nothing is written,
+-- the name of each file that is not canonical is printed and the exit is 1 when there is one. No
+-- option changes the form. A file is written whole or not at all (fmt_replace), and only when its
+-- tokens and the new text's are the same (fmt_same_tokens): on a difference it is left untouched
+-- and the formatter is at fault. A file that cannot be read, or that holds a NUL byte (read_file
+-- stops there, as the compiler does, and what follows would be lost), is named and the others are
+-- still done; the exit is 1 when any could not be.
+dispatch_fmt prefix words =
+  if length prefix > 0 then
+    let _ = print "error: fmt rewrites the files it is given, and reads no --out-prefix"
+    1
+  else
+    let check = words != [] && head words == "--check"
+    fmt_files check (if check then tail words else words) 0
+
+fmt_files check files bad =
+  if files == [] then (if bad > 0 then 1 else 0)
+  else fmt_files check (tail files) (bad + fmt_one check (head files))
+
+fmt_one check path =
+  let (src, ok) = read_source path
+  if ok == false then 1
+  else
+    let nul = fmt_nul_at path src
+    if nul >= 0 then
+      let _ = print (cat ["error: ", path, " has a NUL byte after ", show nul, " bytes, where the compiler stops reading; the file is untouched"])
+      1
+    else
+      let (rc, said) = fmt_settle check path src (fmt_text src)
+      let _ = if length said > 0 then print said else 0
+      rc
+
+-- Where a NUL byte cut what read_file gave (the bytes before it), or -1 when the text is the
+-- whole file: the file's size against the text's length (t456).
+fmt_nul_at path src =
+  let size = str_to_int (trim (shell (cat ["wc -c < ", shell_quote_arg path, " | tr -d ' '"])))
+  if size > length src then length src else 0 - 1
+
+-- What fmt does with a file that reads as src and whose canonical form is out: (the exit status,
+-- the line to print). The suite hands it an out that means something else (t449), a text fmt_text
+-- cannot make.
+fmt_settle check path src out =
+  if out == src then (0, "")
+  else if fmt_same_tokens src out == false then (1, cat ["error: formatting ", path, " would change what it means; the file is untouched. This is a bug in the formatter."])
+  else if check then (1, path)
+  else fmt_replace path out
+
+-- out in place of the file at path, whole or not at all, by a file with the same owner, group,
+-- mode, ACL and extended attributes, and only when this user may write it (t455, t457 to t459).
+-- The temporary, made by mktemp beside the file, is first a copy of it (cp --preserve=all where
+-- cp is GNU's, else cp -p, as on macOS: each copies the mode, ACL and extended attributes, and
+-- the owner and group as far as this user may give them, silently otherwise), and stat must give
+-- it the file's owner, group and mode before the new text goes in. Then the text is written, the
+-- mode set again (a write clears a setuid bit), the size and stat checked once more and the
+-- temporary renamed over the file. Returns (0, path), or (1, the error) with the file untouched.
+-- Through symbolic links it is the file they name that is replaced, beside itself, and the links
+-- stay. Refused, each with what to do: a file with a second hard link (a file renamed over one
+-- name parts it from the others), one this user cannot write (`[ -w ]`, access(2): its mode, an
+-- ACL or a flag; the rename needs only the directory, so it was replaced anyway), one beside which
+-- mktemp makes no file (with mktemp's message) and one no copy of which this user can give its
+-- owner, group and mode. Until 2026-12-11 fmt wrote through write_named, which every other
+-- command still uses, then through a new file given only the mode: the group, the ACL and the
+-- extended attributes were lost. A killed fmt can leave the temporary, path.XXXXXX, beside the
+-- file.
+fmt_replace path out =
+  let st = trim (shell (cat ["p=", shell_quote_arg path, "; ", link_follow_sh, fmt_stat_sh, "if [ ! -f \"$p\" ]; then echo notfile; else s=$(st \"$p\"); set -- $s; if [ -z \"$4\" ]; then echo nostat; elif [ \"$1\" -gt 1 ]; then echo \"links $1\"; elif [ ! -w \"$p\" ]; then echo ro; elif ! t=$(mktemp \"$p.XXXXXX\" 2>&1); then echo \"mktemp $t\"; elif ! e=$(cp --preserve=all \"$p\" \"$t\" 2>/dev/null || cp -p \"$p\" \"$t\" 2>&1); then rm -f \"$t\"; echo \"cp $e\"; else c=$(st \"$t\"); if [ \"$c\" = \"$s\" ]; then echo \"ok $s|$t\"; else rm -f \"$t\"; set -- $c; c=\"$2 $3 $4\"; set -- $s; echo \"meta $c|$2 $3 $4\"; fi; fi; fi"]))
+  if str_starts_with "ok " st then fmt_write_temp path (str_sub st 3 (length st - 3)) out
+  else if str_starts_with "links " st then (1, cat ["error: ", path, " has ", str_sub st 6 (length st - 6), " hard links; fmt would part them, so the file is untouched. To keep the links, format a copy elsewhere and cp it over the file (cp writes into the same file, so every link sees it)."])
+  else if st == "ro" then (1, cat ["error: ", path, " cannot be written by this user (its mode, an ACL or a file flag forbids it); fmt leaves it untouched (make it writable, for example chmod u+w ", path, ", then fmt it)"])
+  else if str_starts_with "mktemp " st then (1, cat ["error: ", path, ": fmt writes the new text to a temporary beside the file, and mktemp failed: ", str_sub st 7 (length st - 7), "; the file is untouched"])
+  else if str_starts_with "cp " st then (1, cat ["error: ", path, ": fmt makes its temporary a copy of the file, to keep its owner, group, mode, ACL and extended attributes, and cp failed: ", str_sub st 3 (length st - 3), "; the file is untouched"])
+  else if str_starts_with "meta " st then fmt_meta_refused path (str_sub st 5 (length st - 5))
+  else (1, cat ["error: ", path, " is not a regular file fmt can read the mode of; fmt leaves it untouched"])
+
+-- cs is "<uid gid mode of the copy>|<uid gid mode of the file>"
+fmt_meta_refused path cs =
+  let b = str_find "|" cs
+  (1, cat ["error: ", path, ": a copy this user makes of it has owner, group and mode [", str_sub cs 0 b, "], the file [", str_sub cs (b + 1) (length cs - b - 1), "]; fmt replaces a file only with one that has the same, so it is untouched (format a copy elsewhere and cp it over the file: cp writes into the same file, which keeps them)"])
+
+-- `st FILE`: its link count, owner, group and mode on one line, from GNU stat or BSD stat
+fmt_stat_sh = "st() { stat -c '%h %u %g %a' \"$1\" 2>/dev/null || stat -f '%l %u %g %Mp%Lp' \"$1\" 2>/dev/null; }; "
+
+-- st is "<the file's st line>|<temporary>", the temporary a copy of the file, named the file's
+-- path and `.XXXXXX`: the text goes in, the mode is set again, and the temporary is renamed over
+-- the file only when its size is the text's and its st line the file's
+fmt_write_temp path st out =
+  let b = str_find "|" st
+  let s = str_sub st 0 b
+  let t = str_sub st (b + 1) (length st - b - 1)
+  let q = shell_quote_arg t
+  let wrote = write_file t out
+  let moved = trim (shell (cat [fmt_stat_sh, (if wrote == 0 then "" else "false && "), "[ \"$(wc -c < ", q, " | tr -d ' ')\" = ", show (length out), " ] && set -- ", s, " && chmod $4 ", q, " && [ \"$(st ", q, ")\" = '", s, "' ] && mv -f ", q, " ", shell_quote_arg (str_sub t 0 (length t - 7)), " && echo ok || rm -f ", q])) == "ok"
+  if moved then (0, path) else (1, cat ["error: cannot write ", path, "; the file is untouched"])
 
 -- `rail_native version`: the sha256 of this compiler's binary, one line, the value
 -- `shasum -a 256` gives for the file and docs/STATUS.md prints for the committed seed.
@@ -10152,7 +10595,7 @@ parse_out_prefix a =
 
 -- Every command main dispatches, once; `--help`, `-h` and `help` print it, and an unknown option
 -- prints it after the error.
-rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>               compile to /tmp/rail_out, or to P\n  run <file.rail> [args]    compile and run; the words after the file are the program's\n  self                      compile the compiler (tools/compile.rail) to /tmp/rail_self, or to P\n  test                      run the suite, from the repository root\n  quick                     run a fifteen-case smoke suite\n  asm <file.rail> [out.s]   write the ARM64 assembly to out.s, P.s or /tmp/rail_out.s\n  x86 <file.rail>           write x86-64 Linux assembly to P.s or /tmp/rail_x86.s\n  linux <file.rail>         cross-compile for Linux ARM64 to P or /tmp/rail_linux\n  types <file.rail>         print every function's type and the type errors\n  infer <file.rail> ...     print the representation of every function's result\n  parse-check <file.rail>   parse only\n  deploy <file.rail> <host> cross-compile for Linux ARM64, copy to host and run there\n  get <package>             install a package (a stdlib name or github.com/user/repo)\n  pkg                       install the dependencies rail.toml names\n  pin <file.rail> ...       record this compiler and every file the programs import or link in rail.toml\n  version, --version        print the sha256 of this compiler's binary\n  packages                  list the installed packages\n  generate \"description\"    ask a local model for a program\n  help, --help, -h          print this\nWith no command: run the suite, then self-compile. --out-prefix P comes before the command."
+rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>               compile to /tmp/rail_out, or to P\n  run <file.rail> [args]    compile and run; the words after the file are the program's\n  self                      compile the compiler (tools/compile.rail) to /tmp/rail_self, or to P\n  test                      run the suite, from the repository root\n  quick                     run a fifteen-case smoke suite\n  asm <file.rail> [out.s]   write the ARM64 assembly to out.s, P.s or /tmp/rail_out.s\n  x86 <file.rail>           write x86-64 Linux assembly to P.s or /tmp/rail_x86.s\n  linux <file.rail>         cross-compile for Linux ARM64 to P or /tmp/rail_linux\n  types <file.rail>         print every function's type and the type errors\n  infer <file.rail> ...     print the representation of every function's result\n  parse-check <file.rail>   parse only\n  deploy <file.rail> <host> cross-compile for Linux ARM64, copy to host and run there\n  get <package>             install a package (a stdlib name or github.com/user/repo)\n  pkg                       install the dependencies rail.toml names\n  pin <file.rail> ...       record this compiler and every file the programs import or link in rail.toml\n  fmt [--check] <files>     put each file in the canonical form and name those it changed; --check writes nothing, names those not canonical, exits 1 if any\n  version, --version        print the sha256 of this compiler's binary\n  packages                  list the installed packages\n  generate \"description\"    ask a local model for a program\n  help, --help, -h          print this\nWith no command: run the suite, then self-compile. --out-prefix P comes before the command."
 
 -- The invocation main does not understand, refused before anything runs (2026-12-11; until then
 -- an unknown --flag was compiled as a source file that does not exist and the compile exited 0,
@@ -10194,7 +10637,25 @@ argv_refused_cmd w =
     else 0 - 1
   else if str_in "--out-prefix" (tail w) then out_prefix_form "--out-prefix comes before the command"
   else if length (filter out_prefix_eq (tail w)) > 0 then out_prefix_eq_form 0
+  else if cmd == "fmt" then fmt_words_refused (tail w)
   else extra_words_refused cmd w
+
+-- fmt reads one option, --check, and only as its first word; a word after it that starts with `-`
+-- is refused, and so is no file at all, each with the usage
+fmt_words_refused ws =
+  let files = if ws != [] && head ws == "--check" then tail ws else ws
+  if files == [] then
+    let _ = print "error: fmt needs a file: rail_native fmt [--check] <file.rail> ..."
+    let _ = print rail_usage
+    1
+  else
+    let opts = filter fmt_dash files
+    if opts == [] then 0 - 1
+    else
+      let _ = print (cat ["error: unknown option ", head opts])
+      let _ = print rail_usage
+      1
+fmt_dash w = str_starts_with "-" w
 
 out_prefix_form what =
   let _ = print (cat ["error: ", what, ": rail_native --out-prefix P <command> ..."])
@@ -10285,6 +10746,7 @@ main =
     else if cmd == "packages" then dispatch_packages 0
     else if cmd == "pkg" then dispatch_pkg 0
     else if cmd == "version" || cmd == "--version" then dispatch_version 0
+    else if cmd == "fmt" then dispatch_fmt prefix (tail (tail a))
     else if cmd == "pin" then
       if length a >= 3 then dispatch_pin (tail (tail a))
       else let _ = print "Usage: rail pin <file.rail> [<file2.rail> ...]"

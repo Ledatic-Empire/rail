@@ -338,6 +338,83 @@ All notable changes to Rail are documented here.
     is repeated until every byte is out. A caller with a size of 1 sees no change.
 
 ### Added
+- **One canonical form for Rail source: `rail_native fmt`** (2026-12-11). Tests t447 to t459,
+  442/442. `rail_native fmt <file.rail> ...` puts each file in the canonical form and prints the
+  name of each one it changed; `fmt --check` writes nothing, prints the name of each file that is
+  not canonical and exits 1 if there is one. No option changes the form. Version 1 changes only
+  whitespace the lexer drops or counts as one column: LF line ends, no space, tab or CR at the end
+  of a line, a tab outside a string or comment becomes one space, a run of blank lines becomes
+  one, no blank line at the start, one newline at the end. A string literal's bytes never change;
+  a comment changes only at the end of its line. Before writing, `fmt` compares the compiler's own
+  tokens for the old and the new text (`fmt_same_tokens`: `tc`, both layout passes, positions
+  dropped, newline runs read as one) and on any difference writes nothing and says the formatter
+  is at fault. It writes through its own path (`fmt_replace`): a temporary made by `mktemp` beside
+  the file starts as a copy of it (`cp -p`, or `cp --preserve=all` where cp is GNU's), must have
+  its owner, group and mode by `stat` before the new text goes in, and is renamed over the file
+  once its size and `stat` are checked again. So the file keeps its owner, group, mode, ACL and
+  extended attributes, and is replaced only when this user may write it (`[ -w ]`, access(2)).
+  Through a symbolic link the file the link names is replaced and the link kept. A file with a NUL
+  byte (`--check` too), a second hard link, one this user cannot write, one beside which `mktemp`
+  makes no file (its message is shown) and one whose owner or group no copy this user makes can
+  have is named, with what to do, and left untouched. CI runs `fmt --check` over every tracked
+  `.rail` file, the generated files and the decimal64 text the seed embeds included, with no
+  exemption list.
+  - **Root cause.** No formatter existed. The Rust `rail fmt` (src/fmt.rs, v0.6.0, 2026-03-14)
+    left with the Rust code the next day, and its indent rounding would now change meaning. Layout
+    is read in three places in `tools/compile.rail`, written down nowhere else: `tc` (`is_space`:
+    a tab is one column; a CR outside a string is dropped), `strip_nl_pp_loop` (a `(` or `[` line
+    continues the line before when it starts right of that logical line, and a blank line ends
+    that) and `layout_match` (an arm left of a nested match's arms closes it, t290). Only t290 was
+    pinned; t451 to t453 pin the other three facts `fmt` relies on. The review of the first
+    version found four defects, each reproduced and failing its test before the fix. A fourth
+    place read layout: `mk_match_bound` named the binder of a match on an expression `__m<N>`, N
+    the tokens after the arms with newlines counted, so deleting blank lines renamed it onto a
+    parameter of that spelling and the program printed 2, not 1, while the token check, which
+    reads a newline run as one, passed (t454). That binder, and every other name the compiler
+    makes up, now has a spelling no program can write ("No name the compiler makes up can be
+    written in a program", under Fixed, t445 and t446). `write_named`, which fmt wrote through,
+    turned a symbolic link into a copy and left its target as it was, parted hard links, gave the
+    file 0644 less the umask (a 0600 file became readable by all) and replaced a file with no
+    write bit (t455, t457). `read_file` stops at a NUL byte, and fmt wrote back the part before it
+    (t456). The second review found the write path still changed who may read or write a file,
+    each reproduced on the seed before the fix and failing its test: a new file given only the
+    mode took the directory's group (a 0640 file of group staff came back wheel) and lost its ACL
+    and extended attributes, and `fmt_replace` read the owner write bit, so a file an ACL forbade
+    this user to write was replaced and came back writable (t458); every `mktemp` failure was
+    blamed on the directory, a 245-byte name included, whose temporary's name is too long (t459);
+    the hard-link refusal advised moving a copy over the file, which parts the links (t455). t445
+    and t454 named a parameter after a hand-counted N; they read it with the parser now
+    (`binder_n`), so an edit to their programs cannot move it off the parameter.
+  - **Considered.** A full pretty-printer (parse keeping comments, print one style for indentation,
+    spacing and line breaks) against a whitespace normaliser that checks itself. Chosen: the
+    normaliser. It is the mechanism any later rule needs (the command, the self-check, the CI step,
+    the pinned layout facts), and its safety is measured: the formatted compiler sources reproduce
+    the committed seed byte for byte. A printer would rewrite thousands of lines and needs a
+    comment-keeping parser, and which style it prints is the owner's decision; that decision is
+    left open. `fmt` lives in the compiler so its check uses the tokenizer that compiles. For the
+    write, a temporary that starts as a copy of the file and is checked by `stat`, against a new
+    file given the owner and group by chown and chgrp (it keeps no ACL or extended attribute, and
+    chgrp gives only a group the user is in) and against writing the file in place (keeps
+    everything, but a failed write leaves part of it): the copy keeps the rename, so a file is
+    whole or untouched, and lets cp carry what no portable tool lists.
+  - **Measured** (this seed, a 24 GB Mac with other work running, three runs each, the range
+    given). `fmt --check` over the 237 tracked `.rail` files: 1.93 to 1.96 s and 1.57 GB peak
+    resident before the tree was formatted (15 files named, each through the token check), 1.19 s
+    and 0.35 GB once it is (none named). `fmt` of `tools/compile.rail` alone, unformatted: 0.76 s,
+    1.39 GB.
+  - **Not claimed.** Canonical indentation, spacing within a line, line breaks or blank lines
+    between declarations; anything about files that are not Rail source. The compiler still reads
+    a source only up to a NUL byte; fmt refuses such a file, a compile does not. A text that ends
+    inside an unterminated string keeps its end as written, a file with no line that is not blank
+    becomes empty, a CR that does not end a line is kept. A killed `fmt` can leave its temporary,
+    `name.rail.XXXXXX`, beside the file (a SIGKILL cannot be caught). Not run: Linux (GNU
+    `cp --preserve=all` and GNU `stat`, and what each keeps there) and a file of another owner (no
+    second account here; the `stat` check refuses one by its owner, untested). The ACL and the
+    extended attributes are carried by cp and held by t458 on macOS; fmt compares only the
+    owner, group and mode after the copy, so an attribute cp drops without failing would be lost.
+    Peak memory grows with the file, about 1,700 bytes per byte (one run each: 1.19 GB for a
+    0.70 MB file, 2.39 GB for 1.42 MB, 4.79 GB for 2.90 MB of 120,000 lines), and an error line
+    goes to stdout with the names fmt prints, as every compiler error does.
 - **The compiler and every file a build reads, pinned in rail.toml** (2026-12-11). Tests t430 to
   t444, 427/427. `rail_native version` (and `--version`) prints the sha256 of the running
   compiler's binary, the value `shasum -a 256` gives and docs/STATUS.md prints for the seed.

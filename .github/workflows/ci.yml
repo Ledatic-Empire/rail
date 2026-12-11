@@ -50,6 +50,11 @@ jobs:
           # runtime/arm64/*.s is the runtime; tools/runtime_arm64.rail is generated from it and
           # is what the compiler imports. Exits 1 when the two disagree (runtime/arm64/README.md).
           run: ./rail_native run tools/gen_runtime.rail check
+        - name: Every Rail source is in the canonical form
+          # rail_native fmt --check names each tracked .rail file fmt would change and exits 1 if
+          # there is one; the generated files and the decimal64 text the seed embeds included, with
+          # no exemption (docs/language-reference.md, Layout and formatting).
+          run: git ls-files -z '*.rail' | xargs -0 ./rail_native fmt --check
         - name: The documents cite what exists and quote the suite's count
           # docs/COMPILER_TOUR.md against the compiler's banners and definitions; every path the
           # tour and the contributor docs name; every N/N test count in the docs, README.md's
