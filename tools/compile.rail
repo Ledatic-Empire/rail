@@ -9642,7 +9642,6 @@ direct_self_operand node env =
     else ""
   else ""
 
-
 x86_callee_reg n =
   if n == 19 then "rbx"
   else if n == 20 then "r12"

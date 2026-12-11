@@ -20,9 +20,6 @@ import "tools/verify/lib.rail"
 
 cat parts = join "" parts
 
-
-
-
 -- "examples/name.rail" -> "name"
 name_of path = str_sub path 9 (length path - 14)
 
