@@ -7813,7 +7813,7 @@ run_tests _ =
   let t420 = driver_extra_words_refused sd
   let t421 = driver_self_refused_source sd
   let t422 = driver_run_no_main sd
-  -- t423 to t427: the collector marks object starts only (runtime/arm64/gc_2.s and gc_4.s,
+  -- t423 to t427: the collector marks block starts only (runtime/arm64/gc_2.s and gc_4.s,
   -- 2026-12-11). A word pointing inside a live object at a word that read 1 to 9 was taken for an
   -- object: bit 63 went into the object's data and stayed, and 4 read back as -4611686018427387900.
   -- memchr finds the address of an int array's element 4 (the word 9); each program holds it
@@ -7834,10 +7834,19 @@ run_tests _ =
   let t426 = run_env "gc_stale_tail_of_a_reused_block" "RAIL_ARENA_MB=1" "foreign memchr p c n -> ptr\ntype N = | Nothing | Just int\ntlen t =\n  let (x, y) = t\n  1\nfill w i n acc = if i >= n then acc else fill w (i + 1) n (acc + tlen (w, w))\nphase_f a n =\n  let _ = arr_set a 1 4\n  let w = memchr a 9 32\n  let _ = arr_set a 1 1000\n  fill w 0 n 0\nholds i n acc = if i >= n then acc else holds (i + 1) n (cons Nothing acc)\nmain =\n  let a = arr_new 2 0\n  let k = phase_f a 60000\n  let _ = arr_set a 1 4\n  let h = holds 0 40000 []\n  let _ = print (show (arr_get a 1))\n  let _ = print (show (k + length h))\n  0\n" "4\n100000\nrc=0"
   -- t427: the same with no collection between the reset and a 5 MB array laid past the point
   -- where the last walk stopped (it recorded the first 4 MB of 5 MB of live pairs): the walk must
-  -- start again from the base (_rail_free_list_clear, arena_reset's, zeroes _gc_walk_end;
-  -- without that, 31 of 40 survived)
+  -- go on from the reset point, the bits above it cleared (_rail_free_list_clear, arena_reset's,
+  -- lowers _gc_walk_end to it; with those bits left set, 31 of 40 survived)
   let t427 = run_env "gc_starts_rebuilt_when_reset_is_passed" "RAIL_ARENA_MB=4" "foreign memchr p c n -> ptr\nlive i n acc = if i >= n then acc else live (i + 1) n (cons (i, i) acc)\nphase1 n = length (live 0 n [])\nfours a i n = if i >= n then 0 else\n  let _ = arr_set a i 4\n  fours a (i + 1) n\nptrs a i n acc = if i >= n then acc else\n  let _ = arr_set a i 4\n  let p = memchr a 9 (16 + 8 * n)\n  let _ = arr_set a i 0\n  ptrs a (i + 1) n (cons p acc)\ncount a i n c = if i >= n then c else count a (i + 1) n (if arr_get a i == 4 then c + 1 else c)\nspin i n acc = if i >= n then acc else spin (i + 1) n (acc + length [i])\nmain =\n  let m = arena_mark 0\n  let k = phase1 70000\n  let _ = arena_reset m\n  let a = arr_new 655360 0\n  let ps = ptrs a 0 40 []\n  let _ = fours a 0 40\n  let g = spin 0 400000 0\n  let _ = print (show (count a 0 40 0))\n  let _ = print (show (length ps + g + k))\n  0\n" "40\n470040\nrc=0"
-  let s_gcs = (if t423 then 1 else 0) + (if t424 then 1 else 0) + (if t425 then 1 else 0) + (if t426 then 1 else 0) + (if t427 then 1 else 0)
+  -- t428: a walk of the block headers that stops short of the heap pointer is fatal, said on
+  -- stderr (2026-12-11): the program writes over the header of the block after an array (memset
+  -- from its last element's address), and the first collection's walk stops there. Until then
+  -- the walk and the sweep stopped there in silence and the program went on (it printed 100002).
+  let t428 = run_env "gc_walk_short_is_fatal" "RAIL_ARENA_MB=1" "foreign memchr p c n -> ptr\nforeign memset p c n -> ptr\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [i] acc)\nmain =\n  let a = arr_new 2 0\n  let b = arr_new 2 0\n  let _ = arr_set a 1 4\n  let w = memchr a 9 32\n  let _ = memset w 127 16\n  let _ = print \"corrupted\"\n  let g = churn 0 100000 []\n  let _ = print (show (length g + arr_len b))\n  0\n" "corrupted\nrail: gc: the heap walk stopped short of the heap pointer: a bug in the collector of the Rail runtime (or a foreign call wrote over the heap), please report it\nrc=1"
+  -- t429: a fiber's stack is a raw block. Bumped after arena_reset over old blocks, its first word
+  -- read as a stale tag, and the sweep freed it and poisoned the live stack: exit 139 until
+  -- 2026-12-11, when _rail_spawn began writing 0 there before anything else can allocate.
+  let t429 = run_env "gc_fiber_stack_after_reset" "RAIL_GC_STRESS=50" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons (i, i) acc)\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [i] acc)\ndeep d = if d == 0 then length (churn 0 300 []) else 1 + deep (d - 1)\nwork x = deep 200\nmain =\n  let m = arena_mark 0\n  let k = length (mk 0 10000 [])\n  let _ = arena_reset m\n  let f = spawn (\\x -> work 1)\n  let r = fiber_await f\n  let _ = print (show (r + k))\n  0\n" "10500\nrc=0"
+  let s_gcs = (if t423 then 1 else 0) + (if t424 then 1 else 0) + (if t425 then 1 else 0) + (if t426 then 1 else 0) + (if t427 then 1 else 0) + (if t428 then 1 else 0) + (if t429 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
@@ -7845,7 +7854,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/410 tests passed"]
+  let summary = cat [show total, "/412 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 

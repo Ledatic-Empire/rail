@@ -46,14 +46,19 @@ _rail_gc:
     adrp x1, _gc_mark_top@PAGE
     str xzr, [x1, _gc_mark_top@PAGEOFF]
 // The start map: before anything is marked, walk the blocks by their headers (the sweep's walk,
-// same conditions, same steps) and set one bit per object start, bit (obj - base) >> 3. Until
-// 2026-12-11 _gc_try_mark took any 8-aligned heap address whose word read 1 to 9 for an object:
-// a word pointing inside a live object (a stale frame slot, the tail of a reused block, whose
-// header still gives its first size) set bit 63 in that object's data, which the sweep never
-// clears. Blocks are never split, merged or moved, and the heap pointer moves back only in
-// arena_reset, so the map is kept and the walk goes on from where the last one stopped. It
-// starts again from the base, after clearing every byte that may hold a bit, when
-// _rail_free_list_clear (arena_reset) has zeroed _gc_walk_end or the heap pointer lies below it.
+// same conditions, same steps) and set one bit per block start, bit (block - base) >> 3, where a
+// block is the address _rail_alloc returned (its header is the word before). Until 2026-12-11
+// _gc_try_mark took any 8-aligned heap address whose word read 1 to 9 for an object: a word
+// pointing inside a live object (a stale frame slot, the tail of a reused block, whose header
+// still gives its first size) set bit 63 in that object's data, which the sweep never clears.
+// A bit says a block starts there, not that an object does: a free block, or a raw one (a
+// fiber's stack), starts a block too, and the tag test still decides at a block start.
+// Blocks are never split, merged or moved, and the heap pointer moves back only in arena_reset,
+// to a mark that was the heap pointer once, so a block boundary; the blocks below it keep their
+// starts. So the map is kept, and each walk goes on from where the last one stopped
+// (_gc_walk_end), after clearing every bit at or above it up to the last walk's extent
+// (_gc_map_dirty): _rail_free_list_clear (arena_reset's) lowers _gc_walk_end to the heap
+// pointer it was given, and so does this collection if the heap pointer lies below it.
 // The map is sized for the whole reservation when first taken (an mmap: only the pages the
 // heap's extent reaches are touched) and an old one is not returned, as the mark stack's is
 // not. x19 = base, x20 = heap_ptr, x21 = bytes the map needs, x22 = the map, x23 = a map word's
@@ -103,29 +108,39 @@ _rail_gc:
     adrp x1, _gc_map_dirty@PAGE
     str xzr, [x1, _gc_map_dirty@PAGEOFF]
     adrp x1, _gc_walk_end@PAGE
-    str xzr, [x1, _gc_walk_end@PAGEOFF]
+    str x19, [x1, _gc_walk_end@PAGEOFF]
+// x0 = where the walk starts: _gc_walk_end, lowered to the heap pointer if it lies above it.
+// Every bit from the first block start past x0 (bit k = (x0 + 8 - base) >> 3) to the end of the
+// dirty bytes is cleared: in k's word the bits below k stay (blocks below x0), the words after
+// it are zeroed. Without a reset that is a word or two; after one, the bits of the blocks that
+// lay above the reset point.
 //@ piece
 .Lgcsm_have:
     adrp x0, _gc_walk_end@PAGE
     ldr x0, [x0, _gc_walk_end@PAGEOFF]
-    cbz x0, .Lgcsm_full
     cmp x0, x20
-    b.ls .Lgcsm_walk
-//@ piece
-.Lgcsm_full:
+    csel x0, x20, x0, hi
+    add x1, x0, #8
+    sub x1, x1, x19
+    lsr x1, x1, #3
+    lsr x2, x1, #6
+    mov x3, #1
+    lsl x3, x3, x1
+    sub x3, x3, #1
+    ldr x4, [x22, x2, lsl #3]
+    and x4, x4, x3
+    str x4, [x22, x2, lsl #3]
+    add x2, x2, #1
     adrp x1, _gc_map_dirty@PAGE
     ldr x1, [x1, _gc_map_dirty@PAGEOFF]
-    mov x0, x22
-    add x1, x22, x1
+    lsr x1, x1, #3
 .Lgcsm_zero:
-    cmp x0, x1
-    b.hs .Lgcsm_walk0
-    str xzr, [x0]
-    add x0, x0, #8
+    cmp x2, x1
+    b.hs .Lgcsm_walk
+    str xzr, [x22, x2, lsl #3]
+    add x2, x2, #1
     b .Lgcsm_zero
-.Lgcsm_walk0:
-    mov x0, x19
-// x0 = the header the walk starts at. The map word that holds the bit of the next object is kept
+// x0 = the header the walk starts at. The map word that holds the bit of the next block is kept
 // in x7 (its index in x23) and stored when the walk moves to the next word and when it stops.
 // The step is the sweep's, pos + 8 + round8(size), written (pos + 15 + size) & -8 (pos is a
 // multiple of 8) so the next header's address waits on the loaded size for two adds, not four.
@@ -162,8 +177,14 @@ _rail_gc:
     mov x23, x5
     ldr x7, [x22, x23, lsl #3]
     b .Lgcsm_set
+// The blocks tile the heap from the base to the heap pointer (_rail_alloc_core writes each
+// header as it bumps), so the walk ends exactly at _rail_heap_ptr, and _gc_try_mark asks the map
+// about every heap address. Anywhere else is fatal: past a walk cut short no block is recorded,
+// so nothing there would be marked or traced, and nothing else would notice (2026-12-11).
 //@ piece
 .Lgcsm_walked:
+    cmp x0, x20
+    b.ne .Lgcsm_short
     str x7, [x22, x23, lsl #3]
     adrp x1, _gc_walk_end@PAGE
     str x0, [x1, _gc_walk_end@PAGEOFF]
@@ -403,14 +424,21 @@ _rail_gc:
     ldp x21, x22, [x29, #64]
     ldp x29, x30, [sp], #96
     ret
-// No memory for the start map is fatal, said out loud. _write and _exit, not a Darwin svc: the
-// Linux build carries this text and links tools/linux_libc.s, which defines both.
+// No memory for the start map, and a walk that does not end at the heap pointer, are fatal,
+// said out loud. _write and _exit, not a Darwin svc: the Linux build carries this text and links
+// tools/linux_libc.s, which defines both.
 //@ piece
+.Lgcsm_short:
+    adrp x1, _gc_walk_msg@PAGE
+    add x1, x1, _gc_walk_msg@PAGEOFF
+    mov x2, #160
+    b .Lgcsm_die
 .Lgcsm_oom:
-    mov x0, #2
     adrp x1, _gc_map_msg@PAGE
     add x1, x1, _gc_map_msg@PAGEOFF
     mov x2, #30
+.Lgcsm_die:
+    mov x0, #2
     bl _write
     mov x0, #1
     bl _exit

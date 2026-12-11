@@ -21,16 +21,12 @@ _gc_try_mark:
 //@ piece
     tst x0, #7
     b.ne .Ltm_ret
-// Only an object start is an object (2026-12-11): below the point this collection's header walk
-// reached, the address must have its bit in the start map (_rail_gc, gc_4.s). Until then a word
-// pointing inside a live object whose word there read 1 to 9 was marked: bit 63 went into the
-// object's data and stayed. Past the walk's end (no block there, if the headers are whole) the
-// tag test below is the only test, as before.
+// Only a block start can be an object (2026-12-11): the address must have its bit in the start
+// map (_rail_gc, gc_4.s), whose walk this collection reached the heap pointer or the program
+// stopped. Until then a word pointing inside a live object whose word there read 1 to 9 was
+// marked: bit 63 went into the object's data and stayed. At a block start the tag test below
+// still decides (a free block's first word is its size, 16 or more).
 //@ piece
-    adrp x1, _gc_walk_end@PAGE
-    ldr x1, [x1, _gc_walk_end@PAGEOFF]
-    cmp x0, x1
-    b.hs .Ltm_tag
     adrp x1, _rail_heap_base@PAGE
     ldr x1, [x1, _rail_heap_base@PAGEOFF]
     sub x1, x0, x1
@@ -43,7 +39,6 @@ _gc_try_mark:
     tbz x3, #0, .Ltm_ret
 // Load tag, mask mark bit, check valid range 1-9
 //@ piece
-.Ltm_tag:
     ldr x1, [x0]
     and x2, x1, #0x7fffffffffffffff
     cmp x2, #1
