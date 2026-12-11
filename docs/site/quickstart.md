@@ -31,14 +31,14 @@ rail_native: Mach-O 64-bit executable arm64
 
 ```
 Compiling examples/hello.rail (244 chars)...
-wrote /tmp/rail_out (50104 bytes); imports=10 rebases=11 main@0x1000005ac
+wrote /tmp/rail_hello_5sNjR2/hello (66520 bytes); imports=10 rebases=11 main@0x1000005ac
   link: OK
 hello, rail
 3628800
 42
 ```
 
-`run` compiles to `/tmp/rail_out` and then executes it. The two `OK` lines are the assembler and linker; the three lines below are the program output (`"hello, rail"`, `factorial 10`, `double 21`).
+`run` compiles into a directory of its own under `/tmp` (named for the program), executes the binary there and removes the directory when the program exits. The two `OK` lines are the assembler and linker; the three lines below are the program output (`"hello, rail"`, `factorial 10`, `double 21`).
 
 ## 3. Inspect the program
 
@@ -69,10 +69,10 @@ Ten lines including the comment. Functions are `name args = body`. `main` is the
 
 ```
 ... (long test log) ...
-251/251 tests passed
+381/381 tests passed
 ```
 
-The test suite covers parser, codegen, type inference, the runtime allocator, and the standard library. The count fluctuates a little if concurrent sessions race on `/tmp/rail_out`. Every test should pass (251 on master on 2026-10-19); if the count comes up short, check `ps` for orphaned runs and re-run.
+The test suite covers parser, codegen, type inference, the runtime allocator, and the standard library. Every test should pass. Two suites at once share no file, so a short count is a failure: read the `FAIL` lines.
 
 ## 5. Self-compile
 
@@ -102,7 +102,7 @@ This is the fixed-point property: the compiler's output is its own input. The bo
 
 ```
 Compiling examples/quicksort.rail (1089 chars)...
-wrote /tmp/rail_out (66536 bytes); imports=10 rebases=15 main@0x1000007bc
+wrote /tmp/rail_quicksort_XQvNOg/quicksort (66536 bytes); imports=10 rebases=15 main@0x1000007bc
   link: OK
 Input:
 3 6 1 8 2 9 4 7 5

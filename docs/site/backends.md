@@ -4,7 +4,7 @@ One Rail compiler, three targets. All driven from the same `rail_native` binary.
 
 | Backend | Verb | Output | Toolchain needed | Status (local-verified) |
 |---|---|---|---|---|
-| macOS ARM64 (Mach-O) | _(default)_ / `run` | `/tmp/rail_out` | none (Rail assembles, links and signs in process) | runs end-to-end |
+| macOS ARM64 (Mach-O) | _(default)_ / `run` | `/tmp/rail_out`; a `run` builds in its own `/tmp` directory, removed after | none (Rail assembles, links and signs in process) | runs end-to-end |
 | Linux ARM64 (ELF) | `linux` | `/tmp/rail_linux` | `aarch64-elf-as`, `aarch64-elf-ld` | needs cross-binutils |
 | Linux x86_64 (ELF, source-only) | `x86` | `/tmp/rail_x86.s` | remote `gcc` (or Docker `linux/amd64`) | emits `.s`; executed only by CI (`numerics-x86`, the known-case corpus) |
 
@@ -20,7 +20,7 @@ This is the primary target. No flags, no setup.
 
 ```
 Compiling examples/hello.rail (244 chars)...
-wrote /tmp/rail_out (50104 bytes); imports=10 rebases=11 main@0x1000005ac
+wrote /tmp/rail_hello_5sNjR2/hello (66520 bytes); imports=10 rebases=11 main@0x1000005ac
   link: OK
 hello, rail
 3628800

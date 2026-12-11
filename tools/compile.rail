@@ -5629,10 +5629,19 @@ compile_program src =
 
 -- BUILD: assemble, link and sign, in process.
 --
--- One link path (Tier 3, step 6). On macOS the assembly goes to a unique
--- mktemp .s (concurrent `./rail_native <file>` runs on one host must not
--- clobber each other's intermediate: memory feedback_rail_test_tmp_race) and
--- lk_link_file (tools/v5/link_lib.rail) assembles, lays out, binds, signs and
+-- A path the caller did not name is private to the invocation; a path the caller named is
+-- written whole or not at all, and a failed write is a failed build (2026-12-11). Each
+-- invocation makes one directory with mktemp -d under /tmp (scratch_dir; /tmp and not
+-- $TMPDIR, which launchd does not set) and every intermediate goes there: the assembly, the
+-- writer's hex, the Linux intermediates, the x86 object, and the binary of a `run` that names
+-- no --out-prefix. It is removed when the invocation ends; a refused program leaves nothing,
+-- and a link the assembler could not finish keeps its assembly there and says so. Until that
+-- day `run` executed /tmp/rail_out, which every caller without --out-prefix shared (two runs
+-- at once of two programs through one output path ran one binary twice in 30 of 30 rounds),
+-- and each refused program left its assembly in /tmp.
+--
+-- One link path (Tier 3, step 6). On macOS the assembly goes to the private
+-- directory and lk_link_file_via (tools/v5/link_lib.rail) assembles, lays out, binds, signs and
 -- writes the Mach-O at `prefix`. Imports bind to libSystem, `_sqlite3_*` to
 -- libsqlite3 (both always present); there is no per-machine dylib and no
 -- object file, so nothing is weak-linked and nothing is rebuilt at link time.
@@ -5642,32 +5651,77 @@ compile_program src =
 -- over the .s decided whether to link a `runtime/llm.o` that had left the tree:
 -- the grep matched its own string literal in the compiler's data section, so
 -- `./rail_native tools/compile.rail` had failed at ld for as long as that was so.
--- Returns 0 when `prefix` was written, 1 when the assembler refused a line.
-build prefix asm_text =
-  let tmp = trim (shell "mktemp -u /tmp/rail_build_XXXXXX")
-  let _ = write_file (cat [tmp, ".s"]) asm_text
+-- Returns 0 when `prefix` was written, 1 when it was not. The private directory costs no
+-- shell call of its own: mktemp -d and rm -rf replace the mktemp -u and rm -f of the .s.
+build stem prefix asm_text =
+  let sd = scratch_dir stem
+  if length sd == 0 then scratch_refused 0
+  else scratch_done sd (build_in sd stem prefix asm_text)
+
+-- Link asm_text into out through the private directory sd. 0 when out was written; 1 when it
+-- was not and nothing in sd is worth keeping (a refused program, an unwritable out); 2 when
+-- the assembler or the linker failed, and the assembly in sd is kept and named.
+build_in sd stem out asm_text =
+  let s_path = cat [sd, "/", stem, ".s"]
   let uname = trim (shell "uname -s 2>/dev/null")
-  if uname == "Linux" then
-    let r = build_native_linux prefix asm_text
-    let _ = shell (cat ["rm -f ", tmp, ".s 2>/dev/null"])
-    r
+  if uname == "Linux" then build_native_linux sd stem out asm_text
+  else if write_file s_path asm_text != 0 then 1
   else
-    let sz = lk_link_file (cat [tmp, ".s"]) prefix
-    if sz < 0 then
-      let _ = print (cat ["  link: FAILED (assembly kept at ", tmp, ".s)"])
-      1
-    else
-      let _ = shell (cat ["rm -f ", tmp, ".s 2>/dev/null"])
+    let sz = lk_link_file_via (cat [sd, "/", stem, ".hex"]) s_path out
+    if sz >= 0 then
       let _ = print "  link: OK"
       0
+    else if sz == 0 - 2 then
+      let _ = print (cat ["  link: FAILED (assembly kept at ", s_path, ")"])
+      2
+    else 1
 
-build_native_linux prefix asm_text =
-  -- On native Linux: use build_linux pipeline (transform macOS asm → Linux ELF).
-  -- build_linux keeps its own /tmp/rail_linux* paths; cp the final binary
-  -- to the caller-supplied prefix so concurrent invocations don't collide.
-  let _ = build_linux asm_text
-  let _ = shell (cat ["cp /tmp/rail_linux ", prefix, " 2>&1"])
-  0
+-- On native Linux the build_linux pipeline (macOS assembly rewritten for GNU as and ld)
+-- writes out itself. Not run on this house's machines since the private directory came in
+-- (2026-12-11): written by reading build_linux.
+build_native_linux sd stem out asm_text = build_linux sd stem out asm_text
+
+-- The invocation's private directory, /tmp/rail_<stem>_XXXXXX, or "" when mktemp failed.
+scratch_dir stem = trim (shell (cat ["mktemp -d /tmp/rail_", stem, "_XXXXXX 2>/dev/null"]))
+
+scratch_refused _ =
+  let _ = print "  error: cannot make a private directory under /tmp"
+  1
+
+-- End an invocation's use of sd: removed unless the build kept an assembly there (r == 2).
+-- Returns the build's exit status.
+scratch_done sd r =
+  if r == 2 then 1
+  else
+    let _ = shell (cat ["rm -rf ", sd])
+    r
+
+-- The name a source path gives its private directory and binary: the last component without
+-- `.rail`, kept to letters, digits, `_`, `.` and `-` and to 64 characters; "prog" when
+-- nothing but dots is left.
+src_stem path =
+  let base = last_of (split "/" path)
+  let n = length base
+  let b = if n > 5 && str_sub base (n - 5) 5 == ".rail" then str_sub base 0 (n - 5) else base
+  let s = join "" (filter stem_char (chars b))
+  let k = if length s > 64 then str_sub s 0 64 else s
+  if length (join "" (filter not_dot (chars k))) == 0 then "prog" else k
+stem_char c = str_contains c "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
+not_dot c = c != "."
+
+-- Text at a path the caller named, whole or not at all: written to a name mktemp makes beside
+-- it and renamed over it, so two writers of one path each leave a complete file. The mode is
+-- the one write_file gives a new file. Returns 0, or 1 with the path named.
+write_named path text =
+  let t = trim (shell (cat ["mktemp ", shell_quote_arg (cat [path, ".XXXXXX"]), " 2>/dev/null"]))
+  let q = shell_quote_arg t
+  let wrote = if length t == 0 then 1 else write_file t text
+  let ok = if length t == 0 then false
+           else trim (shell (cat [(if wrote == 0 then "" else "false && "), "chmod $(printf %o $((0644 & ~0$(umask)))) ", q, " && mv -f ", q, " ", shell_quote_arg path, " && echo ok || rm -f ", q])) == "ok"
+  if ok then 0
+  else
+    let _ = print (cat ["  write: cannot write ", path])
+    1
 
 trim s = head (split "\n" s)
 
@@ -5698,15 +5752,15 @@ strip_trailing_ws s = strip_trailing_ws_loop s (length s)
 -- attestation, leaving a live artifact next to a stale signature.
 --
 -- Driver-level, so it cannot use run_test (which executes the built binary
--- directly and never touches the `run` path). --out-prefix keeps the nested
--- compile off /tmp/rail_out, which the suite is already using.
-driver_run_returns_exit_code _ =
+-- directly and never touches the `run` path). The probe's prefix is in the suite's own
+-- directory sd.
+driver_run_returns_exit_code sd =
   let _ = print "  --- driver_run_returns_exit_code ---"
   let src = trim (shell "mktemp -u /tmp/rail_rc_XXXXXX.rail")
   let _ = write_file src "main = 7\n"
   let got = trim (shell (cat
-    ["./rail_native --out-prefix /tmp/rail_rc_probe run ", src, " >/dev/null 2>&1; echo $?"]))
-  let _ = shell (cat ["rm -f ", src, " /tmp/rail_rc_probe*"])
+    ["./rail_native --out-prefix ", sd, "/rc_probe run ", src, " >/dev/null 2>&1; echo $?"]))
+  let _ = shell (cat ["rm -f ", src, " ", sd, "/rc_probe*"])
   got == "7"
 
 -- t205. A bare `self` on the default arena must refuse at once with the fix
@@ -5769,7 +5823,8 @@ driver_expect_exit name src want want_rc =
   let path = cat [base, ".rail"]
   let _ = write_file path src
   let out = shell (cat ["./rail_native --out-prefix ", base, "_bin run ", path, " 2>&1; echo \"rc=$?;\""])
-  let _ = shell (cat ["rm -f ", path, " ", base, "_bin*"])
+  -- a case the assembler refuses keeps its assembly in the build's own directory: removed here
+  let _ = shell (cat ["rm -f ", path, " ", base, "_bin*; rm -rf /tmp/rail_", last_of (split "/" base), "_*"])
   let ok = str_contains want out && str_contains (cat ["rc=", show want_rc, ";"]) out
   let _ = print (if ok then cat ["  PASS: ", want, " (exit ", show want_rc, ")"] else cat ["  FAIL: ", out])
   ok
@@ -5836,23 +5891,194 @@ driver_asm_ranges _ =
   ok
 
 -- The REPL (tools/repl.rail) takes a comparison as an expression and keeps going.
-driver_repl_comparison _ =
+driver_repl_comparison sd =
   let _ = print "  --- repl_comparison_is_an_expression ---"
-  let got = shell "printf '3 == 3\\n1 + 1\\n:q\\n' | ./rail_native --out-prefix /tmp/rail_repl_t305 run tools/repl.rail 2>&1 | grep -cE '^  (true|2)$'; rm -f /tmp/rail_repl_t305*"
+  let got = shell (cat ["printf '3 == 3\\n1 + 1\\n:q\\n' | ./rail_native --out-prefix ", sd, "/repl_t305 run tools/repl.rail 2>&1 | grep -cE '^  (true|2)$'; rm -f ", sd, "/repl_t305*"])
   let ok = trim got == "2"
   let _ = print (if ok then "  PASS: true, then 2" else cat ["  FAIL: matched ", trim got, " of 2 lines"])
   ok
 
 -- `rail run` reports the program's exit code when the program's last output line has no
 -- newline (the sentinel that carries the code used to be glued to that line and lost).
-driver_run_keeps_output_and_code _ =
+driver_run_keeps_output_and_code sd =
   let _ = print "  --- run_keeps_output_and_code ---"
   let src = trim (shell "mktemp -u /tmp/rail_rc2_XXXXXX.rail")
   let _ = write_file src "main =\n  let _ = shell \"printf oops >&2\"\n  3\n"
-  let got = trim (shell (cat ["out=$(./rail_native --out-prefix /tmp/rail_rc2_probe run ", src, " 2>/dev/null); rc=$?; printf '%s' \"$out\" | tail -1; echo \"|$rc\""]))
-  let _ = shell (cat ["rm -f ", src, " /tmp/rail_rc2_probe*"])
+  let got = trim (shell (cat ["out=$(./rail_native --out-prefix ", sd, "/rc2_probe run ", src, " 2>/dev/null); rc=$?; printf '%s' \"$out\" | tail -1; echo \"|$rc\""]))
+  let _ = shell (cat ["rm -f ", src, " ", sd, "/rc2_probe*"])
   let _ = print (if got == "oops|3" then "  PASS: oops|3" else cat ["  FAIL: got [", got, "]"])
   got == "oops|3"
+
+-- t386 to t397: no shared output path (2026-12-11). A path the caller did not name is private
+-- to the invocation, a path the caller named is written whole, and a failed write fails the
+-- build. Until then `run` without --out-prefix built and ran /tmp/rail_out.
+
+-- t386: two runs at once of two programs whose files have one name, neither with --out-prefix,
+-- each run their own program (both ran /tmp/rail_out: one binary twice in 30 of 30 rounds)
+driver_run_private_concurrent sd =
+  let _ = print "  --- run_private_concurrent ---"
+  let a = cat [sd, "/conc_a/prog.rail"]
+  let b = cat [sd, "/conc_b/prog.rail"]
+  let _ = shell (cat ["mkdir -p ", sd, "/conc_a ", sd, "/conc_b"])
+  let _ = write_file a "main =\n  let _ = print \"program A\"\n  3\n"
+  let _ = write_file b "main =\n  let _ = print \"program B\"\n  5\n"
+  let got = trim (shell (cat ["ok=0; for i in 1 2 3 4 5 6; do ./rail_native run ", a, " > ", a, ".out 2>&1 & pa=$!; ./rail_native run ", b, " > ", b, ".out 2>&1 & pb=$!; wait $pa; ra=$?; wait $pb; rb=$?; if [ $ra = 3 ] && [ $rb = 5 ] && grep -qx 'program A' ", a, ".out && grep -qx 'program B' ", b, ".out; then ok=$((ok+1)); fi; done; echo $ok"]))
+  let ok = got == "6"
+  let _ = print (if ok then "  PASS: 6 of 6 rounds, each run ran its own program" else cat ["  FAIL: ", got, " of 6 rounds ran their own programs"])
+  ok
+
+-- The path after "wrote " in a compile's output ("" when there is none).
+wrote_path out = wrote_path_l (split "\n" out)
+wrote_path_l ls =
+  if ls == [] then ""
+  else if str_sub (head ls) 0 6 == "wrote " then head (split " " (str_sub (head ls) 6 (length (head ls) - 6)))
+  else wrote_path_l (tail ls)
+
+-- t387: a run without --out-prefix hands the program its arguments (quoted, an empty one
+-- included), its stdin and its exit code as before; the program is in a directory of its own
+-- under /tmp, which is gone when the run returns
+driver_run_private_removed sd =
+  let _ = print "  --- run_private_removed ---"
+  let p = cat [sd, "/argprobe.rail"]
+  let _ = write_file p "main =\n  let _ = print (join \"|\" args)\n  let l = read_line 0\n  let _ = print (cat [\"in=\", l])\n  7\n"
+  let out = shell (cat ["printf 'line one\\n' | ./rail_native run ", p, " 'a b' \"c'd\" '' 2>&1; echo \"rc=$?;\""])
+  let bin = wrote_path out
+  let left = trim (shell (cat ["d=$(dirname '", bin, "'); test -e \"$d\" && echo LEFT || echo GONE"]))
+  let ok = str_contains (cat ["\n", bin, "|a b|c'd|\n"]) out && str_contains "\nin=line one\n" out && str_contains "rc=7;" out && str_sub bin 0 19 == "/tmp/rail_argprobe_" && left == "GONE"
+  let _ = print (if ok then "  PASS: arguments, stdin and exit 7 passed through; its directory is gone" else cat ["  FAIL: ", left, " ", out])
+  ok
+
+-- t388: the directory goes also when the shell that runs the program is sent TERM: the program
+-- writes that shell's pid and sleeps, the test signals the shell, and when the run returns the
+-- directory is gone
+driver_run_private_term sd =
+  let _ = print "  --- run_private_removed_on_term ---"
+  let p = cat [sd, "/termprobe.rail"]
+  let pidf = cat [sd, "/termprobe.pid"]
+  let _ = write_file p (cat ["main =\n  let _ = shell \"/bin/ps -o ppid= -p $PPID > ", pidf, ".tmp && mv ", pidf, ".tmp ", pidf, "\"\n  let _ = shell \"sleep 1\"\n  0\n"])
+  let res = shell (cat ["./rail_native run ", p, " > ", p, ".out 2>&1 & r=$!; i=0; while [ ! -s ", pidf, " ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; kill -TERM $(tr -d ' ' < ", pidf, ") && echo sent; wait $r"])
+  let bin = wrote_path (read_file (cat [p, ".out"]))
+  let left = trim (shell (cat ["d=$(dirname '", bin, "'); test -e \"$d\" && echo LEFT || echo GONE"]))
+  let ok = str_contains "sent" res && str_sub bin 0 20 == "/tmp/rail_termprobe_" && left == "GONE"
+  let _ = print (if ok then "  PASS: TERM reached the shell; the directory is gone" else cat ["  FAIL: [", trim res, "] ", bin, " ", left])
+  ok
+
+-- t389: a run with --out-prefix writes the binary there, runs it there and keeps it
+driver_run_prefix_kept sd =
+  let _ = print "  --- run_prefix_kept ---"
+  let p = cat [sd, "/keep.rail"]
+  let bin = cat [sd, "/keep_bin"]
+  let _ = write_file p "main =\n  let _ = print (head args)\n  4\n"
+  let out = shell (cat ["./rail_native --out-prefix ", bin, " run ", p, " 2>&1; echo \"rc=$?;\"; test -x ", bin, " && echo KEPT"])
+  let ok = str_contains (cat ["\n", bin, "\n"]) out && str_contains "rc=4;" out && str_contains "KEPT" out
+  let _ = print (if ok then "  PASS: ran at the prefix, exit 4, kept" else cat ["  FAIL: ", out])
+  ok
+
+-- t390: an output that cannot be written fails the build, which names the path and says neither
+-- "wrote" nor "link: OK" (the writer's result was never read); the same through the linker's own
+-- door (tools/independence/link_file.rail)
+driver_write_fails_loudly sd =
+  let _ = print "  --- write_fails_loudly ---"
+  let p = cat [sd, "/wf.rail"]
+  let _ = write_file p "main = 0\n"
+  let out = shell (cat ["./rail_native --out-prefix /nonexistent_dir_rail_t390/x ", p, " 2>&1; echo \"rc=$?;\""])
+  let out2 = shell (cat ["./rail_native --out-prefix ", sd, "/lf run tools/independence/link_file.rail tools/independence/exit42.s /nonexistent_dir_rail_t390/y 2>&1; echo \"rc=$?;\""])
+  let a = str_contains "cannot write /nonexistent_dir_rail_t390/x\n" out && str_contains "rc=1;" out && str_contains "link: OK" out == false && str_contains "wrote " out == false
+  let b = str_contains "cannot write /nonexistent_dir_rail_t390/y\n" out2 && str_contains "rc=1;" out2 && str_contains "wrote /nonexistent" out2 == false
+  let _ = print (if a && b then "  PASS: both named the path and exited 1" else cat ["  FAIL: ", out, "\n---\n", out2])
+  a && b
+
+-- t391: a written output leaves nothing beside it, no hex and no temporary (a compile and a
+-- link_file into one empty directory leave their two binaries)
+driver_write_leaves_nothing sd =
+  let _ = print "  --- write_leaves_nothing ---"
+  let p = cat [sd, "/wl.rail"]
+  let d = cat [sd, "/clean"]
+  let _ = write_file p "main = 0\n"
+  let got = trim (shell (cat ["mkdir ", d, " && ./rail_native --out-prefix ", d, "/x ", p, " >/dev/null 2>&1; ./rail_native --out-prefix ", sd, "/lf2 run tools/independence/link_file.rail tools/independence/exit42.s ", d, "/y >/dev/null 2>&1; test -x ", d, "/x && test -x ", d, "/y && ls -A ", d, " | tr '\\n' ' '"]))
+  let ok = got == "x y "
+  let _ = print (if ok then "  PASS: x y, nothing else" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t392 and t393: --out-prefix P governs `x86` (P.s) and `asm` (P.s); nothing else is left there
+driver_prefix_x86 sd =
+  let _ = print "  --- out_prefix_x86 ---"
+  let p = cat [sd, "/px.rail"]
+  let d = cat [sd, "/x86dir"]
+  let _ = write_file p "main =\n  let _ = print 5\n  0\n"
+  let out = shell (cat ["mkdir ", d, " && ./rail_native --out-prefix ", d, "/px x86 ", p, " >/dev/null 2>&1; echo \"rc=$?;\"; head -1 ", d, "/px.s; ls -A ", d, " | grep -v '^px$' | tr '\\n' ' '"])
+  let ok = str_contains "rc=0;\n.intel_syntax noprefix\npx.s \n" (cat [out, "\n"])
+  let _ = print (if ok then "  PASS: px.s written at the prefix" else cat ["  FAIL: ", out])
+  ok
+
+driver_prefix_asm sd =
+  let _ = print "  --- out_prefix_asm ---"
+  let p = cat [sd, "/pa.rail"]
+  let d = cat [sd, "/asmdir"]
+  let _ = write_file p "main = 0\n"
+  let out = shell (cat ["mkdir ", d, " && ./rail_native --out-prefix ", d, "/pa asm ", p, " >/dev/null 2>&1; echo \"rc=$?;\"; grep -c '^_main:' ", d, "/pa.s; ls -A ", d, " | tr '\\n' ' '"])
+  let ok = str_contains "rc=0;\n1\npa.s \n" (cat [out, "\n"])
+  let _ = print (if ok then "  PASS: pa.s written at the prefix" else cat ["  FAIL: ", out])
+  ok
+
+-- t394: --out-prefix P governs `linux` (P). Where aarch64-elf-binutils is installed P is an ELF;
+-- where it is not (a CI runner) the build fails, says so and writes nothing. Either way nothing of
+-- the build is left in /tmp.
+driver_prefix_linux sd =
+  let _ = print "  --- out_prefix_linux ---"
+  let tag = last_of (split "/" sd)
+  let p = cat [sd, "/lnx_", tag, ".rail"]
+  let d = cat [sd, "/lnxdir"]
+  let _ = write_file p "main =\n  let _ = print 5\n  0\n"
+  let out = shell (cat ["mkdir ", d, " && ./rail_native --out-prefix ", d, "/pl linux ", p, " 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; head -c 4 ", d, "/pl 2>/dev/null | tail -c 3; echo; echo \"files=$(ls -A ", d, " | tr '\\n' ' ')\"; echo \"left=$(ls -d /tmp/rail_lnx_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\""])
+  let built = str_contains "rc=0;\nTOOLS\nELF\nfiles=pl \nleft=0" out
+  let refused = str_contains "rc=1;" out && str_contains "is not installed" out && str_contains "TOOLS" out == false && str_contains "files=\nleft=0" out
+  let _ = print (if built then "  PASS: pl is an ELF at the prefix" else if refused then "  PASS: no aarch64 assembler here; refused, nothing written" else cat ["  FAIL: ", out])
+  built || refused
+
+-- t395: a refused program leaves nothing in /tmp, through a compile and through a run (the
+-- assembly of every refused link was kept, one file a run)
+driver_refused_leaves_nothing sd =
+  let _ = print "  --- refused_leaves_nothing ---"
+  let tag = last_of (split "/" sd)
+  let p = cat [sd, "/refused_", tag, ".rail"]
+  let _ = write_file p "main =\n  let _ = print (foo 1)\n  0\n"
+  let out = shell (cat ["./rail_native --out-prefix ", sd, "/refused_bin ", p, " 2>&1; echo \"rc=$?;\"; ./rail_native run ", p, " >/dev/null 2>&1; echo \"rc2=$?;\"; echo \"left=$(ls -d /tmp/rail_refused_", tag, "_* ", sd, "/refused_bin 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = str_contains "link: refused, undefined identifier(s): foo" out && str_contains "rc=1;" out && str_contains "rc2=1;" out && str_contains "left=0" out
+  let _ = print (if ok then "  PASS: refused twice, nothing left" else cat ["  FAIL: ", out])
+  ok
+
+-- t396: a link the assembler cannot finish keeps its assembly and says where (here a linked .s
+-- with an immediate no instruction can hold)
+driver_failed_link_keeps_assembly sd =
+  let _ = print "  --- failed_link_keeps_assembly ---"
+  let tag = last_of (split "/" sd)
+  let s = cat [sd, "/t396_bad.s"]
+  let p = cat [sd, "/keepasm_", tag, ".rail"]
+  let _ = write_file s ".global _t396_bad\n_t396_bad:\n    sub sp, sp, #4816\n    ret\n"
+  let _ = write_file p (cat ["link \"", s, "\"\nforeign t396_bad x -> int\nmain = t396_bad 1\n"])
+  let out = shell (cat ["./rail_native --out-prefix ", sd, "/keepasm_bin ", p, " 2>&1; echo \"rc=$?;\""])
+  let kept = kept_path out
+  let named = str_sub kept 0 18 == "/tmp/rail_keepasm_"
+  let there = if named then trim (shell (cat ["test -s '", kept, "' && echo THERE; rm -rf \"$(dirname '", kept, "')\""])) else ""
+  let ok = str_contains "no encoding for `sub sp, sp, #4816`" out && str_contains "rc=1;" out && named && there == "THERE"
+  let _ = print (if ok then "  PASS: refused by the assembler, the assembly kept and named" else cat ["  FAIL: ", kept, " ", there, " ", out])
+  ok
+
+-- The path in a build's "assembly kept at <path>)" ("" when there is none).
+kept_path out =
+  let i = str_find "assembly kept at " out
+  if i < 0 then "" else head (split ")" (str_sub out (i + 17) (length out - i - 17)))
+
+-- t397: the suite and the REPL it runs name no fixed file under /tmp: every path is made by
+-- mktemp or lies in the suite's own directory (the `#generate` cache is the one exception; a
+-- name that ends in `_` is the start of a private directory's, which the tests above look for)
+driver_suite_private_paths _ =
+  let _ = print "  --- suite_private_paths ---"
+  let got = trim (shell "{ awk '/^-- TEST HARNESS/,/^-- SELF-COMPILE/' tools/compile.rail; cat tools/repl.rail; } | grep -v '^ *--' | grep -o '/tmp/[A-Za-z0-9_.][A-Za-z0-9_.]*' | grep -v XXXXXX | grep -v '_$' | grep -vx /tmp/rail_gen_code.rail | sort -u | tr '\\n' ' '")
+  let ok = got == ""
+  let _ = print (if ok then "  PASS: no fixed /tmp path" else cat ["  FAIL: fixed paths: ", got])
+  ok
 
 -- each check walks every subtree: a match inside a list literal, the head of an application
 -- that is an expression, a guard (all skipped before 2026-09-23); and x86 refuses guards
@@ -6078,7 +6304,7 @@ run_test name src expected =
     false
   else
   let path = trim (shell "mktemp -u /tmp/rail_out_XXXXXX")
-  let _ = build path asm
+  let _ = build "test" path asm
   -- Full output to a file, exit status on its own line. Until 2026-09-06 the
   -- combined output was `trim`med to its FIRST line before the split, so a
   -- crash, a nonzero status, or any extra line after a matching first line
@@ -6177,11 +6403,15 @@ infer_kind_of ks nm = let k = efind nm ks in if k < 0 then 0 else k
 args = []
 
 compile_file prefix path =
+  let asm = compile_source path
+  if length asm == 0 then 1
+  else build (src_stem path) prefix asm
+
+-- The assembly of the file at path, "" when the program was refused.
+compile_source path =
   let src = read_file path
   let _ = print (cat ["Compiling ", path, " (", show (length src), " chars)..."])
-  let asm = compile_program_with_file src path
-  if length asm == 0 then 1
-  else build prefix asm
+  compile_program_with_file src path
 
 -- `rail infer`: the kind of every fn's result, per file, and the share codegen knows.
 infer_dump_files paths =
@@ -6240,9 +6470,13 @@ run_tests_quick _ =
   let _ = print (cat [show total, "/15 quick tests passed"])
   if total == 15 then 0 else 1
 
+-- The suite's data files and probe prefixes live in one directory of its own, removed at the end,
+-- so two suites at once in two checkouts share none of them (2026-12-11; they were fixed /tmp
+-- names). The `#generate` cache /tmp/rail_gen_code.rail (t65) is that feature's own interface.
 run_tests _ =
   let _ = print "=== Rail ARM64 Compiler ==="
   let _ = print ""
+  let sd = trim (shell "mktemp -d /tmp/rail_suite_XXXXXX")
   let t1 = run_test "main=42" "main = 42" "42"
   let t2 = run_test "3+4" "main = 3 + 4" "7"
   let t3 = run_test "if" "main = if 1 == 1 then 42 else 0" "42"
@@ -6272,7 +6506,7 @@ run_tests _ =
   let t27 = run_test "tup3" "main =\n  let (a, b, c) = (100, 20, 3)\n  a + b + c" "123"
   let t28 = run_test "chars" "main =\n  let cs = chars \"abc\"\n  let _ = print (head cs)\n  length cs" "a"
   let t29 = run_test "split" "main =\n  let _ = print (head (tail (split \",\" \"a,b,c\")))\n  0" "b"
-  let t30 = run_test "fileio" "main =\n  let _ = write_file \"/tmp/rail_native_t30_fileio.txt\" \"hello42\"\n  let s = read_file \"/tmp/rail_native_t30_fileio.txt\"\n  let _ = print s\n  0" "hello42"
+  let t30 = run_test "fileio" (cat ["main =\n  let _ = write_file \"", sd, "/t30_fileio.txt\" \"hello42\"\n  let s = read_file \"", sd, "/t30_fileio.txt\"\n  let _ = print s\n  0"]) "hello42"
   let t31 = run_test "shell" "main =\n  let _ = print (head (split \"\\n\" (shell \"echo hi\")))\n  0" "hi"
   let t32 = run_test "integ" "cat parts = join \"\" parts\ndbl x = x * 2\nmain =\n  let xs = map dbl [3, 5, 7]\n  let (a, b) = (head xs, length xs)\n  let _ = print (cat [\"sum=\", show (a + b)])\n  0" "sum=9"
   let t33 = run_test "tco" "loop n = if n == 0 then 42 else loop (n - 1)\nmain =\n  let _ = print (show (loop 50000))\n  0" "42"
@@ -6290,8 +6524,8 @@ run_tests _ =
   let home = trim (shell "echo $HOME")
   let t45 = run_test "ffi_getenv" "foreign getenv s -> str\nmain =\n  let _ = print (getenv \"HOME\")\n  0" home
   let t46 = run_test "wildcard" "type T = | A x | B x | C\nmain = match (B 99)\n  | A x -> 0\n  | _ -> 42" "42"
-  let _ = write_file "/tmp/rail_native_t47_importlib.rail" "double x = x * 2\ntriple x = x * 3\n"
-  let t47 = run_test "import" "import \"/tmp/rail_native_t47_importlib.rail\"\nmain = double 21 + triple 1" "45"
+  let _ = write_file (cat [sd, "/t47_importlib.rail"]) "double x = x * 2\ntriple x = x * 3\n"
+  let t47 = run_test "import" (cat ["import \"", sd, "/t47_importlib.rail\"\nmain = double 21 + triple 1"]) "45"
   let t48 = run_test "arena" "main =\n  let m = arena_mark 0\n  let _ = cons 1 [2, 3]\n  let _ = arena_reset m\n  42" "42"
   let t49 = run_test "filter" "gt2 x = if x > 2 then true else false\nmain = length (filter gt2 [1, 2, 3, 4, 5])" "3"
   let t50 = run_test "fold" "add a b = a + b\nmain = fold add 0 [1, 2, 3, 4, 5]" "15"
@@ -6304,8 +6538,8 @@ run_tests _ =
   let t57 = run_test "spawn" "work x = x * 2\nmain =\n  let f = spawn (\\x -> work 21)\n  fiber_await f" "42"
   let t58 = run_test "match_int" "classify n = match n\n  | 0 -> \"zero\"\n  | 1 -> \"one\"\n  | _ -> \"other\"\nmain =\n  let _ = print (classify 1)\n  0" "one"
   let t59 = run_test "guard" "type Option = | Some x | None\nsafe_div a b = match b\n  | 0 -> None\n  | _ -> Some (a / b)\nmain = match (safe_div 10 2)\n  | Some x -> x\n  | None -> 0" "5"
-  let _ = write_file "/tmp/rail_native_t60_quallib.rail" "double x = x * 2\n_private x = x\n"
-  let t60 = run_test "qual_import" "import \"/tmp/rail_native_t60_quallib.rail\" as M\nmain = M_double 21" "42"
+  let _ = write_file (cat [sd, "/t60_quallib.rail"]) "double x = x * 2\n_private x = x\n"
+  let t60 = run_test "qual_import" (cat ["import \"", sd, "/t60_quallib.rail\" as M\nmain = M_double 21"]) "42"
   let t61 = run_test "rc" "foreign free p\nmain =\n  let p = rc_alloc 16\n  let _ = rc_retain p\n  let _ = rc_release p\n  let _ = rc_release p\n  42" "42"
   let t62 = run_test "channel" "main =\n  let ch = channel 0\n  let _ = send ch 10\n  let _ = send ch 20\n  let _ = send ch 30\n  let a = recv ch\n  let b = recv ch\n  a + b" "30"
   let t63 = run_test "ffi_float" "foreign sqrt x -> float\nmain =\n  let _ = print (show (to_int (sqrt (to_float 144))))\n  0" "12"
@@ -6357,7 +6591,7 @@ run_tests _ =
   let t101 = run_test "sci_notation_int_exp" "main =\n  let v = 1e6 +. 5.0e2\n  let _ = print (show (to_int v))\n  0" "1000500"
   let t102 = run_test "sci_notation_frac" "main =\n  let v = 1.5e3 +. 2.5e-1 *. 4.0\n  let _ = print (show (to_int v))\n  0" "1501"
   let t103 = run_test "null_safe_eq" "type T = | T x\nmain =\n  let t = T 42\n  let a = arr_new 2 0\n  let _ = arr_set a 1 t\n  let v0 = arr_get a 0\n  let v1 = arr_get a 1\n  let z0 = if v0 == 0 then 1 else 0\n  let z1 = if v1 == 0 then 1 else 0\n  z0 * 10 + z1" "10"
-  let t104 = run_test "f32_io_roundtrip" "main =\n  let src = float_arr_new 3 0.0\n  let _ = float_arr_set src 0 1.5\n  let _ = float_arr_set src 1 (0.0 -. 3.25)\n  let _ = float_arr_set src 2 0.125\n  let _ = float_arr_to_f32_file \"/tmp/rail_native_t104_f32roundtrip.bin\" src 3\n  let dst = float_arr_new 3 0.0\n  let _ = float_arr_from_f32_file \"/tmp/rail_native_t104_f32roundtrip.bin\" dst 3\n  let s = float_arr_get dst 0 +. float_arr_get dst 1 +. float_arr_get dst 2\n  let _ = print (show (to_int (s *. 8.0)))\n  0" "-13"
+  let t104 = run_test "f32_io_roundtrip" (cat ["main =\n  let src = float_arr_new 3 0.0\n  let _ = float_arr_set src 0 1.5\n  let _ = float_arr_set src 1 (0.0 -. 3.25)\n  let _ = float_arr_set src 2 0.125\n  let _ = float_arr_to_f32_file \"", sd, "/t104_f32roundtrip.bin\" src 3\n  let dst = float_arr_new 3 0.0\n  let _ = float_arr_from_f32_file \"", sd, "/t104_f32roundtrip.bin\" dst 3\n  let s = float_arr_get dst 0 +. float_arr_get dst 1 +. float_arr_get dst 2\n  let _ = print (show (to_int (s *. 8.0)))\n  0"]) "-13"
   -- t106: runtime type-check promotion in float ops. When one operand is
   -- a float literal and the other is an int variable that isn't statically
   -- marked (because the function body contains floats → mark_int_params
@@ -6657,7 +6891,7 @@ run_tests _ =
   -- a binary32 midpoint; the double loses the hair and ties to even). Bits from C (2026-10-29).
   let t268 = run_test "f32_builtins_bits" "import \"stdlib/float_hex.rail\"\nhv k x = if k == 0 then x else hv (k - 1) (x *. 0.5)\nmain =\n  let _ = print (show_float_hex (round32 0.1))\n  let _ = print (show (f32_bits (round32 0.1)))\n  let _ = print (show (f32_bits 1.0))\n  let _ = print (show (f32_bits (0.0 -. 2.5)))\n  let _ = print (show_float_hex (fma32 1.5 2.5 (round32 0.3)))\n  let b = 1.0 +. hv 23 1.0\n  let c = 0.0 -. hv 60 1.0\n  let _ = print (show_float_hex (fma32 1.5 b c))\n  let _ = print (show_float_hex (round32 (1.5 *. b +. c)))\n  0" "3fb99999a0000000\n1036831949\n1065353216\n3223322624\n4010333340000000\n3ff8000020000000\n3ff8000040000000"
   let s_flt = (if t183 then 1 else 0) + (if t184 then 1 else 0) + (if t257 then 1 else 0) + (if t258 then 1 else 0) + (if t259 then 1 else 0) + (if t260 then 1 else 0) + (if t261 then 1 else 0) + (if t262 then 1 else 0) + (if t263 then 1 else 0) + (if t264 then 1 else 0) + (if t265 then 1 else 0) + (if t266 then 1 else 0) + (if t267 then 1 else 0) + (if t268 then 1 else 0)
-  let t185 = driver_run_returns_exit_code 0
+  let t185 = driver_run_returns_exit_code sd
   let t191 = runner_judges_evidence 0
   let t205 = driver_self_refuses_small_arena 0
   let t217 = driver_types_infers 0
@@ -6769,7 +7003,7 @@ run_tests _ =
   let t272 = driver_undefined_call 0
   -- t273: write_file names the path on stderr and returns 1 when its fopen fails (it returned 0
   -- and sent the bytes to fwrite(NULL) until 2026-10-30); a write that succeeds still returns 0.
-  let t273 = run_test "write_file_fopen_fails" "main =\n  let a = write_file \"/nonexistent_dir_rail_t273/x.txt\" \"hello\"\n  let _ = print a\n  let p = \"/tmp/rail_t273_ok.txt\"\n  let b = write_file p \"fine\"\n  let _ = print b\n  let _ = print (read_file p)\n  let _ = shell \"rm -f /tmp/rail_t273_ok.txt\"\n  0" "rail: write_file: cannot open /nonexistent_dir_rail_t273/x.txt\n1\n0\nfine"
+  let t273 = run_test "write_file_fopen_fails" (cat ["main =\n  let a = write_file \"/nonexistent_dir_rail_t273/x.txt\" \"hello\"\n  let _ = print a\n  let p = \"", sd, "/t273_ok.txt\"\n  let b = write_file p \"fine\"\n  let _ = print b\n  let _ = print (read_file p)\n  let _ = shell \"rm -f ", sd, "/t273_ok.txt\"\n  0"]) "rail: write_file: cannot open /nonexistent_dir_rail_t273/x.txt\n1\n0\nfine"
   -- t274: `link "path.s"` carries that assembly into the program and `foreign` calls its label
   -- (link pragmas were parsed and dropped until 2026-11-04); a link no directory has is refused
   -- naming the path, and a "-l" link is still ignored
@@ -6836,7 +7070,7 @@ run_tests _ =
   -- could not reclaim it and the entropy beacon leaked 384 KB a frame. The fix (route it through
   -- _rail_chained_malloc) was lost twice, in May and again after July, so it is pinned here:
   -- 600 write+read rounds leak 460,800 KB of address space without it and none with it.
-  let t253 = run_test "f32_staging_buffer_freed" "vsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n src dst =\n  if i >= n then 0\n  else\n    let m = arena_mark 0\n    let _ = float_arr_to_f32_file \"/tmp/rail_t253_f32.bin\" src 98304\n    let _ = float_arr_from_f32_file \"/tmp/rail_t253_f32.bin\" dst 98304\n    let _ = arena_reset m\n    spin (i + 1) n src dst\nmain =\n  let src = float_arr_new 98304 0.5\n  let dst = float_arr_new 98304 0.0\n  let a = vsz 0\n  let _ = spin 0 600 src dst\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (to_int (float_arr_get dst 98303 *. 2.0)))\n  0" "true\n1"
+  let t253 = run_test "f32_staging_buffer_freed" (cat ["vsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n src dst =\n  if i >= n then 0\n  else\n    let m = arena_mark 0\n    let _ = float_arr_to_f32_file \"", sd, "/t253_f32.bin\" src 98304\n    let _ = float_arr_from_f32_file \"", sd, "/t253_f32.bin\" dst 98304\n    let _ = arena_reset m\n    spin (i + 1) n src dst\nmain =\n  let src = float_arr_new 98304 0.5\n  let dst = float_arr_new 98304 0.0\n  let a = vsz 0\n  let _ = spin 0 600 src dst\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (to_int (float_arr_get dst 98303 *. 2.0)))\n  0"]) "true\n1"
   -- t254: a mark stack with more than 524,288 pending objects grows instead of dropping them.
   -- Each cell of a list of 600,000 two-element lists leaves its head pending, so the frontier
   -- passes the old cap; before the fix a collection at RAIL_ARENA_MB=16 cut the spine at cell
@@ -6884,7 +7118,7 @@ run_tests _ =
   -- t290: an arm left of the inner match's arms closes the inner match (B6: the inner match took every arm)
   let t290 = run_test "nested_match_layout" "-- Reproducer: nested match with multi-constructor ADTs reports spurious\n-- \"non-exhaustive match\" errors, even when all arms are present.\n--\n-- Symptom: the parser attaches all `|`-arms to the innermost match,\n-- leaving the outer match with only one arm. The exhaustiveness checker\n-- then correctly reports missing arms.\n--\n-- Minimal trigger: 2-level nest, multi-ctor ADTs, one arm on a line with\n-- the outer `->`, remaining arms on dedented lines.\n--\n-- Documented in CLAUDE.md as \"Deeply-nested match chains\" but the 5+-level\n-- / \"expected decl\" description is inaccurate: 2 levels + multi-ctor is\n-- sufficient, and the error message is \"non-exhaustive match\".\n--\n-- Known workarounds (both compile cleanly):\n--   (a) Extract inner match into a helper function.\n--   (b) Use single-constructor ADTs (e.g. tensor destructuring in\n--       tools/train/three_class_mlp.rail:train_step).\n\ntype A = | A1 x | A2\ntype B = | B1 x | B2\n\nnest2 a b = match a\n  | A1 x -> match b\n    | B1 y -> x + y\n    | B2 -> 0\n  | A2 -> 0\n\nmain =\n  let r = nest2 (A1 1) (B1 2)\n  let _ = print (show r)\n  0" "3"
   -- t291: `rail run` gives the program's exit code when its output has no final newline (C11: it gave 0)
-  let t291 = driver_run_keeps_output_and_code 0
+  let t291 = driver_run_keeps_output_and_code sd
   -- t292: a top-level definition named like a builtin is refused (B5: calls reached the builtin silently)
   let t292 = driver_expect_error "builtin_redefinition_refused" "asm" "range a b = a + b\nmain =\n  let _ = print (show (range 1 2))\n  0\n" "'range' is a builtin"
   -- t293: && and || do not evaluate a right operand they do not need (C4: both sides always ran)
@@ -6912,7 +7146,7 @@ run_tests _ =
   -- t304: C9, C10: `[x]` hung the parser; encode lost escapes and fractions
   let t304 = run_test "json_bad_value_and_escapes" "import \"stdlib/json.rail\"\nmain =\n  let _ = print (json_encode (parse_json \"[x]\"))\n  let _ = print (json_encode (parse_json \"{\\\"a\\\": \\\"x\\\\\\\"y\\\", \\\"b\\\": 1.5, \\\"c\\\": [1, -2, true, null]}\"))\n  0" "[null]\n{\"a\": \"x\\\"y\", \"b\": 1.5, \"c\": [1, -2, true, null]}"
   -- t305: the REPL runs `3 == 3` as an expression (D5: any `=` made the line a definition and the session never compiled again)
-  let t305 = driver_repl_comparison 0
+  let t305 = driver_repl_comparison sd
   -- t306: C3: an error raised outside try and never inspected ended the program with exit 0 and no message
   let t306 = driver_expect_exit "unhandled_error_exits_1" "main =\n  let _ = print \"before\"\n  let x = error \"boom\"\n  let _ = print \"after raise\"\n  0\n" "rail: unhandled error: boom" 1
   -- t307: C3: looking at one error does not excuse another
@@ -7083,12 +7317,26 @@ run_tests _ =
   let t384 = run_test "no_param_fn_made_once" "fresh = arr_new 4 0\nmain =\n  let a = fresh\n  let _ = arr_set a 0 7\n  let b = fresh\n  let _ = print (show (arr_get a 0 + arr_get b 0))\n  0\n" "7"
   -- t385: fwrite and fread answer in whole items as C's do, and a failed write is 0 (both answered
   -- in bytes, and a failed write its errno, until 2026-12-07)
-  let t385 = run_test "fwrite_fread_count_items" "foreign fopen path mode -> int\nforeign fclose fd -> int\nforeign fwrite buf size count fd -> int\nforeign fread buf size count fd -> int\nforeign malloc n -> ptr\nmain =\n  let p = \"/tmp/rail_t385_items.bin\"\n  let f = fopen p \"w\"\n  let w = fwrite \"abcdefg\" 2 3 f\n  let w1 = fwrite \"xyz\" 1 3 f\n  let _ = fclose f\n  let bad = fwrite \"ab\" 1 2 f\n  let g = fopen p \"r\"\n  let buf = malloc 64\n  let r = fread buf 2 8 g\n  let _ = fclose g\n  let _ = print (show w)\n  let _ = print (show w1)\n  let _ = print (show bad)\n  let _ = print (show r)\n  0\n" "3\n3\n0\n4"
+  let t385 = run_test "fwrite_fread_count_items" (cat ["foreign fopen path mode -> int\nforeign fclose fd -> int\nforeign fwrite buf size count fd -> int\nforeign fread buf size count fd -> int\nforeign malloc n -> ptr\nmain =\n  let p = \"", sd, "/t385_items.bin\"\n  let f = fopen p \"w\"\n  let w = fwrite \"abcdefg\" 2 3 f\n  let w1 = fwrite \"xyz\" 1 3 f\n  let _ = fclose f\n  let bad = fwrite \"ab\" 1 2 f\n  let g = fopen p \"r\"\n  let buf = malloc 64\n  let r = fread buf 2 8 g\n  let _ = fclose g\n  let _ = print (show w)\n  let _ = print (show w1)\n  let _ = print (show bad)\n  let _ = print (show r)\n  0\n"]) "3\n3\n0\n4"
+  let t386 = driver_run_private_concurrent sd
+  let t387 = driver_run_private_removed sd
+  let t388 = driver_run_private_term sd
+  let t389 = driver_run_prefix_kept sd
+  let t390 = driver_write_fails_loudly sd
+  let t391 = driver_write_leaves_nothing sd
+  let t392 = driver_prefix_x86 sd
+  let t393 = driver_prefix_asm sd
+  let t394 = driver_prefix_linux sd
+  let t395 = driver_refused_leaves_nothing sd
+  let t396 = driver_failed_link_keeps_assembly sd
+  let t397 = driver_suite_private_paths 0
+  let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0)
+  let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/369 tests passed"]
+  let summary = cat [show total, "/381 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -7114,7 +7362,13 @@ run_tests _ =
 rail_self_min_mb = 2000
 rail_link_arena_mb _ = str_to_int (getenv "RAIL_ARENA_MB")
 
-self_compile _ =
+-- The binary goes to `prefix` and its assembly to prefix.s, /tmp/rail_self and
+-- /tmp/rail_self.s when no --out-prefix is given (2026-12-11; both names were fixed). The
+-- linker reads a private copy of the assembly, so a second self-compile that replaces
+-- prefix.s meanwhile cannot hand it another compiler's text.
+self_compile prefix =
+  let out = if length prefix > 0 then prefix else "/tmp/rail_self"
+  let s_out = cat [out, ".s"]
   let mb = rail_link_arena_mb 0
   if mb < rail_self_min_mb then
     let have = if mb == 0 then "unset (1 GB default)" else cat [show mb, " MB"]
@@ -7133,18 +7387,26 @@ self_compile _ =
   -- linker starts and nothing from the compile is needed after, so the
   -- arena is reset to its pre-compile mark, the way run_test resets after
   -- every in-process compile (2026-09-11).
+  let sd = scratch_dir "self"
+  if length sd == 0 then scratch_refused 0
+  else
+  let s_priv = cat [sd, "/self.s"]
   let mk = arena_mark 0
   let self_asm = compile_program self_src
-  let _ = write_file "/tmp/rail_self.s" self_asm
+  let w = if write_file s_priv self_asm != 0 then 1 else write_named s_out self_asm
   let _ = arena_reset mk
+  if w != 0 then scratch_done sd 1
+  else
   let _ = print "  Compiled to assembly"
-  let sz = lk_link_file "/tmp/rail_self.s" "/tmp/rail_self"
-  if sz < 0 then
-    let _ = print "  link: FAILED (assembly kept at /tmp/rail_self.s)"
+  let sz = lk_link_file_via (cat [sd, "/self.hex"]) s_priv out
+  let _ = scratch_done sd 0
+  if sz == 0 - 3 then 1
+  else if sz < 0 then
+    let _ = print (cat ["  link: FAILED (assembly kept at ", s_out, ")"])
     1
   else
     let _ = print "  link: OK"
-    let _ = print "  Binary: /tmp/rail_self"
+    let _ = print (cat ["  Binary: ", out])
     0
 
 -- ===========================================================================
@@ -7193,17 +7455,36 @@ join_args_quoted lst n =
 --
 -- `shell` hands back stdout only, so the status rides home on a sentinel
 -- final line that is stripped before the output is printed.
+--
+-- With --out-prefix the binary is written there, run there and kept. Without it (prefix "")
+-- the binary is built in the invocation's private directory under the source's stem, and the
+-- shell that runs it removes the directory when the program exits, also when that shell is
+-- sent HUP, INT or TERM (2026-12-11; it ran /tmp/rail_out, which every such caller shared).
 compile_and_run prefix path extra =
-  let rc = compile_file prefix path
-  if rc != 0 then rc
+  if length prefix > 0 then
+    let rc = compile_file prefix path
+    if rc != 0 then rc
+    else run_binary "" prefix extra
   else
-    let base = if length extra > 0 then cat [prefix, " ", extra] else prefix
-    -- The sentinel starts its own line whatever the program wrote last: until 2026-11-18 it
-    -- was a bare echo, so output without a final newline (`printf oops`) glued the sentinel
-    -- to its last line, the sentinel was printed as program output, and run reported 0.
-    let out = shell (cat [base, " 2>&1; printf '\\n__rail_rc:%d\\n' $?"])
-    let lines = split "\n" out
-    run_report lines
+    let asm = compile_source path
+    if length asm == 0 then 1
+    else
+      let stem = src_stem path
+      let sd = scratch_dir stem
+      if length sd == 0 then scratch_refused 0
+      else
+        let bin = cat [sd, "/", stem]
+        let r = build_in sd stem bin asm
+        if r != 0 then scratch_done sd r
+        else run_binary (cat ["trap 'rm -rf ", sd, "' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; "]) bin extra
+
+-- The sentinel starts its own line whatever the program wrote last: until 2026-11-18 it
+-- was a bare echo, so output without a final newline (`printf oops`) glued the sentinel
+-- to its last line, the sentinel was printed as program output, and run reported 0.
+run_binary traps bin extra =
+  let base = if length extra > 0 then cat [bin, " ", extra] else bin
+  let out = shell (cat [traps, base, " 2>&1; printf '\\n__rail_rc:%d\\n' $?"])
+  run_report (split "\n" out)
 
 -- Split the sentinel off the tail of the captured output, print the rest,
 -- and return the child's code. If the sentinel is missing something ate it,
@@ -7252,15 +7533,27 @@ dispatch_parse_check path =
   let nerrs = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + float_builtin_redefined decls path + builtin_redefined decls path
   if nerrs > 0 then 1 else 0
 
-build_linux asm_text =
-  let _ = write_file "/tmp/rail_macos.s" asm_text
+-- The Linux ARM64 build of asm_text, written at out (whole or not at all). Every intermediate is
+-- in the invocation's private directory sd under the name stem. 0 when out was written; 1 when
+-- the assembler is not installed or the build could not start; 2 when the assembler or linker
+-- failed, and the assembly given to them is kept in sd and named (until 2026-12-11 the
+-- intermediates were fixed /tmp/rail_linux* names and the result was 0 whatever happened).
+build_linux sd stem out asm_text =
+  let p = cat [sd, "/", stem]
+  let macos = cat [p, ".macos.s"]
+  let code = cat [p, ".code.s"]
+  let strip = cat [p, ".strip.s"]
+  let elf_s = cat [p, ".elf.s"]
+  let obj = cat [p, ".o"]
+  if write_file macos asm_text != 0 then 1
+  else
   -- Transform macOS assembly to GNU/Linux ELF syntax
   let uname_check = trim (shell "uname -s 2>/dev/null")
   let has_transform = trim (shell "test -f ~/tools/transform.sh && echo yes || echo no")
   let _ = if uname_check == "Linux" && has_transform == "yes" then
-    shell "~/tools/transform.sh /tmp/rail_macos.s /tmp/rail_linux_code.s"
+    shell (cat ["~/tools/transform.sh ", macos, " ", code])
   else
-    shell "sed -E -e '/\\.asciz/b' -e '/\\.ascii\\b/b' -e '/\\.string\\b/b' -e 's/\\.section __TEXT,__text/.text/' -e 's/\\.section __DATA,__data/.data/' -e 's/([_a-zA-Z][_a-zA-Z0-9]*)@PAGEOFF/:lo12:\\1/g' -e 's/@PAGEOFF/RAIL_TMP_PGOFF/g' -e 's/@PAGE//g' -e 's/RAIL_TMP_PGOFF/@PAGEOFF/g' -e '/\\.zerofill/d' -e 's/\\.comm ([^,]+),(.+),3/.comm \\1,\\2,8/g' /tmp/rail_macos.s > /tmp/rail_linux_code.s"
+    shell (cat ["sed -E -e '/\\.asciz/b' -e '/\\.ascii\\b/b' -e '/\\.string\\b/b' -e 's/\\.section __TEXT,__text/.text/' -e 's/\\.section __DATA,__data/.data/' -e 's/([_a-zA-Z][_a-zA-Z0-9]*)@PAGEOFF/:lo12:\\1/g' -e 's/@PAGEOFF/RAIL_TMP_PGOFF/g' -e 's/@PAGE//g' -e 's/RAIL_TMP_PGOFF/@PAGEOFF/g' -e '/\\.zerofill/d' -e 's/\\.comm ([^,]+),(.+),3/.comm \\1,\\2,8/g' ", macos, " > ", code])
   -- Mach-O auto-runs _rail_arena_init via __mod_init_func; on ELF we
   -- drop that stanza (awk pass 1) and must invoke the heap initializer
   -- ourselves before user code runs. Without this, the first _rail_alloc
@@ -7282,8 +7575,8 @@ build_linux asm_text =
   -- heap of fixed size. What it unblocks is _getenv itself, a Rail FFI.
   let start_wrapper = "\n.text\n.global _start\n_start:\n    mov x29, sp\n    ldr x0, [sp]\n    add x1, sp, #8\n    add x2, x0, #1\n    add x2, x1, x2, lsl #3\n    adrp x8, _rail_envp\n    add x8, x8, :lo12:_rail_envp\n    str x2, [x8]\n    str x0, [sp, #-16]!\n    str x1, [sp, #-16]!\n    str x2, [sp, #-16]!\n    bl _rail_arena_init\n    ldr x2, [sp], #16\n    ldr x1, [sp], #16\n    ldr x0, [sp], #16\n    bl _main\n    mov x8, #93\n    svc #0\n\n"
   let bss = "\n.bss\n.p2align 3\n_rail_heap:\n    .space 1073741824\n"
-  let _ = write_file "/tmp/rail_linux_start.s" start_wrapper
-  let _ = write_file "/tmp/rail_linux_bss.s" bss
+  let _ = write_file (cat [p, ".start.s"]) start_wrapper
+  let _ = write_file (cat [p, ".bss.s"]) bss
   -- Find linux_libc.s (in cwd/tools/ or alongside binary)
   let libc_path = trim (shell "ls tools/linux_libc.s 2>/dev/null || ls ~/tools/linux_libc.s 2>/dev/null || ls ~/projects/rail/tools/linux_libc.s 2>/dev/null || echo MISSING")
   -- On native Linux, include data section fallback (compiler may not emit its own)
@@ -7305,7 +7598,7 @@ build_linux asm_text =
   -- constructor block whose payload (`.quad _rail_arena_init`) has no
   -- meaning under ELF; (2) drop macOS-flavoured stubs that linux_libc.s
   -- redefines.
-  let _ = shell "awk 'BEGIN{skip=0} /^\\.section __DATA,__mod_init_func/{skip=1;next} skip && /^\\.(text|data|bss|section)/{skip=0} !skip' /tmp/rail_linux_code.s > /tmp/rail_linux_code_stripped.s && mv /tmp/rail_linux_code_stripped.s /tmp/rail_linux_code.s"
+  let _ = shell (cat ["awk 'BEGIN{skip=0} /^\\.section __DATA,__mod_init_func/{skip=1;next} skip && /^\\.(text|data|bss|section)/{skip=0} !skip' ", code, " > ", strip, " && mv ", strip, " ", code])
   -- Strip macOS-flavoured runtime stubs that linux_libc.s redefines (the f32 file writer and
   -- reader since 2026-10-21: they are raw Darwin syscalls, and on Linux they opened nothing).
   -- Stop
@@ -7314,8 +7607,8 @@ build_linux asm_text =
   -- last stripped stub and the next kept label gets eaten, and the
   -- following data items (_fmt_int / _rail_argc / etc.) silently end up
   -- in .text (read-only). Result on ELF: SIGSEGV at _main+4 storing argc.
-  let _ = shell "awk 'BEGIN{skip=0} /^_(strlen|strcmp|strcpy|strcat|atoi|strstr|read|free|fopen|fwrite|fread|fclose|fseek|ftell|fflush|malloc|setjmp|longjmp|write|printf|snprintf|open|close|ioctl|rail_arena_init|rail_print|rail_print_float|rail_shell|rail_malloc_chain_drain|rail_float_arr_to_f32_file|rail_float_arr_from_f32_file|rail_sig_init|rail_sig_handler|rail_exit_check):$/{skip=1;next} skip && (/^_[a-z]/ || /^\\.(text|data|bss|section)/){skip=0} !skip' /tmp/rail_linux_code.s > /tmp/rail_linux_code_stripped.s && mv /tmp/rail_linux_code_stripped.s /tmp/rail_linux_code.s"
-  let _ = shell (cat ["cat /tmp/rail_linux_code.s /tmp/rail_linux_start.s ", libc_path, " ", data_path, " /tmp/rail_linux_bss.s > /tmp/rail_linux.s"])
+  let _ = shell (cat ["awk 'BEGIN{skip=0} /^_(strlen|strcmp|strcpy|strcat|atoi|strstr|read|free|fopen|fwrite|fread|fclose|fseek|ftell|fflush|malloc|setjmp|longjmp|write|printf|snprintf|open|close|ioctl|rail_arena_init|rail_print|rail_print_float|rail_shell|rail_malloc_chain_drain|rail_float_arr_to_f32_file|rail_float_arr_from_f32_file|rail_sig_init|rail_sig_handler|rail_exit_check):$/{skip=1;next} skip && (/^_[a-z]/ || /^\\.(text|data|bss|section)/){skip=0} !skip' ", code, " > ", strip, " && mv ", strip, " ", code])
+  let _ = shell (cat ["cat ", code, " ", p, ".start.s ", libc_path, " ", data_path, " ", p, ".bss.s > ", elf_s])
   -- Detect if running on Linux (native) or macOS (cross)
   let uname = trim (shell "uname -s 2>/dev/null")
   -- macOS Homebrew installs aarch64-elf-binutils at /opt/homebrew/bin.
@@ -7326,13 +7619,26 @@ build_linux asm_text =
   -- macOS requires _ prefix, Linux/ELF does not
   -- Preserve _start (ELF entry point) and .L labels (local)
   let _ = if uname == "Linux" then
-    shell "perl -pi -e 's/(?<=\\b)_(?=(?!start\\b)[a-zA-Z]\\w*)//' /tmp/rail_linux.s"
+    shell (cat ["perl -pi -e 's/(?<=\\b)_(?=(?!start\\b)[a-zA-Z]\\w*)//' ", elf_s])
   else ""
-  let as_res = trim (shell (cat [as_cmd, " -o /tmp/rail_linux.o /tmp/rail_linux.s 2>&1"]))
-  let _ = if as_res != "" then print (cat ["  as: ", as_res]) else print "  as: OK"
-  let ld_res = trim (shell (cat [ld_cmd, " -o /tmp/rail_linux /tmp/rail_linux.o 2>&1"]))
-  let _ = if ld_res != "" then print (cat ["  ld: ", ld_res]) else print "  ld: OK"
-  0
+  -- Each tool's status rides home on a marker line; 127 is the shell's "not found".
+  let as_out = shell (cat [as_cmd, " -o ", obj, " ", elf_s, " 2>&1; echo \"as_rc=$?;\""])
+  if str_contains "as_rc=127;" as_out then
+    let _ = print (cat ["  as: ", as_cmd, " is not installed (aarch64-elf-binutils); nothing written"])
+    1
+  else if str_contains "as_rc=0;" as_out == false then
+    let _ = print (cat ["  as: FAILED (assembly kept at ", elf_s, ")\n", strip_trailing_ws as_out])
+    2
+  else
+  let _ = print "  as: OK"
+  -- the binary is linked to a name mktemp makes beside out and renamed over it
+  let ld_out = shell (cat ["t=; ok=0; t=$(mktemp ", shell_quote_arg (cat [out, ".XXXXXX"]), ") && ", ld_cmd, " -o \"$t\" ", obj, " 2>&1 && chmod \"$(umask -S)\" \"$t\" && mv -f \"$t\" ", shell_quote_arg out, " && ok=1; rm -f ${t:+\"$t\"}; echo \"ld_ok=$ok;\""])
+  if str_contains "ld_ok=1;" ld_out then
+    let _ = print "  ld: OK"
+    0
+  else
+    let _ = print (cat ["  ld: FAILED, ", out, " not written (assembly kept at ", elf_s, ")\n", strip_trailing_ws ld_out])
+    2
 
 gen_system_prompt =
   let grammar = read_file "grammar/rail.ebnf"
@@ -7413,15 +7719,26 @@ esc_json_acc cs acc =
     let e = if c == "\"" then "\\\"" else if c == "\n" then "\\n" else if c == "\\" then "\\\\" else c
     esc_json_acc (tail cs) (append acc e)
 
-compile_linux path =
+-- The binary goes to `prefix`, /tmp/rail_linux when no --out-prefix is given; the exit status
+-- follows the build (2026-12-11; it was 0 and "Binary:" was printed whatever happened).
+compile_linux prefix path =
+  let out = if length prefix > 0 then prefix else "/tmp/rail_linux"
   let src = read_file path
   let _ = print (cat ["Cross-compiling ", path, " for Linux ARM64..."])
   let asm = compile_program src
-  let _ = build_linux asm
-  let _ = print "  Binary: /tmp/rail_linux"
-  let info = trim (shell "file /tmp/rail_linux 2>&1")
-  let _ = print (cat ["  ", info])
-  0
+  if length asm == 0 then 1
+  else
+    let stem = src_stem path
+    let sd = scratch_dir stem
+    if length sd == 0 then scratch_refused 0
+    else
+      let r = scratch_done sd (build_linux sd stem out asm)
+      if r != 0 then r
+      else
+        let _ = print (cat ["  Binary: ", out])
+        let info = trim (shell (cat ["file ", shell_quote_arg out, " 2>&1"]))
+        let _ = print (cat ["  ", info])
+        0
 
 -- rail-safe: sandboxed compilation to WASM only
 -- Rejects any AST node containing a banned identifier anywhere
@@ -8506,7 +8823,12 @@ x86_compile_checked_x86 decls =
       read_file (cat [bindir, "/tools/x86_rt.s"])
   cat [hdr, funcs, "\n", rt]
 
-compile_x86 path =
+-- The assembly goes to prefix.s, and the binary to prefix when a cross assembler and linker are
+-- here; /tmp/rail_x86.s and /tmp/rail_x86 when no --out-prefix is given (2026-12-11; both names
+-- were fixed). The object file is made in the invocation's private directory.
+compile_x86 prefix path =
+  let out = if length prefix > 0 then prefix else "/tmp/rail_x86"
+  let s_out = cat [out, ".s"]
   let src = read_file path
   let _ = print (cat ["Compiling ", path, " → x86_64 (", show (length src), " chars)..."])
   let (toks, positions) = tokenize_with_pos src
@@ -8529,8 +8851,9 @@ compile_x86 path =
       let _ = print (cat [show nundef, " error(s) found; nothing written"])
       1
     else
-    let _ = write_file "/tmp/rail_x86.s" asm
-    let _ = print (cat ["  Assembly: /tmp/rail_x86.s (", show (length asm), " chars)"])
+    if write_named s_out asm != 0 then 1
+    else
+    let _ = print (cat ["  Assembly: ", s_out, " (", show (length asm), " chars)"])
     -- Try local cross-assembler
     let local_as = trim (shell "which x86_64-elf-as 2>/dev/null || which x86_64-linux-gnu-as 2>/dev/null")
     if length local_as > 0 then
@@ -8539,36 +8862,46 @@ compile_x86 path =
       -- "Binary: /tmp/rail_x86" was printed after a failed link). The link is tried and its
       -- result reported, but a Mac has no x86_64 libc to link against, so a failed link is
       -- said in words and is not an error of the program: the assembly is the product.
-      let as_out = shell (cat ["rm -f /tmp/rail_x86.o /tmp/rail_x86; ", local_as, " -o /tmp/rail_x86.o /tmp/rail_x86.s 2>&1; echo \"as_rc=$?;\""])
+      let stem = src_stem path
+      let sd = scratch_dir stem
+      if length sd == 0 then scratch_refused 0
+      else
+      let s_priv = cat [sd, "/", stem, ".s"]
+      let obj = cat [sd, "/", stem, ".o"]
+      let as_out = if write_file s_priv asm != 0 then "" else shell (cat ["rm -f ", shell_quote_arg out, "; ", local_as, " -o ", obj, " ", s_priv, " 2>&1; echo \"as_rc=$?;\""])
       if str_contains "as_rc=0;" as_out == false then
         let _ = print (cat ["  as: FAILED\n", as_out])
-        1
+        scratch_done sd 1
       else
       let _ = print "  as: OK"
       let local_ld = trim (shell "which x86_64-elf-ld 2>/dev/null || which x86_64-linux-gnu-ld 2>/dev/null")
-      let ld_out = shell (cat [local_ld, " -o /tmp/rail_x86 /tmp/rail_x86.o -lc -dynamic-linker /lib64/ld-linux-x86-64.so.2 2>&1; echo \"ld_rc=$?;\""])
-      let _ = if str_contains "ld_rc=0;" ld_out then print "  ld: OK\n  Binary: /tmp/rail_x86"
-              else print (cat ["  ld: not linked here (", trim (head (split "\n" ld_out)), "); assemble and link /tmp/rail_x86.s on a Linux x86_64 host"])
+      -- linked to a name mktemp makes beside out and renamed over it
+      let ld_out = shell (cat ["t=; ok=0; t=$(mktemp ", shell_quote_arg (cat [out, ".XXXXXX"]), ") && ", local_ld, " -o \"$t\" ", obj, " -lc -dynamic-linker /lib64/ld-linux-x86-64.so.2 2>&1 && chmod \"$(umask -S)\" \"$t\" && mv -f \"$t\" ", shell_quote_arg out, " && ok=1; rm -f ${t:+\"$t\"}; echo \"ld_ok=$ok;\""])
+      let _ = scratch_done sd 0
+      let _ = if str_contains "ld_ok=1;" ld_out then print (cat ["  ld: OK\n  Binary: ", out])
+              else print (cat ["  ld: not linked here (", trim (head (split "\n" ld_out)), "); assemble and link ", s_out, " on a Linux x86_64 host"])
       0
     else
       -- No local cross-tools, install x86_64-elf-as / x86_64-elf-ld or copy
       -- the .s to a Linux x86_64 host with native binutils.
-      let _ = print "  No local x86_64 assembler. Install x86_64-elf-as / x86_64-elf-ld, or copy /tmp/rail_x86.s to a Linux x86_64 host and assemble there."
+      let _ = print (cat ["  No local x86_64 assembler. Install x86_64-elf-as / x86_64-elf-ld, or copy ", s_out, " to a Linux x86_64 host and assemble there."])
       0
 
 -- ===========================================================================
 -- MAIN: the command line
 -- ===========================================================================
 -- Parse optional --out-prefix <val> flag in the first slot.
--- Returns (prefix, args-with-flag-stripped). Default prefix is /tmp/rail_out
--- so all existing callers (including self-compile) are unaffected.
+-- Returns (prefix, args-with-flag-stripped), prefix "" when none was given: each command then
+-- writes its documented name (/tmp/rail_out for a compile, /tmp/rail_self and .s for `self`,
+-- /tmp/rail_x86.s for `x86`, /tmp/rail_linux for `linux`, /tmp/rail_out.s for `asm`), and
+-- `run` builds in a directory of its own. Every command that writes a product honors it.
 parse_out_prefix a =
   if length a >= 3 && head (tail a) == "--out-prefix" then
     let p = head (tail (tail a))
     let rest = cons (head a) (tail (tail (tail a)))
     (p, rest)
   else
-    ("/tmp/rail_out", a)
+    ("", a)
 
 main =
   let a0 = args
@@ -8577,17 +8910,17 @@ main =
     let cmd = head (tail a)
     if cmd == "test" then run_tests 0
     else if cmd == "quick" then run_tests_quick 0
-    else if cmd == "self" then self_compile 0
+    else if cmd == "self" then self_compile prefix
     else if cmd == "generate" then
       if length a >= 3 then generate_code (join_args a 2)
       else let _ = print "Usage: rail generate \"description\""
       1
     else if cmd == "x86" then
-      if length a >= 3 then compile_x86 (head (tail (tail a)))
+      if length a >= 3 then compile_x86 prefix (head (tail (tail a)))
       else let _ = print "Usage: rail x86 <file.rail>"
       1
     else if cmd == "linux" then
-      if length a >= 3 then compile_linux (head (tail (tail a)))
+      if length a >= 3 then compile_linux prefix (head (tail (tail a)))
       else let _ = print "Usage: rail linux <file.rail>"
       1
     else if cmd == "run" then
@@ -8607,9 +8940,9 @@ main =
       1
     else if cmd == "packages" then dispatch_packages 0
     else if cmd == "pkg" then dispatch_pkg 0
-    else if cmd == "deploy" then dispatch_deploy a
+    else if cmd == "deploy" then dispatch_deploy prefix a
     else if cmd == "asm" then
-      if length a >= 3 then dispatch_asm (tail (tail a))
+      if length a >= 3 then dispatch_asm prefix (tail (tail a))
       else let _ = print "Usage: rail asm <file.rail> [out.s]"
       1
     else if cmd == "types" then
@@ -8620,20 +8953,24 @@ main =
       if length a >= 3 then infer_dump_files (tail (tail a))
       else let _ = print "Usage: rail infer <file.rail> [<file2.rail> ...]"
       1
-    else compile_file prefix cmd
+    else compile_file (if length prefix > 0 then prefix else "/tmp/rail_out") cmd
   else
     let _ = run_tests 0
-    self_compile 0
+    self_compile ""
 
--- `rail asm <file> [out.s]`: the ARM64 assembly the compiler emits, without assembling it
-dispatch_asm rest =
+-- `rail asm <file> [out.s]`: the ARM64 assembly the compiler emits, without assembling it, at
+-- out.s, else at the prefix's .s, else at /tmp/rail_out.s
+dispatch_asm prefix rest =
   let path = head rest
-  let out = if length rest >= 2 then head (tail rest) else "/tmp/rail_out.s"
+  let out = if length rest >= 2 then head (tail rest) else if length prefix > 0 then cat [prefix, ".s"] else "/tmp/rail_out.s"
   let asm = compile_program_with_file (read_file path) path
   if length asm == 0 then 1
-  else let _ = write_file out asm in let _ = print (cat ["  asm: ", out]) in 0
+  else if write_named out asm != 0 then 1
+  else let _ = print (cat ["  asm: ", out]) in 0
 
-dispatch_deploy a =
+-- The binary is built at the prefix, or in the invocation's private directory when none is given,
+-- and copied to the host's /tmp/rail_prog.
+dispatch_deploy prefix a =
   if length a >= 4 then
     let path = head (tail (tail a))
     let host = head (tail (tail (tail a)))
@@ -8641,9 +8978,17 @@ dispatch_deploy a =
     let src = read_file path
     let _ = print "  Cross-compiling for Linux ARM64..."
     let asm = compile_program src
-    let _ = build_linux asm
+    let stem = src_stem path
+    let sd = if length asm == 0 then "" else scratch_dir stem
+    if length sd == 0 then 1
+    else
+    let bin = if length prefix > 0 then prefix else cat [sd, "/", stem]
+    let r = build_linux sd stem bin asm
+    if r != 0 then scratch_done sd r
+    else
     let _ = print "  Uploading..."
-    let scp_res = trim (shell (cat ["scp -o ConnectTimeout=5 /tmp/rail_linux ", host, ":/tmp/rail_prog 2>&1"]))
+    let scp_res = trim (shell (cat ["scp -o ConnectTimeout=5 ", shell_quote_arg bin, " ", host, ":/tmp/rail_prog 2>&1"]))
+    let _ = scratch_done sd 0
     let _ = if length scp_res > 0 then print (cat ["  scp: ", scp_res]) else print "  scp: OK"
     let _ = print "  Running..."
     let out = shell (cat ["ssh -o ConnectTimeout=5 ", host, " 'chmod +x /tmp/rail_prog && /tmp/rail_prog' 2>&1"])

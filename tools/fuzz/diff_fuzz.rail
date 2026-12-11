@@ -541,10 +541,11 @@ run_compiled path =
   let log = "/tmp/diff_fuzz_compile.log"
   let out = "/tmp/diff_fuzz_run.out"
   let _ = shell (cat ["rm -f ", log, " ", out])
-  let compile_ec = trim (shell (cat ["./rail_native ", path, " > ", log, " 2>&1; echo $?"]))
+  -- compiled straight to its binary (2026-12-11; it was copied out of /tmp/rail_out, which every
+  -- compile without --out-prefix shares)
+  let compile_ec = trim (shell (cat ["./rail_native --out-prefix /tmp/diff_fuzz_bin ", path, " > ", log, " 2>&1; echo $?"]))
   if parse_int compile_ec != 0 then ("COMPILE_ERR", "")
   else
-    let _ = shell (cat ["cp /tmp/rail_out /tmp/diff_fuzz_bin"])
     let run_ec = trim (shell (cat ["/tmp/diff_fuzz_bin > ", out, " 2>&1; echo $?"]))
     if parse_int run_ec != 0 then (cat ["RUN_ERR=", run_ec], "")
     else

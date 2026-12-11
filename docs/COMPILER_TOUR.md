@@ -287,12 +287,17 @@ program. Every clash between two concrete types is printed as `file:line:col: er
 then removes each `dyn x` (the marker for a dynamically typed value) after `get_arities`
 has read it, so the code generators never see one. The x86-64 driver calls the same gate.
 
-`build` is the one link path: the assembly goes to a mktemp path and `lk_link_file`
-assembles, lays out, binds, signs and writes the Mach-O at the requested prefix. On a Linux
-host it goes through `build_native_linux` instead. `trim` and `strip_trailing_ws` tidy
-shell results.
+`build` is the one link path. A path the caller did not name is private to the invocation:
+`scratch_dir` makes one directory with mktemp under /tmp, `build_in` writes the assembly
+there and `lk_link_file_via` assembles, lays out, binds, signs and writes the Mach-O at the
+requested prefix, its hex text in the same directory, and `scratch_done` removes the
+directory unless the assembler refused a line (then the assembly is kept and named). A path
+the caller named is written whole or not at all (`write_named` for text), and a failed write
+fails the build. `src_stem` names the directory and a private binary after the source file.
+On a Linux host the build goes through `build_native_linux` instead. `trim` and
+`strip_trailing_ws` tidy shell results.
 
-Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_native_linux`, `trim`, `strip_trailing_ws`.
+Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_in`, `build_native_linux`, `scratch_dir`, `scratch_done`, `src_stem`, `write_named`, `trim`, `strip_trailing_ws`.
 
 ## 14. Test harness: the suite
 
@@ -303,7 +308,8 @@ a program that prints asserts on its whole stdout and must not have died by sign
 `run_env` runs a case under an environment variable (the arena, the collector's stress
 knob). The functions named driver_ test the compiler as a command: that `run` hands back the
 program's exit code, that a bare `self` refuses, that `rail types` infers, that an import
-diamond builds once. `run_infer_test` checks the kind the types give a result.
+diamond builds once, that a `run` without `--out-prefix` is private and leaves nothing. The
+suite keeps its data files and probe prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
 `runner_judges_evidence` tests the judge itself.
 
 `run_tests` ends by counting its booleans and printing `N/N tests passed`; the exit
@@ -318,7 +324,8 @@ Defined here: `driver_run_returns_exit_code`, `driver_self_refuses_small_arena`,
 ## 15. Self-compile
 
 `self_compile` reads `tools/compile.rail`, compiles it through `compile_program`, and links
-it through `build` to `/tmp/rail_self`. It refuses, with exit 2, below `rail_self_min_mb`
+it from a private copy of its assembly to `/tmp/rail_self`, or to the `--out-prefix` (the
+assembly beside it, `.s`). It refuses, with exit 2, below `rail_self_min_mb`
 (2000 MB): under that the compiler's own source no longer fits the arena's bump window and
 a self-compile that takes seconds runs for hours. The seed does not depend on the arena;
 what the arena changes is time and peak memory. The fixed point is the proof:
@@ -330,7 +337,9 @@ Defined here: `rail_self_min_mb`, `rail_link_arena_mb`, `self_compile`.
 ## 16. Command dispatch: run, parse-check, linux, generate, packages
 
 The commands `main` hands off to. `compile_and_run` compiles a file and runs it, carrying
-the program's exit status home on a sentinel line (`shell` returns stdout only).
+the program's exit status home on a sentinel line (`shell` returns stdout only); without
+`--out-prefix` the binary lives in the invocation's own directory, which the shell that runs
+it removes when the program exits.
 `dispatch_parse_check` parses without compiling. `build_linux` rewrites the macOS assembly
 into GNU syntax for an ELF cross-link (the Linux ARM64 target; `compile_linux` is the
 command). `generate_code` asks a local model for a program and compiles what comes back.
@@ -353,8 +362,8 @@ Defined here: `x86_cg`, `x86_cg2`, `x86_cg_bi`, `x86_cg_arms`, `x86_compile_func
 
 ## 18. Main: the command line
 
-`parse_out_prefix` strips an optional `--out-prefix <path>` (concurrent runs on one host
-must not share `/tmp/rail_out`). `main` dispatches on the first word: `test`, `quick`,
+`parse_out_prefix` strips an optional `--out-prefix <path>`, which every command that writes
+a product honors (without it the products keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
 `self`, `run`, `x86`, `linux`, `parse-check`, `get`, `pkg`, `packages`, `asm`, `types`,
 `infer`, `generate`, `deploy`, or a file name to compile. With no arguments it runs the
 suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;

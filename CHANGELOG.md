@@ -5,6 +5,40 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **No shared output path** (2026-12-11). Tests t386 to t397, 381/381. A path the caller did not
+  name is private to the invocation; a path the caller named is written whole or not at all, and
+  a failed write fails the build.
+  - **Root cause.** `parse_out_prefix` (`tools/compile.rail`) chose `/tmp/rail_out` for every
+    caller without `--out-prefix`, and `compile_and_run` built there, ran it and kept it, so two
+    runs at once ran one binary: measured on the seed before, two simultaneous runs of two
+    programs through one output path ran the same binary in 30 of 30 rounds, one reporting the
+    other's output and exit code. `macho_write_file` (`stdlib/macho.rail`) wrote `path.hex` and
+    `path.new`, names every writer of a path shared, ignored the result of its one shell line and
+    returned 0, so `lk_link_file` printed "wrote" and `build` "link: OK" after a failed write.
+    `self`, `x86`, `linux` and `asm` ignored `--out-prefix`; `build_linux` wrote eight fixed
+    `/tmp` names and returned 0 whatever `as` and `ld` did; `build` kept the assembly
+    of every refused program; the suite wrote fixed `/tmp` data files and probe prefixes, and the
+    REPL it runs fixed `/tmp/rail_repl*` files.
+  - **Now.** Each invocation makes one `mktemp -d` directory under `/tmp` (`scratch_dir`; it
+    replaces `build`'s `mktemp -u`, so a compile makes no more shell calls) for every
+    intermediate, removed when the invocation ends. A `run` without `--out-prefix` builds there
+    under the source's stem and the shell that runs the program removes the directory when it
+    exits, also on HUP, INT or TERM; exit code, output, argument quoting and stdin are as before,
+    and `run --out-prefix P` is unchanged. The writer names its temporary with `mktemp` beside
+    the path and checks the write and the rename; a failure names the path and the build exits
+    1. Every command honors `--out-prefix P` (`self`: P and P.s; `x86`, `asm`: P.s; `linux`: P);
+    without it the products keep their names. A refused program leaves nothing; a line the
+    assembler cannot encode keeps the assembly and names it. The suite and the REPL keep their
+    files in a directory of their own; `tools/test/rail_test.rail` and `tools/fuzz/diff_fuzz.rail`
+    compile with `--out-prefix` instead of reading `/tmp/rail_out`.
+  - **Considered.** Moving every product to a per-invocation or input-derived name would also end
+    the sharing of `/tmp/rail_out`, `/tmp/rail_self`, `/tmp/rail_x86.s` and `/tmp/rail_linux`,
+    but out-of-tree callers read those names after a compile and cannot move in the same change;
+    so only what no caller names became private.
+  - **Not claimed.** The default product names are still shared by callers that pass no
+    `--out-prefix` (each gets a complete file); two callers that pass one prefix still replace
+    each other's product; the `generate` command's `/tmp` files and the `#generate` cache are
+    unchanged; the Linux-host build path was changed by reading and was not run.
 - **Three defects that compiled in silence** (2026-12-07; found by rail-lab's Qwen 4 engine, each
   reproduced there in a program of a few lines). Tests t383 to t385, 369/369.
   - **A write into a function with no parameters is a type error.** `g = arr_new 4 0` is a function

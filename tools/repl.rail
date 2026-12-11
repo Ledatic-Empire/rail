@@ -14,51 +14,53 @@
 --                     every top-level decl as if you'd typed it in
 --                     (skips comment lines and the trailing main = ...)
 
--- Accumulated definitions across lines
-repl_loop defs n =
-  let _ = write_str "rail> "
+-- Accumulated definitions across lines. dir is the session's own directory under /tmp (made by
+-- main, removed when the session ends), where every file the REPL writes lives (2026-12-11: they
+-- were fixed /tmp names, so two sessions, or two test suites, shared them).
+repl_loop dir defs n =
+  let _ = write_str dir "rail> "
   let line = read_line 0
   if line == "" then 0
   else if line == ":q" then 0
   else if line == ":quit" then 0
   else if line == ":reset" then
     let _ = print "  (cleared)"
-    repl_loop "" 0
+    repl_loop dir "" 0
   else if line == ":defs" then
     let _ = if defs == "" then print "  (no definitions)"
             else print defs
-    repl_loop defs n
+    repl_loop dir defs n
   else if str_sub line 0 6 == ":load " then
     let path = str_sub line 6 (length (chars line) - 6)
     let new_defs = repl_load defs path
-    repl_loop new_defs n
+    repl_loop dir new_defs n
   else if str_sub line 0 4 == "let " then
     -- `let x = 5` is kept as the top-level definition `x = 5`
     let new_defs = join "\n" [defs, str_sub line 4 (length line - 4)]
-    if defs_compile new_defs then
+    if defs_compile dir new_defs then
       let _ = print "  (defined)"
-      repl_loop new_defs n
+      repl_loop dir new_defs n
     else
       let _ = print "  (not defined)"
-      repl_loop defs n
+      repl_loop dir defs n
   else
     -- Classify: definition (a bare = outside a string) or expression
     let is_def = is_definition line
     if is_def then
       let new_defs = join "\n" [defs, line]
-      if defs_compile new_defs then
+      if defs_compile dir new_defs then
         let _ = print "  (defined)"
-        repl_loop new_defs n
+        repl_loop dir new_defs n
       else
         let _ = print "  (not defined)"
-        repl_loop defs n
+        repl_loop dir defs n
     else
       -- Expression: wrap in main, compile, run
       let src = make_program defs line n
-      let _ = write_file "/tmp/rail_repl.rail" src
-      let result = shell "./rail_native run /tmp/rail_repl.rail 2>&1"
+      let _ = write_file (cat [dir, "/expr.rail"]) src
+      let result = shell (cat ["./rail_native run ", dir, "/expr.rail 2>&1"])
       let _ = print_result result
-      repl_loop defs (n + 1)
+      repl_loop dir defs (n + 1)
 
 -- :load file.rail — read every line and append it to the session defs.
 -- Skips bare comments (`-- ...`) and the trailing `main = ...` if any
@@ -114,9 +116,9 @@ starts_loop p xs =
   else false
 
 -- Write string without newline (prompt)
-write_str s =
-  let _ = write_file "/tmp/rail_prompt.txt" s
-  let _ = shell "printf '%s' \"$(cat /tmp/rail_prompt.txt)\""
+write_str dir s =
+  let _ = write_file (cat [dir, "/prompt.txt"]) s
+  let _ = shell (cat ["printf '%s' \"$(cat ", dir, "/prompt.txt)\""])
   0
 
 -- A line is a definition when it starts like a name and holds a bare `=` outside a string:
@@ -152,9 +154,9 @@ bare_eq cs prev inq =
 
 -- A definition is kept only when the session still compiles with it, so one bad line
 -- cannot poison the lines after it.
-defs_compile defs =
-  let _ = write_file "/tmp/rail_repl_chk.rail" (join "\n" [defs, "main = 0\n"])
-  let out = shell "./rail_native --out-prefix /tmp/rail_repl_chk run /tmp/rail_repl_chk.rail 2>&1; echo \"rc=$?\""
+defs_compile dir defs =
+  let _ = write_file (cat [dir, "/chk.rail"]) (join "\n" [defs, "main = 0\n"])
+  let out = shell (cat ["./rail_native --out-prefix ", dir, "/chk run ", dir, "/chk.rail 2>&1; echo \"rc=$?\""])
   if str_contains "rc=0" out then true
   else
     let _ = print_result out
@@ -191,4 +193,7 @@ print_meaningful lines =
 
 main =
   let _ = print "Rail REPL v0.1 — type :q to quit, :defs to show definitions"
-  repl_loop "" 0
+  let dir = head (split "\n" (shell "mktemp -d /tmp/rail_repl_XXXXXX"))
+  let rc = repl_loop dir "" 0
+  let _ = shell (cat ["rm -rf ", dir])
+  rc

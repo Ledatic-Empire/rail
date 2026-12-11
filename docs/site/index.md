@@ -14,7 +14,7 @@ Expected output:
 
 ```
 Compiling examples/hello.rail (244 chars)...
-wrote /tmp/rail_out (50104 bytes); imports=10 rebases=11 main@0x1000005ac
+wrote /tmp/rail_hello_5sNjR2/hello (66520 bytes); imports=10 rebases=11 main@0x1000005ac
   link: OK
 hello, rail
 3628800

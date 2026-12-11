@@ -62,8 +62,9 @@ When you run `./rail_native hello.rail`, the compiler:
 5. Assembles, links and ad-hoc code-signs it into a Mach-O binary, in process, in pure Rail
 6. Writes the binary to `/tmp/rail_out` (or to the path given by `--out-prefix`)
 
-With `run`, it then executes the binary. Two compiles running at once should each use their own
-`--out-prefix`.
+With `run`, it then executes the binary. A `run` without `--out-prefix` builds in a directory of
+its own under `/tmp` and removes it when the program exits, so runs at once never meet; two plain
+compiles at once still share `/tmp/rail_out`, so give each its own `--out-prefix`.
 
 A quoted import such as `import "stdlib/float_hex.rail"` is read relative to the current
 directory, so run the compiler from the repo root or give an absolute path (a bare
