@@ -893,15 +893,18 @@ type Pin =
 -- a bare one, "l" a link), `name` is the [checksums] key, the name as that line spells it.
 pin_read pin kind name path = match pin
   | PinOff -> (read_file path, "")
-  | PinCheck sums -> pin_verify sums (pin_what kind name) name path (read_file path)
+  | PinCheck sums -> pin_verify sums kind (pin_what kind name) name path (read_file path)
   | PinRecord cell -> pin_record cell (pin_what kind name) name path (read_file path)
 
 pin_what kind name = if kind == "b" then cat ["import ", name] else if kind == "l" then cat ["link \"", name, "\""] else cat ["import \"", name, "\""]
 
-pin_verify sums what name path text =
+-- a file with no entry is said to be linked or imported, as the line that named it does
+-- (2026-12-11; a link file was said to be imported)
+pin_verify sums kind what name path text =
   let want = pin_lookup sums name
   let got = sha256_hex text
-  if length want == 0 then ("", cat [what, " (read from ", path, ") is imported but not pinned in rail.toml [checksums]; if it is meant to be read: ", pin_fix])
+  let verb = if kind == "l" then "linked" else "imported"
+  if length want == 0 then ("", cat [what, " (read from ", path, ") is ", verb, " but not pinned in rail.toml [checksums]; if it is meant to be read: ", pin_fix])
   else if want == got then (text, "")
   else ("", cat [what, " (read from ", path, ") has sha256 ", pin_short got, " where rail.toml [checksums] pins ", pin_short want, "; if the change is intended: ", pin_fix])
 
@@ -6668,16 +6671,18 @@ driver_link_only_on_miss sd =
 -- t419: --out-prefix=P is refused with the form wherever --out-prefix is read (before the command
 -- it was an unknown option by accident; after it, ignored or taken for asm's output); nothing is
 -- written. After `run <file>` it is the program's word. Each form that can carry a valid
--- --out-prefix first does, so a driver that lets one through writes inside the probe.
+-- --out-prefix first does, so a driver that lets one through writes inside the probe. A value of
+-- --out-prefix that itself begins with --out-prefix is refused the same way (2026-12-11; a run
+-- wrote a binary named --out-prefix=oe_i).
 driver_out_prefix_equals sd =
   let _ = print "  --- out_prefix_equals_refused ---"
   let d = probe_dir sd "oe"
   let _ = write_file (cat [d, "/oe.rail"]) "main =\n  let _ = print (join \"|\" (tail args))\n  0\n"
-  let got = trim (shell (cat ["cd ", d, " && for f in '--out-prefix=oe_a oe.rail' '--out-prefix oe_b0 oe.rail --out-prefix=oe_b' '--out-prefix oe_c0 run --out-prefix=oe_c oe.rail' '--out-prefix oe_d0 asm oe.rail --out-prefix=oe_d' '--out-prefix oe_e0 x86 oe.rail --out-prefix=oe_e' '--out-prefix oe_f0 self --out-prefix=oe_f' '--out-prefix oe_g0 --out-prefix=oe_g oe.rail' '--out-prefix oe_h0 linux oe.rail --out-prefix=oe_h'; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn $f > oe.out 2>&1; rc=$?; echo \"$rc$(grep -c '^error: --out-prefix=P is not read; .*: rail_native --out-prefix P <command> \\.\\.\\.$' oe.out)\"; done | tr '\\n' ' '; rm -f oe.out; echo \"left=$(ls -A | grep -vx -e rn -e oe.rail | tr '\\n' ' ')\""]))
+  let got = trim (shell (cat ["cd ", d, " && for f in '--out-prefix=oe_a oe.rail' '--out-prefix oe_b0 oe.rail --out-prefix=oe_b' '--out-prefix oe_c0 run --out-prefix=oe_c oe.rail' '--out-prefix oe_d0 asm oe.rail --out-prefix=oe_d' '--out-prefix oe_e0 x86 oe.rail --out-prefix=oe_e' '--out-prefix oe_f0 self --out-prefix=oe_f' '--out-prefix oe_g0 --out-prefix=oe_g oe.rail' '--out-prefix oe_h0 linux oe.rail --out-prefix=oe_h' '--out-prefix --out-prefix=oe_i run oe.rail'; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn $f > oe.out 2>&1; rc=$?; echo \"$rc$(grep -c '^error: --out-prefix=P is not read; .*: rail_native --out-prefix P <command> \\.\\.\\.$' oe.out)\"; done | tr '\\n' ' '; rm -f oe.out; echo \"left=$(ls -A | grep -vx -e rn -e oe.rail | tr '\\n' ' ')\""]))
   let prog = shell (cat ["cd ", d, " && ./rn --out-prefix oe_r run oe.rail --out-prefix=x 2>&1; echo \"rc=$?;\"; rm -f oe_r"])
-  let ok = got == "11 11 11 11 11 11 11 11 left="
+  let ok = got == "11 11 11 11 11 11 11 11 11 left="
   let okp = str_contains "\n--out-prefix=x\nrc=0;" prog
-  let _ = print (if ok then "  PASS: eight forms refused with the form shown, nothing written" else cat ["  FAIL: [", got, "]"])
+  let _ = print (if ok then "  PASS: nine forms refused with the form shown, nothing written" else cat ["  FAIL: [", got, "]"])
   let _ = print (if okp then "  PASS: after run <file> it reached the program" else cat ["  FAIL: run: ", prog])
   ok && okp
 
@@ -6746,7 +6751,9 @@ driver_version _ =
 
 -- t431: `pin main.rail` writes [toolchain] (this compiler) and [checksums] (every file the compile
 -- reads, transitively, sorted, each the sha256 of its bytes) after the lines of the rail.toml that
--- was there, kept byte for byte; the pinned compile's binary is the unpinned one's
+-- was there, kept byte for byte; the pinned compile's binary is the unpinned one's. A comment and
+-- the blank line before it, between a table pin rewrites and the next header, are kept with the
+-- table that follows (2026-12-11; they were dropped).
 driver_pin_writes sd =
   let _ = print "  --- pin_writes_rail_toml ---"
   let d = pin_project sd "pw"
@@ -6754,13 +6761,17 @@ driver_pin_writes sd =
   let _ = write_file (cat [d, "/rail.toml"]) pre
   let _ = write_file (cat [d, "/pre.toml"]) pre
   let got = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; echo \"pin=$?;$(grep -c '^pinned in rail.toml: compiler [0-9a-f]* and 5 file(s)$' pin.out)\"; { printf '[toolchain]\\nrail = \"%s\"\\n\\n[checksums]\\n' \"$(h \"$r/rail_native\")\"; printf 'json = \"%s\"\\n' \"$(h \"$r/stdlib/json.rail\")\"; printf '\"lib.rail\" = \"%s\"\\n' \"$(h lib.rail)\"; printf '\"lib2.rail\" = \"%s\"\\n' \"$(h lib2.rail)\"; printf '\"stdlib/float_hex.rail\" = \"%s\"\\n' \"$(h \"$r/stdlib/float_hex.rail\")\"; printf '\"stdlib/list.rail\" = \"%s\"\\n' \"$(h \"$r/stdlib/list.rail\")\"; } > want.toml; n=$(wc -c < pre.toml | tr -d ' '); head -c $n rail.toml | cmp -s - pre.toml; echo \"kept=$?;\"; sed -n '/^\\[toolchain\\]$/,$p' rail.toml | cmp -s - want.toml; echo \"pinned=$?;\"; RN --out-prefix with main.rail > b.out 2>&1; a=$?; mv rail.toml away.toml; RN --out-prefix without main.rail > b.out 2>&1; echo \"built=$a$?;\"; cmp -s with without; echo \"same=$?;\""])
+  let _ = write_file (cat [d, "/rail.toml"]) "[toolchain]\nrail = \"old\"\n\n# deps for prod, do not remove\n[dependencies]\njson = \"stdlib\"\n"
+  let kc = shell (cat [pin_in d, "RN pin main.rail > pin2.out 2>&1; echo \"pin=$?\"; { printf '\\n# deps for prod, do not remove\\n[dependencies]\\njson = \"stdlib\"\\n\\n'; cat want.toml; } | cmp -s - rail.toml; echo \"comment=$?\""])
   let okk = str_contains "kept=0;" got
   let okp = str_contains "pin=0;1\n" got && str_contains "pinned=0;" got
   let okb = str_contains "built=00;\nsame=0;" got
+  let okc = kc == "pin=0\ncomment=0\n"
   let _ = print (if okk then "  PASS: the lines that were there kept byte for byte" else cat ["  FAIL: kept: ", got])
   let _ = print (if okp then "  PASS: [toolchain] and five [checksums] lines, sorted, each the file's sha256" else cat ["  FAIL: pinned: ", got])
   let _ = print (if okb then "  PASS: compiled pinned, and to the same bytes as unpinned" else cat ["  FAIL: build: ", got])
-  okk && okp && okb
+  let _ = print (if okc then "  PASS: a comment before the next table kept with it, byte for byte" else cat ["  FAIL: comment: [", kc, "]"])
+  okk && okp && okb && okc
 
 -- t432: one byte changed in the second-level file is refused by every command that compiles (the
 -- file named as written and where it was read, the fix named, exit 1, nothing written); pinned
@@ -6793,7 +6804,8 @@ driver_pin_unpinned_import sd =
   let _ = print (if ok then "  PASS: refused as not pinned, nothing written" else cat ["  FAIL: [", got, "]"])
   ok
 
--- t435: a linked assembly file is pinned and checked as an import is
+-- t435: a linked assembly file is pinned and checked as an import is; one with no entry is said to
+-- be linked, not imported (2026-12-11)
 driver_pin_link sd =
   let _ = print "  --- pin_link ---"
   let d = cat [sd, "/pl"]
@@ -6801,11 +6813,15 @@ driver_pin_link sd =
   let _ = write_file (cat [d, "/main.rail"]) "link \"add3.s\"\nforeign add3 a b c\nmain =\n  let _ = print (show (add3 1 2 3))\n  0\n"
   let a = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; echo \"pin=$?:$(grep -cx \"\\\"add3.s\\\" = \\\"$(h add3.s)\\\"\" rail.toml)\"; RN --out-prefix o1 run main.rail 2>&1 | tail -1"])
   let b = shell (cat [pin_in d, "printf '; changed\\n' >> add3.s; RN --out-prefix o2 main.rail > o.out 2>&1; echo \"rc=$?:$(grep -c '^main.rail: error: link \"add3.s\" (read from add3.s) has sha256 [0-9a-f]\\{12\\}\\.\\.\\. where rail.toml \\[checksums\\] pins ' o.out):$(ls o2 2>/dev/null | wc -l | tr -d ' ')\""])
+  let _ = write_file (cat [d, "/m3.rail"]) "link \"sub3.s\"\nforeign add3 a b c\nmain =\n  let _ = print (show (add3 1 2 3))\n  0\n"
+  let c = shell (cat [pin_in d, "cp \"$r/tools/test/link_add3.s\" sub3.s; RN --out-prefix o3 m3.rail > o.out 2>&1; echo \"rc=$?:$(grep -c '^m3.rail: error: link \"sub3.s\" (read from sub3.s) is linked but not pinned in rail.toml \\[checksums\\]; if it is meant to be read: rail_native pin <file.rail> \\.\\.\\.$' o.out):$(ls o3 2>/dev/null | wc -l | tr -d ' ')\""])
   let oka = a == "pin=0:1\n6\n"
   let okb = b == "rc=1:1:0\n"
+  let okc = c == "rc=1:1:0\n"
   let _ = print (if oka then "  PASS: the linked file pinned, and the program ran" else cat ["  FAIL: pinned: [", a, "]"])
   let _ = print (if okb then "  PASS: the linked file changed: refused, nothing written" else cat ["  FAIL: changed: [", b, "]"])
-  oka && okb
+  let _ = print (if okc then "  PASS: a linked file with no entry: refused as linked and not pinned, nothing written" else cat ["  FAIL: unpinned link: [", c, "]"])
+  oka && okb && okc
 
 -- t436: controls: with no rail.toml, and with one that has only [package] and [dependencies], the
 -- project compiles (nothing is checked: it has no entries) to the same bytes
@@ -6925,6 +6941,29 @@ self_refused_case sd name src want =
   let ok = got == "rc=1:y:1\nleft=\n"
   let _ = print (if ok then cat ["  PASS: ", name, ": refused after the errors, exit 1, nothing written"] else cat ["  FAIL: ", name, ": [", got, "]"])
   ok
+
+-- t444: `linux` refuses what a compile refuses, pinned or not (2026-12-11): a source that imports
+-- a file found nowhere and one with a parse error exit 1 with the error at its file:line:col, and
+-- nothing is written, in the probe or in /tmp (unpinned, linux compiled through compile_program,
+-- which reads past both: the first was an ELF, exit 0, and the second failed in the assembler,
+-- which kept its text in /tmp). A good source is still an ELF where aarch64-elf-binutils is
+-- installed; where it is not (a CI runner) the build says so and writes nothing.
+driver_linux_refused sd =
+  let _ = print "  --- linux_refuses_what_compile_refuses ---"
+  let tag = last_of (split "/" sd)
+  let d = cat [sd, "/lr"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/lri_", tag, ".rail"]) "import \"lr_nope.rail\"\nmain =\n  let _ = print 5\n  0\n"
+  let _ = write_file (cat [d, "/lrp_", tag, ".rail"]) "lr_f x = x +\nmain =\n  let _ = print 5\n  0\n"
+  let _ = write_file (cat [d, "/lro_", tag, ".rail"]) "main =\n  let _ = print 5\n  0\n"
+  let bad = shell (cat ["r=$(pwd); cd ", d, " && for f in lri lrp; do HOME=", d, " perl -e 'alarm 60; exec @ARGV' -- \"$r/rail_native\" --out-prefix o_$f linux ${f}_", tag, ".rail > o.out 2>&1; echo \"$f:$?:$(grep -c '^lr[ip]_[A-Za-z0-9_]*\\.rail:[0-9]*:[0-9]*: error: ' o.out)\"; done | tr '\\n' ' '; rm -f o.out; echo \"left=$(ls -A | grep -v '\\.rail$' | tr '\\n' ' ')$(ls -d /tmp/rail_lri_", tag, "_* /tmp/rail_lrp_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\"; rm -rf /tmp/rail_lri_", tag, "_* /tmp/rail_lrp_", tag, "_*"])
+  let good = shell (cat ["r=$(pwd); cd ", d, " && HOME=", d, " perl -e 'alarm 60; exec @ARGV' -- \"$r/rail_native\" --out-prefix o_lro linux lro_", tag, ".rail 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; head -c 4 o_lro 2>/dev/null | tail -c 3; echo; rm -f o_lro"])
+  let okb = bad == "lri:1:1 lrp:1:1 left=0\n"
+  let built = str_contains "rc=0;\nTOOLS\nELF\n" good
+  let notools = str_contains "rc=1;" good && str_contains "is not installed" good && str_contains "TOOLS" good == false
+  let _ = print (if okb then "  PASS: an import found nowhere and a parse error refused, exit 1, the error shown, nothing written" else cat ["  FAIL: [", bad, "]"])
+  let _ = print (if built then "  PASS: a good source is an ELF" else if notools then "  PASS: no aarch64 assembler here; refused, nothing written" else cat ["  FAIL: good: ", good])
+  okb && (built || notools)
 
 -- each check walks every subtree: a match inside a list literal, the head of an application
 -- that is an expression, a guard (all skipped before 2026-09-23); and x86 refuses guards
@@ -8257,7 +8296,8 @@ run_tests _ =
   let t441 = driver_pin_toml_spellings sd
   let t442 = driver_pin_running_binary sd
   let t443 = driver_self_refused_more sd
-  let s_pin = (if t430 then 1 else 0) + (if t431 then 1 else 0) + (if t432 then 1 else 0) + (if t433 then 1 else 0) + (if t434 then 1 else 0) + (if t435 then 1 else 0) + (if t436 then 1 else 0) + (if t437 then 1 else 0) + (if t438 then 1 else 0) + (if t439 then 1 else 0) + (if t440 then 1 else 0) + (if t441 then 1 else 0) + (if t442 then 1 else 0) + (if t443 then 1 else 0)
+  let t444 = driver_linux_refused sd
+  let s_pin = (if t430 then 1 else 0) + (if t431 then 1 else 0) + (if t432 then 1 else 0) + (if t433 then 1 else 0) + (if t434 then 1 else 0) + (if t435 then 1 else 0) + (if t436 then 1 else 0) + (if t437 then 1 else 0) + (if t438 then 1 else 0) + (if t439 then 1 else 0) + (if t440 then 1 else 0) + (if t441 then 1 else 0) + (if t442 then 1 else 0) + (if t443 then 1 else 0) + (if t444 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
@@ -8265,7 +8305,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/426 tests passed"]
+  let summary = cat [show total, "/427 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -8733,7 +8773,10 @@ esc_json_acc cs acc =
     esc_json_acc (tail cs) (append acc e)
 
 -- The binary goes to `prefix`, /tmp/rail_linux when no --out-prefix is given; the exit status
--- follows the build (2026-12-11; it was 0 and "Binary:" was printed whatever happened).
+-- follows the build (2026-12-11; it was 0 and "Binary:" was printed whatever happened). The source
+-- goes through the file driver, as a compile's does, so a parse error, an import found nowhere
+-- and a file the pin refuses stop it with nothing written (2026-12-11; unpinned, linux and deploy
+-- went through compile_program, which reads past the first two, and an ELF was written).
 compile_linux prefix path =
   let out = if length prefix > 0 then prefix else "/tmp/rail_linux"
   let (src, ok) = read_source path
@@ -8741,7 +8784,7 @@ compile_linux prefix path =
   if pass == false then 1
   else
   let _ = print (cat ["Cross-compiling ", path, " for Linux ARM64..."])
-  let asm = compile_for_linux src path pin
+  let asm = compile_program_with_file src path pin
   if length asm == 0 then 1
   else
     let stem = src_stem path
@@ -8755,12 +8798,6 @@ compile_linux prefix path =
         let info = trim (shell (cat ["file ", shell_quote_arg out, " 2>&1"]))
         let _ = print (cat ["  ", info])
         0
-
--- linux and deploy compile through compile_program, which reports no parse error; under a pin they
--- go through the file driver, which reports every one, the pin's refusals among them.
-compile_for_linux src path pin = match pin
-  | PinOff -> compile_program src
-  | _ -> compile_program_with_file src path pin
 
 -- rail-safe: sandboxed compilation to WASM only
 -- Rejects any AST node containing a banned identifier anywhere
@@ -9001,6 +9038,8 @@ pin_program src path pin =
 
 -- The lines of a rail.toml outside [toolchain] and [checksums] (each from its header, in any
 -- spelling toml_header reads, to the next line that starts with `[`), each ending in a newline.
+-- The comment and blank lines just before the next header belong to the table it opens, and are
+-- kept unless that table is one of the two (2026-12-11; a comment there was dropped).
 pin_keep lines skip =
   if lines == [] then ""
   else
@@ -9008,9 +9047,21 @@ pin_keep lines skip =
     let s = toml_strip l
     let h = if str_starts_with "[" s then toml_header s else ""
     let skip2 = if h == "toolchain" || h == "checksums" then true else if str_starts_with "[" s then false else skip
-    if skip2 then pin_keep (tail lines) skip2
+    if skip2 && pin_leads_to_kept lines == false then pin_keep (tail lines) skip2
     else if tail lines == [] then (if length l == 0 then "" else cat [l, "\n"])
     else cat [l, "\n", pin_keep (tail lines) skip2]
+
+-- true when the lines begin with comment (`#` or `--`) and blank lines, none or more, and then a
+-- line that starts with `[` and opens neither of the pin's tables
+pin_leads_to_kept lines =
+  if lines == [] then false
+  else
+    let s = toml_strip (head lines)
+    if str_starts_with "[" s then
+      let h = toml_header s
+      if h == "toolchain" || h == "checksums" then false else true
+    else if length s == 0 || str_starts_with "#" s || str_starts_with "--" s then pin_leads_to_kept (tail lines)
+    else false
 
 -- [checksums] lines: a name that is a path quoted, a module name bare
 pin_lines es =
@@ -10054,7 +10105,9 @@ rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>  
 -- exit status, the message said. The words after `run <file>` are the program's and are not
 -- read, nor are `generate`'s. `--out-prefix=P` is refused wherever `--out-prefix` is read or
 -- refused (it was an unknown option before the command by accident, and after it was ignored or
--- taken for asm's output); a command that takes one file refuses a word after it (it was ignored).
+-- taken for asm's output), and so is a path given to --out-prefix that begins with --out-prefix
+-- (`--out-prefix --out-prefix=b run f.rail` wrote a file named --out-prefix=b); a command that
+-- takes one file refuses a word after it (it was ignored).
 argv_refused a0 =
   let w = tail a0
   if w == [] then 0 - 1
@@ -10062,6 +10115,7 @@ argv_refused a0 =
   else if head w == "--out-prefix" then
     if length w < 3 then out_prefix_form "--out-prefix needs a path and then a command"
     else if length (head (tail w)) == 0 then out_prefix_form "--out-prefix needs a path, and it was given an empty word"
+    else if str_starts_with "--out-prefix" (head (tail w)) then out_prefix_eq_form 0
     else argv_refused_cmd (tail (tail w))
   else argv_refused_cmd w
 
@@ -10214,7 +10268,7 @@ dispatch_asm prefix rest =
   else let _ = print (cat ["  asm: ", out]) in 0
 
 -- The binary is built at the prefix, or in the invocation's private directory when none is given,
--- and copied to the host's /tmp/rail_prog.
+-- and copied to the host's /tmp/rail_prog. The source goes through the file driver, as linux's does.
 dispatch_deploy prefix a =
   if length a >= 4 then
     let path = head (tail (tail a))
@@ -10223,7 +10277,7 @@ dispatch_deploy prefix a =
     let (src, ok) = read_source path
     let (pass, pin) = if ok then pin_gate 0 else (false, PinOff)
     let _ = if pass then print "  Cross-compiling for Linux ARM64..." else 0
-    let asm = if pass then compile_for_linux src path pin else ""
+    let asm = if pass then compile_program_with_file src path pin else ""
     let stem = src_stem path
     let sd = if length asm == 0 then "" else scratch_dir stem
     if length sd == 0 then 1

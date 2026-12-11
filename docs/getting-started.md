@@ -177,7 +177,8 @@ cycle rules and the traps.
 `[checksums]`, the sha256 of every file the program reads through an `import` or a `link` line,
 transitively, keyed by the name as the source spells it; the rest of the file is kept. From then
 on every compile in that directory refuses another compiler, or a file whose bytes changed or
-that has no entry, before writing anything; `self` is such a compile, and `test` and `quick`
+that has no entry, before writing anything (`x86` reads no `link` file, so it checks the imports);
+`self` is such a compile, and `test` and `quick`
 refuse another compiler and refuse outright under `[checksums]` (the suite's programs import
 files it does not list). Run `pin` again to move the pin on purpose. It
 records what is there when it runs (the signed release records say which seed hash to trust),

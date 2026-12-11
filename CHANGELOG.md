@@ -285,7 +285,7 @@ All notable changes to Rail are documented here.
 
 ### Added
 - **The compiler and every file a build reads, pinned in rail.toml** (2026-12-11). Tests t430 to
-  t443, 426/426. `rail_native version` (and `--version`) prints the sha256 of the running
+  t444, 427/427. `rail_native version` (and `--version`) prints the sha256 of the running
   compiler's binary, the value `shasum -a 256` gives and docs/STATUS.md prints for the seed.
   `rail_native pin <file.rail> ...` writes it to `./rail.toml` as `[toolchain]`, and the sha256 of
   every file those programs read through `import` and `link` lines, transitively, as
@@ -327,8 +327,8 @@ All notable changes to Rail are documented here.
     `compiler_exe`, the file the kernel runs as this process, asked of the shell's parent
     (`/proc/$PPID/exe` on Linux, lsof's first text file on macOS); `compiler_bin` still finds the
     compiler's own files. A refused import is an error at its file:line:col, a refused link names
-    the program. `linux` and `deploy` go through the file driver under a pin, since
-    `compile_program` reports no parse error. `pin` parses each program as a compile does and
+    the program. `linux` and `deploy` go through the file driver, pinned or not (since the review
+    below), as `compile_program` reports no parse error. `pin` parses each program as a compile does and
     reads its link lines' files, refuses a program the parse refuses, one name read as two files,
     a rail.toml that is here and cannot be read (`pin_old_toml`, one shell call after an empty
     read) and one with a header line `pin_gate` would refuse; it keeps every other line byte for
@@ -347,26 +347,24 @@ All notable changes to Rail are documented here.
     eleven examples, a program with a `link` line, an `asm` text and an `x86` text are the same
     bytes from the starting seed and this one. `linux tools/compile.rail` still writes an ELF (a
     foreign `proc_pidpath` in the compiler failed that link: `tools/linux_libc.s` has none).
-  - **Open, not fixed here.** `tools/verify/stdlib_alone.rail` (CI's `stdlib` job) died on the
-    seed this change first committed: the compile of a two-line program importing
-    `stdlib/https_strict.rail` with a 30-character `--out-prefix`, exit 139. The cause is in the
-    collector and older than this change: e5bc48f's seed dies the same way at a 25-character
-    prefix (and gives a false type error at 26, as this change's first seed did). Traced in the
-    seed's own assembly linked by the system linker, with read-only probes that allocate nothing:
-    `_gc_drain` (runtime/arm64/gc_3.s) counts the fields of a tuple and of a constructed value
-    from the block's size header, and a block the free list hands out again keeps its first
-    occupant's size, so a smaller object in it has stale words past its fields that are traced.
-    One 32-byte block held a parser pair, then a one-character string (its two bytes overwrote
-    the low bytes of the pair's stale pointer, which then pointed 8 bytes into a live `NInt`
-    node), then a 16-byte `TInt`; `_gc_try_mark` (gc_2.s) accepts any 8-aligned heap address
-    whose word reads as a tag from 1 to 9, and set the mark bit inside the node's constructor
-    index; the type gate's match then took the node for an `NSrc` and read past it. Refusing,
-    in that build, a candidate whose preceding word is no block header made both failures go.
-    The repair is the runtime's (trace each object's own fields, or clear a reused block's tail,
-    and mark block starts only), and every program's bytes move with it, which this change
-    promises they do not; it is for its own change. Measured on this seed: the job still fails
-    (1 of 65 modules, `stdlib/https_strict.rail`, a segmentation fault at the tool's own
-    30-character prefix), so CI's `stdlib` job fails until that change lands.
+  - **CI's `stdlib` job.** `tools/verify/stdlib_alone.rail` died (exit 139) on this change's
+    first seed because of the collector defect repaired in "The collector marks block starts
+    only" (under Fixed above), and passes on this one (`PASS stdlib_alone: 65 modules compile
+    when imported alone`, exit 0).
+  - **After review** (t444; cases added to t419, t431 and t435, each failing on the seed before:
+    423/427). `rail_native --out-prefix --out-prefix=b run f.rail` took `--out-prefix=b` for the
+    path and wrote a file of that name: a path given to `--out-prefix` that begins with
+    `--out-prefix` is refused with the message `--out-prefix=P` gets (`argv_refused`). `pin`
+    dropped a comment between a table it rewrites and the next header (`# deps for prod, do not
+    remove` before `[dependencies]`): the comment and blank lines just before a header belong to
+    the table it opens and are kept, unless that table is `[toolchain]` or `[checksums]`
+    (`pin_leads_to_kept`, so a second pin adds no blank line). A link file with no entry was said
+    to be "imported but not pinned"; it is "linked but not pinned". Unpinned, `linux` and
+    `deploy` compiled through `compile_program`, so a source importing a file found nowhere was
+    an ELF, exit 0, and a parse error reached the assembler; both go through
+    `compile_program_with_file` always (`compile_for_linux` is gone). The ELFs of
+    `examples/fibonacci.rail`, `examples/closures.rail` and `tools/compile.rail` built by the
+    seed before this and by this one are the same bytes (`cmp`).
   - **Considered.** Checking only when `rail pkg` runs is smaller, but a swapped compiler or an
     edited file goes unnoticed until someone runs it, and `pkg` would first have to install where
     the resolver reads. Checking at every compile, where the file is read, covers local files,
@@ -393,11 +391,11 @@ All notable changes to Rail are documented here.
     `~/.rail/packages/<user>/<repo>` is still not where a bare import looks
     (`~/.rail/packages/<name>/<name>.rail`, `resolve_bare_import`): defects left for the owner
     (delete the commands or repair them); what they fetched is verified when a pinned project
-    compiles it. `deploy`'s gate was changed by reading and not run (it needs a host), and the
-    Linux branch of `compiler_exe` was not run (no Linux host here). A refusal inside a module
-    imported by bare name gets a wrong position, as every error inside such a module does (the
-    bare branch of `pprog_pin` does not relocate them; measured: `main.rail:5:17` for an import
-    on line 1 of the module); the message itself names the file.
+    compiles it. `deploy`'s gate and its driver were changed by reading and not run (it needs a
+    host), and the Linux branch of `compiler_exe` was not run (no Linux host here). A refusal
+    inside a module imported by bare name gets a wrong position, as every error inside such a
+    module does (the bare branch of `pprog_pin` does not relocate them; measured:
+    `main.rail:5:17` for an import on line 1 of the module); the message itself names the file.
 
 - **A type checker that gates the build** (2026-12-05). The inference in `tools/types.rail`
   decided representations and gave advice; now a clash between two concrete types is a compile
