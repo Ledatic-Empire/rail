@@ -36,7 +36,7 @@ type Decl =
   | DFn str [str] Node
   | DType str [Variant]
   | DForeign str int str
-  | DLink str
+  | DLink str str
   | DGradMark str
   | DErr str str
 

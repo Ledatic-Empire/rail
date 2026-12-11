@@ -284,6 +284,76 @@ All notable changes to Rail are documented here.
     is repeated until every byte is out. A caller with a size of 1 sees no change.
 
 ### Added
+- **The compiler and every file a build reads, pinned in rail.toml** (2026-12-11). Tests t430 to
+  t438, 421/421. `rail_native version` (and `--version`) prints the sha256 of the running
+  compiler's binary, the value `shasum -a 256` gives and docs/STATUS.md prints for the seed.
+  `rail_native pin <file.rail> ...` writes it to `./rail.toml` as `[toolchain]`, and the sha256 of
+  every file those programs read through `import` and `link` lines, transitively, as
+  `[checksums]`, keyed by the name as the source spells it. In a directory whose rail.toml has
+  either section, every command that compiles a program refuses another compiler, or a file
+  whose bytes do not hash to its entry or that has none, and writes nothing.
+  - **Root cause.** Nothing checked what a build read. The import branches of `pprog_at` read
+    whatever `resolve_quoted_import` and `resolve_bare_import` found, and `linked_asm` whatever a
+    `link` line named, and kept no record; no compile read rail.toml; `rail get`
+    (`dispatch_get`) clones, pulls or copies with no check, and `rail pkg` exits 0 whatever
+    happened (measured: two of three `[dependencies]` not found, exit 0). The one identity Rail
+    has, the seed's sha256, was nowhere a build could compare it.
+  - **Now.** `pin_read` is the one place an imported or linked file is read: unpinned (`PinOff`,
+    what `pprog_at` passes) it is `read_file` behind one tag test; under `PinCheck` the bytes
+    read are hashed (`sha256_hex`, already in the compiler through the signer) and compared with
+    the entry; under `PinRecord` they are collected for `pin`. `pprog_pin` threads the pin through
+    every import, nested ones included, and `DLink` carries the name as written beside the path,
+    so `linked_asm` reads through the same door. `pin_gate` reads `./rail.toml` once per compile,
+    run, `asm`, `x86`, `linux` and `deploy`: with neither section it is `PinOff` and hashes
+    nothing; `[toolchain]` compares the sha256 of `compiler_bin` (item E's helper); a header that
+    is not a line of its own (a CRLF line, a leading space) is refused rather than read as no pin.
+    A refused import is an error at its file:line:col, a refused link names the program. `linux`
+    and `deploy` go through the file driver under a pin, since `compile_program` reports no parse
+    error. `pin` parses each program as a compile does and reads its link lines' files, refuses a
+    program the parse refuses or one name read as two files, keeps every other line of rail.toml
+    byte for byte, replaces the two sections whole (sorted by name), and writes through
+    `write_named`. `toml_section` is the one section reader; `rail pkg` reads `[dependencies]`
+    through it, unchanged: a section ends at the next line that starts with `[`, so the pin's
+    lines were never dependencies (t437 holds it).
+  - **Measured** (ten runs each, interleaved, a busy 24 GB Mac). A compile of `main = 0` with no
+    rail.toml: median 0.100 s on the starting seed and on this one. The t431-style project
+    (five files pinned): median 0.462 s with its rail.toml, 0.194 s without; the
+    `[toolchain]` check is the difference (0.458 s with only that section, 0.200 s with only
+    `[checksums]`): it hashes the 1.29 MB binary. The pinned and unpinned binaries are the same
+    bytes, and three examples, a program with a `link` line, two assembly texts and an x86
+    assembly are the same bytes from the starting seed and this one. Open: on this seed
+    `tools/verify/stdlib_alone.rail` fails, because the compile of a two-line program importing
+    `stdlib/https_strict.rail` at that tool's paths dies of a segmentation fault (exit 139 in
+    three runs through the tool and three by hand with paths of the same lengths). The same
+    compile passes at `RAIL_ARENA_MB` 1500, 3000 and 6000 and as `asm`; over 30 directory-name
+    lengths it fails at that one length only, and the two seeds before this change pass at all
+    30. A crash that moves with the allocation history, not a refusal by the pin (nothing is
+    pinned there); its cause is not found here.
+  - **Considered.** Checking only when `rail pkg` runs is smaller, but a swapped compiler or an
+    edited file goes unnoticed until someone runs it, and `pkg` would first have to install where
+    the resolver reads. Checking at every compile, where the file is read, covers local files,
+    the stdlib beside the compiler and fetched packages alike and needs nothing from `get` and
+    `pkg`: chosen. Rail has no mutable global (a definition with no parameters is evaluated at
+    every use, t383), so the pin rides through the parser as a parameter. The bytes are hashed as
+    read, once, rather than reread from disk by `sha256_hex_file`.
+  - **Not claimed.** That the first pin records good bytes: `pin` records what is there (the
+    signed release records say which seed hash to trust; a project can copy it from them). One
+    `[toolchain]` line names one platform's compiler, so a project built on two cannot share it.
+    The files a cross target reads beside the compiler (`x86_rt.s`, `linux_libc.s`,
+    `linux_data.s`), `#generate` output and what a program reads at run time are not covered;
+    `types`, `infer`, `parse-check`, `self` and the suite read without a pin. Only the current
+    directory's rail.toml is read. `get` and `pkg` still verify nothing when they fetch, `pkg`
+    still exits 0 on failure, `get` still takes a name with `..` (measured: `get ../x` made
+    `~/.rail/x`, outside the packages directory, before saying the package was not found), and a
+    repository `get` clones to `~/.rail/packages/<user>/<repo>` is still not where a bare import
+    looks (`~/.rail/packages/<name>/<name>.rail`, `resolve_bare_import`): defects left for the
+    owner (delete the commands or repair them); what they fetched is verified when a pinned
+    project compiles it. `deploy`'s
+    gate was changed by reading and not run (it needs a host). A refusal inside a module
+    imported by bare name gets a wrong position, as every error inside such a module does (the
+    bare branch of `pprog_pin` does not relocate them; measured: `main.rail:5:18` for an import
+    on line 1 of the module); the message itself names the file.
+
 - **A type checker that gates the build** (2026-12-05). The inference in `tools/types.rail`
   decided representations and gave advice; now a clash between two concrete types is a compile
   error at `file:line:col`, in the file that holds it, through every driver (ARM64, Linux,
