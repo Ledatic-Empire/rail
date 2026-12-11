@@ -83,8 +83,10 @@ Patterns and declarations follow: `pmarms` parses match arms, `pguard` a guard,
 `pvariants` parse a type declaration (`count_params` reads each constructor's fields, the
 `auth` modifier included), `pdcl` parses one declaration, and `pprog_ast` parses the
 program: imports first, each resolved by `resolve_quoted_import` or `resolve_bare_import` (the
-current directory, then beside the compiler, which `compiler_dir` finds from argv[0] or, for a
-compiler started through PATH, from `command -v`; one found nowhere is a compile error, and
+current directory, then beside the compiler, the directory of `compiler_bin` (argv[0], or for a
+compiler started through PATH what `command -v` finds, its symbolic links followed), then, for a
+compiler started by a path that is a link, beside the link's target (`link_target_try`, inside the
+lookup's own shell call, after a miss); one found nowhere is a compile error, and
 `import_after_as` skips its `as Name` as a found one's is skipped), their declarations merged
 ahead of the program's own by `import_merge`, which drops a declaration imported twice along
 two paths (a diamond) and keeps a genuinely different one so a real conflict still fails.
@@ -96,7 +98,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_dir`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
 
 ## 3. Codegen support: names, literals, float classification
 
@@ -317,7 +319,7 @@ knob). The functions named driver_ test the compiler as a command: that `run` ha
 program's exit code, that `rail types` infers, that an import diamond builds once, that a `run`
 without `--out-prefix` is private and leaves nothing, that the driver refuses an invocation it
 does not understand and names the fix. A probe a broken driver would turn into a suite run or a
-self-compile runs a link to the compiler (`probe_dir`) from a directory with no `tools/`. A test
+self-compile runs a hard link to the compiler (`probe_dir`) from a directory with no `tools/`. A test
 program writes its data beside its own binary; the suite keeps its other files and its probe
 prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
 `runner_judges_evidence` tests the judge itself.
@@ -337,7 +339,9 @@ Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_o
 compiles it through `compile_program` and links it from a private copy of its assembly to
 `/tmp/rail_self`, or to the `--out-prefix` (the assembly beside it, `.s`). Where there is no
 such file, `self_beside` runs the self-compile again from the compiler's own directory
-(`compiler_dir`), so the source and every file it imports come from that one tree. It needs no arena setting: until 2026-12-11 it refused below 2000 MB, a floor from before
+(`compiler_dir`, or the target of the link the compiler was started by), so the source and every
+file it imports come from that one tree; a source the compile refuses stops it after the errors,
+with nothing written. It needs no arena setting: until 2026-12-11 it refused below 2000 MB, a floor from before
 the arena grew in place. The seed does not depend on the arena; what the arena changes is time
 and peak memory. The fixed point is the proof: `cmp rail_native /tmp/rail_self` is silent, and
 CI rebuilds the committed seed on a machine this house does not own.
@@ -350,7 +354,7 @@ The commands `main` hands off to. `compile_and_run` compiles a file and runs it,
 the program's exit status home on a sentinel line (`shell` returns stdout only); without
 `--out-prefix` the binary lives in the invocation's own directory, which the shell that runs
 it removes when the program exits, before the sentinel (a killed rail_native leaves the shell
-to die by SIGPIPE on that write).
+to die by SIGPIPE on that write). A program with no `main` is refused before anything is built.
 `dispatch_parse_check` parses without compiling. `build_linux` rewrites the macOS assembly
 into GNU syntax for an ELF cross-link (the Linux ARM64 target; `compile_linux` is the
 command), with `tools/linux_libc.s` found by `tools_file` (`tools/` here, beside the compiler, then
@@ -380,7 +384,9 @@ Defined here: `x86_cg`, `x86_cg2`, `x86_cg_bi`, `x86_cg_arms`, `x86_compile_func
 `argv_refused` reads the words first and refuses what `main` would not understand, naming the
 fix: an unknown option (with `rail_usage`, the text `--help`, `-h` and `help` print), and an
 `--out-prefix` with no path, an empty one, one with no command after it, or one anywhere but
-first (the words after `run <file>` are the program's and are not read). `parse_out_prefix`
+first, or spelled `--out-prefix=P` (the words after `run <file>` are the program's and are not
+read); `extra_words_refused` refuses a word after the source of a command that takes one file.
+`parse_out_prefix`
 strips the `--out-prefix <path>` (a path that starts with `-` is handed on with ./ in front, so
 no tool reads it as an option), which every command that writes a product honors (without it the
 products keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
@@ -389,7 +395,7 @@ products keep their documented `/tmp` names). `main` dispatches on the first wor
 root (`suite_at_root`). With no arguments it runs the suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;
 `dispatch_deploy` cross-compiles for Linux and copies the binary over ssh.
 
-Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `suite_at_root`, `main`, `dispatch_asm`, `dispatch_deploy`.
+Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `extra_words_refused`, `suite_at_root`, `main`, `dispatch_asm`, `dispatch_deploy`.
 
 ## The gates, and where each lives
 
