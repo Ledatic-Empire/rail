@@ -67,7 +67,12 @@ All notable changes to Rail are documented here.
     rename of an `x86` link (a Mac has no x86-64 libc to link). A text written in place is not
     whole or nothing. A run whose shell is killed by KILL leaves its directory. t397 reads text:
     a fixed path assembled at run time, or a name that ends in `_` in the suite's own text, is
-    not seen.
+    not seen. A program that crashes under a `run` without `--out-prefix` leaves no binary to
+    debug, and the shell's crash line names a path already removed: `--out-prefix P` keeps it
+    (kept as is: a kept directory per crash would fill `/tmp` under a fuzzer, and an exit status
+    above 128 does not tell a signal from a program's own code, so a hint would misfire). A
+    named text output replaces a symlink at its path instead of writing through it, as the
+    binary writer has since 2026-11-19.
 - **Three defects that compiled in silence** (2026-12-07; found by rail-lab's Qwen 4 engine, each
   reproduced there in a program of a few lines). Tests t383 to t385, 369/369.
   - **A write into a function with no parameters is a type error.** `g = arr_new 4 0` is a function
