@@ -308,8 +308,9 @@ a program that prints asserts on its whole stdout and must not have died by sign
 `run_env` runs a case under an environment variable (the arena, the collector's stress
 knob). The functions named driver_ test the compiler as a command: that `run` hands back the
 program's exit code, that a bare `self` refuses, that `rail types` infers, that an import
-diamond builds once, that a `run` without `--out-prefix` is private and leaves nothing. The
-suite keeps its data files and probe prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
+diamond builds once, that a `run` without `--out-prefix` is private and leaves nothing. A test
+program writes its data beside its own binary; the suite keeps its other files and its probe
+prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
 `runner_judges_evidence` tests the judge itself.
 
 `run_tests` ends by counting its booleans and printing `N/N tests passed`; the exit

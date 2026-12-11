@@ -28,8 +28,8 @@ All notable changes to Rail are documented here.
     the path and checks the write and the rename; a failure names the path and the build exits
     1. Every command honors `--out-prefix P` (`self`: P and P.s; `x86`, `asm`: P.s; `linux`: P);
     without it the products keep their names. A refused program leaves nothing; a line the
-    assembler cannot encode keeps the assembly and names it. The suite and the REPL keep their
-    files in a directory of their own; `tools/test/rail_test.rail` and `tools/fuzz/diff_fuzz.rail`
+    assembler cannot encode keeps the assembly and names it. A suite program writes its data beside its
+    own binary, and the suite and the REPL keep their other files in a directory of their own; `tools/test/rail_test.rail` and `tools/fuzz/diff_fuzz.rail`
     compile with `--out-prefix` instead of reading `/tmp/rail_out`.
   - **Considered.** Moving every product to a per-invocation or input-derived name would also end
     the sharing of `/tmp/rail_out`, `/tmp/rail_self`, `/tmp/rail_x86.s` and `/tmp/rail_linux`,

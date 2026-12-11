@@ -6036,16 +6036,16 @@ driver_prefix_linux sd =
   let _ = print (if built then "  PASS: pl is an ELF at the prefix" else if refused then "  PASS: no aarch64 assembler here; refused, nothing written" else cat ["  FAIL: ", out])
   built || refused
 
--- t395: a refused program leaves nothing in /tmp, through a compile and through a run (the
+-- t395: a refused program leaves nothing in /tmp, through a compile, a run and `linux` (the
 -- assembly of every refused link was kept, one file a run)
 driver_refused_leaves_nothing sd =
   let _ = print "  --- refused_leaves_nothing ---"
   let tag = last_of (split "/" sd)
   let p = cat [sd, "/refused_", tag, ".rail"]
   let _ = write_file p "main =\n  let _ = print (foo 1)\n  0\n"
-  let out = shell (cat ["./rail_native --out-prefix ", sd, "/refused_bin ", p, " 2>&1; echo \"rc=$?;\"; ./rail_native run ", p, " >/dev/null 2>&1; echo \"rc2=$?;\"; echo \"left=$(ls -d /tmp/rail_refused_", tag, "_* ", sd, "/refused_bin 2>/dev/null | wc -l | tr -d ' ')\""])
-  let ok = str_contains "link: refused, undefined identifier(s): foo" out && str_contains "rc=1;" out && str_contains "rc2=1;" out && str_contains "left=0" out
-  let _ = print (if ok then "  PASS: refused twice, nothing left" else cat ["  FAIL: ", out])
+  let out = shell (cat ["./rail_native --out-prefix ", sd, "/refused_bin ", p, " 2>&1; echo \"rc=$?;\"; ./rail_native run ", p, " >/dev/null 2>&1; echo \"rc2=$?;\"; ./rail_native --out-prefix ", sd, "/refused_lbin linux ", p, " >/dev/null 2>&1; echo \"rc3=$?;\"; echo \"left=$(ls -d /tmp/rail_refused_", tag, "_* ", sd, "/refused_bin ", sd, "/refused_lbin 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = str_contains "link: refused, undefined identifier(s): foo" out && str_contains "rc=1;" out && str_contains "rc2=1;" out && str_contains "rc3=1;" out && str_contains "left=0" out
+  let _ = print (if ok then "  PASS: refused three times, nothing left" else cat ["  FAIL: ", out])
   ok
 
 -- t396: a link the assembler cannot finish keeps its assembly and says where (here a linked .s
@@ -6312,7 +6312,8 @@ run_test name src expected =
   let code = trim (shell (cat [path, " > ", path, ".out 2>&1; echo $?"]))
   let stdout = chomp (read_file (cat [path, ".out"]))
   let result = get_test_result stdout code expected
-  let _ = shell (cat ["rm -f ", path, " ", path, ".s ", path, ".o ", path, ".out"])
+  -- path.* holds path.out and any file the test wrote beside its own binary (`head args`)
+  let _ = shell (cat ["rm -f ", path, " ", path, ".*"])
   let _ = arena_reset mk
   result
 
@@ -6470,9 +6471,11 @@ run_tests_quick _ =
   let _ = print (cat [show total, "/15 quick tests passed"])
   if total == 15 then 0 else 1
 
--- The suite's data files and probe prefixes live in one directory of its own, removed at the end,
--- so two suites at once in two checkouts share none of them (2026-12-11; they were fixed /tmp
--- names). The `#generate` cache /tmp/rail_gen_code.rail (t65) is that feature's own interface.
+-- Two suites at once in two checkouts share no file (2026-12-11; the suite wrote fixed /tmp
+-- names). A test program writes its data beside its own binary (`head args`, a mktemp name), so
+-- its source stays a literal tools/fuzz/gc_stress.py can read; the imported files and the probe
+-- prefixes live in sd, the suite's own directory, removed at the end. The `#generate` cache
+-- /tmp/rail_gen_code.rail (t65) is that feature's own interface.
 run_tests _ =
   let _ = print "=== Rail ARM64 Compiler ==="
   let _ = print ""
@@ -6506,7 +6509,7 @@ run_tests _ =
   let t27 = run_test "tup3" "main =\n  let (a, b, c) = (100, 20, 3)\n  a + b + c" "123"
   let t28 = run_test "chars" "main =\n  let cs = chars \"abc\"\n  let _ = print (head cs)\n  length cs" "a"
   let t29 = run_test "split" "main =\n  let _ = print (head (tail (split \",\" \"a,b,c\")))\n  0" "b"
-  let t30 = run_test "fileio" (cat ["main =\n  let _ = write_file \"", sd, "/t30_fileio.txt\" \"hello42\"\n  let s = read_file \"", sd, "/t30_fileio.txt\"\n  let _ = print s\n  0"]) "hello42"
+  let t30 = run_test "fileio" "main =\n  let p = cat [head args, \".txt\"]\n  let _ = write_file p \"hello42\"\n  let s = read_file p\n  let _ = print s\n  0" "hello42"
   let t31 = run_test "shell" "main =\n  let _ = print (head (split \"\\n\" (shell \"echo hi\")))\n  0" "hi"
   let t32 = run_test "integ" "cat parts = join \"\" parts\ndbl x = x * 2\nmain =\n  let xs = map dbl [3, 5, 7]\n  let (a, b) = (head xs, length xs)\n  let _ = print (cat [\"sum=\", show (a + b)])\n  0" "sum=9"
   let t33 = run_test "tco" "loop n = if n == 0 then 42 else loop (n - 1)\nmain =\n  let _ = print (show (loop 50000))\n  0" "42"
@@ -6591,7 +6594,7 @@ run_tests _ =
   let t101 = run_test "sci_notation_int_exp" "main =\n  let v = 1e6 +. 5.0e2\n  let _ = print (show (to_int v))\n  0" "1000500"
   let t102 = run_test "sci_notation_frac" "main =\n  let v = 1.5e3 +. 2.5e-1 *. 4.0\n  let _ = print (show (to_int v))\n  0" "1501"
   let t103 = run_test "null_safe_eq" "type T = | T x\nmain =\n  let t = T 42\n  let a = arr_new 2 0\n  let _ = arr_set a 1 t\n  let v0 = arr_get a 0\n  let v1 = arr_get a 1\n  let z0 = if v0 == 0 then 1 else 0\n  let z1 = if v1 == 0 then 1 else 0\n  z0 * 10 + z1" "10"
-  let t104 = run_test "f32_io_roundtrip" (cat ["main =\n  let src = float_arr_new 3 0.0\n  let _ = float_arr_set src 0 1.5\n  let _ = float_arr_set src 1 (0.0 -. 3.25)\n  let _ = float_arr_set src 2 0.125\n  let _ = float_arr_to_f32_file \"", sd, "/t104_f32roundtrip.bin\" src 3\n  let dst = float_arr_new 3 0.0\n  let _ = float_arr_from_f32_file \"", sd, "/t104_f32roundtrip.bin\" dst 3\n  let s = float_arr_get dst 0 +. float_arr_get dst 1 +. float_arr_get dst 2\n  let _ = print (show (to_int (s *. 8.0)))\n  0"]) "-13"
+  let t104 = run_test "f32_io_roundtrip" "main =\n  let p = cat [head args, \".f32\"]\n  let src = float_arr_new 3 0.0\n  let _ = float_arr_set src 0 1.5\n  let _ = float_arr_set src 1 (0.0 -. 3.25)\n  let _ = float_arr_set src 2 0.125\n  let _ = float_arr_to_f32_file p src 3\n  let dst = float_arr_new 3 0.0\n  let _ = float_arr_from_f32_file p dst 3\n  let s = float_arr_get dst 0 +. float_arr_get dst 1 +. float_arr_get dst 2\n  let _ = print (show (to_int (s *. 8.0)))\n  0" "-13"
   -- t106: runtime type-check promotion in float ops. When one operand is
   -- a float literal and the other is an int variable that isn't statically
   -- marked (because the function body contains floats → mark_int_params
@@ -7003,7 +7006,7 @@ run_tests _ =
   let t272 = driver_undefined_call 0
   -- t273: write_file names the path on stderr and returns 1 when its fopen fails (it returned 0
   -- and sent the bytes to fwrite(NULL) until 2026-10-30); a write that succeeds still returns 0.
-  let t273 = run_test "write_file_fopen_fails" (cat ["main =\n  let a = write_file \"/nonexistent_dir_rail_t273/x.txt\" \"hello\"\n  let _ = print a\n  let p = \"", sd, "/t273_ok.txt\"\n  let b = write_file p \"fine\"\n  let _ = print b\n  let _ = print (read_file p)\n  let _ = shell \"rm -f ", sd, "/t273_ok.txt\"\n  0"]) "rail: write_file: cannot open /nonexistent_dir_rail_t273/x.txt\n1\n0\nfine"
+  let t273 = run_test "write_file_fopen_fails" "main =\n  let a = write_file \"/nonexistent_dir_rail_t273/x.txt\" \"hello\"\n  let _ = print a\n  let p = cat [head args, \".ok\"]\n  let b = write_file p \"fine\"\n  let _ = print b\n  let _ = print (read_file p)\n  let _ = shell (cat [\"rm -f \", p])\n  0" "rail: write_file: cannot open /nonexistent_dir_rail_t273/x.txt\n1\n0\nfine"
   -- t274: `link "path.s"` carries that assembly into the program and `foreign` calls its label
   -- (link pragmas were parsed and dropped until 2026-11-04); a link no directory has is refused
   -- naming the path, and a "-l" link is still ignored
@@ -7070,7 +7073,7 @@ run_tests _ =
   -- could not reclaim it and the entropy beacon leaked 384 KB a frame. The fix (route it through
   -- _rail_chained_malloc) was lost twice, in May and again after July, so it is pinned here:
   -- 600 write+read rounds leak 460,800 KB of address space without it and none with it.
-  let t253 = run_test "f32_staging_buffer_freed" (cat ["vsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n src dst =\n  if i >= n then 0\n  else\n    let m = arena_mark 0\n    let _ = float_arr_to_f32_file \"", sd, "/t253_f32.bin\" src 98304\n    let _ = float_arr_from_f32_file \"", sd, "/t253_f32.bin\" dst 98304\n    let _ = arena_reset m\n    spin (i + 1) n src dst\nmain =\n  let src = float_arr_new 98304 0.5\n  let dst = float_arr_new 98304 0.0\n  let a = vsz 0\n  let _ = spin 0 600 src dst\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (to_int (float_arr_get dst 98303 *. 2.0)))\n  0"]) "true\n1"
+  let t253 = run_test "f32_staging_buffer_freed" "f32_path u = cat [head args, \".f32\"]\nvsz u =\n  let s = shell \"/bin/ps -o vsz= -p $PPID | /usr/bin/tr -d ' '\"\n  parse_int (head (split \"\\n\" s))\nspin i n src dst =\n  if i >= n then 0\n  else\n    let m = arena_mark 0\n    let _ = float_arr_to_f32_file (f32_path 0) src 98304\n    let _ = float_arr_from_f32_file (f32_path 0) dst 98304\n    let _ = arena_reset m\n    spin (i + 1) n src dst\nmain =\n  let src = float_arr_new 98304 0.5\n  let dst = float_arr_new 98304 0.0\n  let a = vsz 0\n  let _ = spin 0 600 src dst\n  let b = vsz 0\n  let _ = print (show (b - a < 65536))\n  let _ = print (show (to_int (float_arr_get dst 98303 *. 2.0)))\n  0" "true\n1"
   -- t254: a mark stack with more than 524,288 pending objects grows instead of dropping them.
   -- Each cell of a list of 600,000 two-element lists leaves its head pending, so the frontier
   -- passes the old cap; before the fix a collection at RAIL_ARENA_MB=16 cut the spine at cell
@@ -7317,7 +7320,7 @@ run_tests _ =
   let t384 = run_test "no_param_fn_made_once" "fresh = arr_new 4 0\nmain =\n  let a = fresh\n  let _ = arr_set a 0 7\n  let b = fresh\n  let _ = print (show (arr_get a 0 + arr_get b 0))\n  0\n" "7"
   -- t385: fwrite and fread answer in whole items as C's do, and a failed write is 0 (both answered
   -- in bytes, and a failed write its errno, until 2026-12-07)
-  let t385 = run_test "fwrite_fread_count_items" (cat ["foreign fopen path mode -> int\nforeign fclose fd -> int\nforeign fwrite buf size count fd -> int\nforeign fread buf size count fd -> int\nforeign malloc n -> ptr\nmain =\n  let p = \"", sd, "/t385_items.bin\"\n  let f = fopen p \"w\"\n  let w = fwrite \"abcdefg\" 2 3 f\n  let w1 = fwrite \"xyz\" 1 3 f\n  let _ = fclose f\n  let bad = fwrite \"ab\" 1 2 f\n  let g = fopen p \"r\"\n  let buf = malloc 64\n  let r = fread buf 2 8 g\n  let _ = fclose g\n  let _ = print (show w)\n  let _ = print (show w1)\n  let _ = print (show bad)\n  let _ = print (show r)\n  0\n"]) "3\n3\n0\n4"
+  let t385 = run_test "fwrite_fread_count_items" "foreign fopen path mode -> int\nforeign fclose fd -> int\nforeign fwrite buf size count fd -> int\nforeign fread buf size count fd -> int\nforeign malloc n -> ptr\nmain =\n  let p = cat [head args, \".bin\"]\n  let f = fopen p \"w\"\n  let w = fwrite \"abcdefg\" 2 3 f\n  let w1 = fwrite \"xyz\" 1 3 f\n  let _ = fclose f\n  let bad = fwrite \"ab\" 1 2 f\n  let g = fopen p \"r\"\n  let buf = malloc 64\n  let r = fread buf 2 8 g\n  let _ = fclose g\n  let _ = print (show w)\n  let _ = print (show w1)\n  let _ = print (show bad)\n  let _ = print (show r)\n  0\n" "3\n3\n0\n4"
   let t386 = driver_run_private_concurrent sd
   let t387 = driver_run_private_removed sd
   let t388 = driver_run_private_term sd
@@ -7627,7 +7630,7 @@ build_linux sd stem out asm_text =
     let _ = print (cat ["  as: ", as_cmd, " is not installed (aarch64-elf-binutils); nothing written"])
     1
   else if str_contains "as_rc=0;" as_out == false then
-    let _ = print (cat ["  as: FAILED (assembly kept at ", elf_s, ")\n", strip_trailing_ws as_out])
+    let _ = print (cat ["  as: FAILED (assembly kept at ", elf_s, ")\n", tool_output as_out])
     2
   else
   let _ = print "  as: OK"
@@ -7636,9 +7639,17 @@ build_linux sd stem out asm_text =
   if str_contains "ld_ok=1;" ld_out then
     let _ = print "  ld: OK"
     0
+  else if str_contains "_RAIL_UNDEFINED_IDENT_" ld_out then
+    -- the program names what nothing defines (said by the compile above): refused, as on macOS
+    let _ = print (cat [tool_output ld_out, "\n  ld: refused, undefined identifier(s); nothing written"])
+    1
   else
-    let _ = print (cat ["  ld: FAILED, ", out, " not written (assembly kept at ", elf_s, ")\n", strip_trailing_ws ld_out])
+    let _ = print (cat ["  ld: FAILED, ", out, " not written (assembly kept at ", elf_s, ")\n", tool_output ld_out])
     2
+
+-- A tool's output without the status line the shell appended (as_rc=, ld_ok=).
+tool_output out = strip_trailing_ws (join "\n" (filter not_status_line (split "\n" out)))
+not_status_line l = str_sub l 0 6 != "as_rc=" && str_sub l 0 6 != "ld_ok="
 
 gen_system_prompt =
   let grammar = read_file "grammar/rail.ebnf"
