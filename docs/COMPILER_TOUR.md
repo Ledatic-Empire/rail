@@ -96,9 +96,12 @@ Every file an import or a `link` line names is read through `pin_read` and nowhe
 `PinOff`, which `pprog_at` passes, is `read_file` behind one tag test; `PinCheck` holds the
 `[checksums]` of `./rail.toml` and refuses bytes whose `sha256_hex` is not the entry for the name
 as the line spells it; `PinRecord` collects them for `rail_native pin`. `pin_gate` reads
-`./rail.toml` once for each command that compiles a program, checks `[toolchain]` against the
-sha256 of `compiler_bin`, and is `PinOff` with no hash when neither section is there;
-`toml_section` is the section reader `rail pkg` shares.
+`./rail.toml` once for each command that compiles a program (`self`, `test` and `quick`
+included), checks `[toolchain]` against the sha256 of `compiler_exe` (the file the kernel runs, asked of
+/proc or lsof, not argv[0]), and is `PinOff` with no hash when neither table is there. A table
+is a header line as TOML spells it (`toml_header`: spaces, quotes, a comment after it; a comment
+that mentions one opens none), read by `toml_table`; `toml_section` is the stricter reader
+`rail pkg` keeps.
 
 The parser has two products. `pprog_at` is the program with positions: `pe` wraps every
 expression it parses in `NAt` (the position of its first token), and an imported function's
@@ -107,7 +110,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `pin_gate`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
 
 ## 3. Codegen support: names, literals, float classification
 
