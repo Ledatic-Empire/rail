@@ -1,9 +1,13 @@
-# Names that belong to their module: a design, not yet a decision
+# Names that belong to their module: a design, decided for approach 1a
 
 Status: **design only**. Nothing in this document is implemented. It states the problem as
 measured on master `07ed2b1` (2026-12-11), two approaches, what each breaks, a migration that
-keeps the suite green at every step, and what each costs in the self-hosting compiler. The
-choice between them, and whether to do either, is open.
+keeps the suite green at every step, and what each costs in the self-hosting compiler.
+
+Decided 2026-12-12 by the owner: **approach 1a** (section 4), module-local names with everything
+exported when a file has no `export` line, built after the interim guard of section 3. The guard
+is on branch `usability/b-diagnostics`. Nothing of approach 1a is implemented yet; it is a branch
+of its own, after the guard merges.
 
 How the numbers were made: every count below was measured on that commit with the seed in the
 tree (`rail_native`, sha256 `b6ce8298...ddd82`), by compiling probe programs with a private
@@ -259,12 +263,14 @@ is rewritten once.
 | Seed rebuilds | 1 | about 3 | about 6 |
 | Reversible midway | yes | yes, at every step | yes until step 5 |
 
-## 7. What is not settled here
+## 7. What is settled, and what is not
 
-- **Which approach, or neither.** Approach 1 after the guard is the smaller change and can be
-  stopped at any step; approach 2 is approach 1 plus a spelling rule and a rewrite of every
-  program. They are not exclusive: 2 can follow 1.
-- **1a or 1b**: export everything by default, or nothing.
+- **Settled (2026-12-12): approach 1, after the guard, with 1a**, export everything by default.
+  Approach 1 is the smaller change and can be stopped at any step; approach 2 is approach 1 plus
+  a spelling rule and a rewrite of every program, and can still follow 1. If it ever does, the
+  names the compiler makes up must move off the '.' first: since `usability/d-fmt` they are
+  spelled with one (`f.grad_elt`, `.m3`) precisely because no program can write it, and `Q.name`
+  would make '.' writable.
 - **Builtins.** Whether a module's own definition should beat a builtin of the same name
   inside that module. Today a builtin name is refused at top level (t292) and the list grows.
 - **Direct-import-only visibility**, and when.
