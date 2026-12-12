@@ -97,11 +97,11 @@ All notable changes to Rail are documented here.
     before; none in the repository). Found here and not fixed: `_rail_length`
     (`runtime/arm64/list.s`) reads a one-byte string built at run time whose byte is a tab as a
     tagged string and answers 0 (`length (append "" "\t")`), which is why the delimiter test
-    does not call `length`. And `asm stdlib/https_strict.rail` depends on the output path's
-    length, before and after this change: of 110 lengths the seed before refused it with a
-    false type error at 8 in a row, the seed after dies with SIGSEGV at 8 in a row; a larger
-    arena (`RAIL_ARENA_MB=4000`) makes it pass; a layout-dependent memory defect tied to
-    collection, not root-caused here.
+    does not call `length`. `asm stdlib/https_strict.rail` used to depend on the output path's
+    length (on this change's first seed, a false type error or SIGSEGV at 8 lengths in a row of
+    110): that was the collector defect repaired in "The collector marks block starts only"
+    (under Fixed), and on this seed it compiles at every output-path length from 3 to 110 (exit 0
+    at all 108).
   - **Moved onto the pin, the collector and the compiler's own names** (2026-12-11, t487 to
     t490). The head `ast_flat` gives an application of an expression is `.expr` since the
     compiler's own names took a `.`, and `wide_errors` still compared with `_expr`: after the
