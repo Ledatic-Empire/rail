@@ -1,18 +1,27 @@
 -- tools/v5/demangle.rail -- the name a message prints for a function.
 --
 -- A function whose name two modules define is spelled <name>.mod<K> inside the compiler
--- (mod_resolve, tools/compile.rail, 2026-12-13): demangle gives the name without a final
--- `.mod<digits>`; any other name, a compiler-made one with a '.' included, comes back as it is.
--- It is here, and not in tools/ast.rail, because the linker (tools/v5/link_lib.rail) reports a
--- label defined twice by its function's name, and tools/v5 imports only stdlib and itself
--- (tools/verify/stdlib_alone.rail); tools/ast.rail imports it for every other pass.
-demangle s = if str_contains ".mod" s then demangle_go s (length s - 1) else s
--- i walks back over the digits that end s; at the first other character, s ends in .mod<digits>
--- only if that character closes a ".mod" and a digit came after it
-demangle_go s i =
-  if i < 0 then s
+-- (mod_resolve, tools/compile.rail, 2026-12-13), and a name the compiler derives from it carries
+-- that spelling inside (g.mod0__grad, f.mod2.grad_elt). No name a program writes has a '.', so
+-- every `.mod<digits>` in a name was put there by the resolver: demangle takes each one out
+-- (g__grad, f.grad_elt) and leaves every other part, a compiler-made '.' included (`.mod` with no
+-- digit after it is such a part). It is here, and not in tools/ast.rail, because the linker
+-- (tools/v5/link_lib.rail) reports a label defined twice by its function's name, and tools/v5
+-- imports only stdlib and itself (tools/verify/stdlib_alone.rail); tools/ast.rail imports it for
+-- every other pass.
+demangle s = if str_contains ".mod" s then demangle_from s 0 else s
+-- i: where in s to look for the next ".mod"
+demangle_from s i =
+  let k = str_find ".mod" (str_sub s i (length s - i))
+  if k < 0 then s
   else
-    let c = char_to_int (str_sub s i 1)
-    if c >= 48 && c <= 57 then demangle_go s (i - 1)
-    else if i < length s - 1 && i >= 3 && str_sub s (i - 3) 4 == ".mod" then str_sub s 0 (i - 3)
-    else s
+    let p = i + k
+    let e = demangle_digits s (p + 4)
+    if e > p + 4 then demangle_from (cat [str_sub s 0 p, str_sub s e (length s - e)]) p
+    else demangle_from s (p + 4)
+-- the place of the first character at or after j that is not a digit
+demangle_digits s j =
+  if j >= length s then j
+  else
+    let c = char_to_int (str_sub s j 1)
+    if c >= 48 && c <= 57 then demangle_digits s (j + 1) else j

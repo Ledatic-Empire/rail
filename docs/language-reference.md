@@ -571,10 +571,13 @@ Each file is a module, and a function belongs to the file that defines it (since
   error that names both lines; the same definition written twice is one.
 - A name used in a file means that file's own definition, if it has one. If it has none, the
   name means the definition in the files it imports, directly or through their imports, when
-  exactly one of them defines it. When two of them do, the use is a compile error at its line
-  and column that names both files: define your own, or import only one of them. When the file
-  imports none of the files that define it and two files elsewhere in the program do, the use
-  is an error too: import the one you mean.
+  exactly one of them defines it. When two of them do, the use is a compile error that names
+  both files: define your own, or import only one of them. When the file imports none of the
+  files that define it and two files elsewhere in the program do, the use is an error too:
+  define your own, or import the one you mean. Such an error is said once per function, at the
+  expression the use sits in: its line and column are where the innermost expression that
+  carries a position starts (as for a type error), so `map helper [1, 2]` is reported at `map`,
+  `1 + helper x` at the `1`, and a use on a continuation line at the line its expression starts.
 - A name defined once in the whole program is seen from every file, as before, the files that
   do not import the one defining it included.
 
@@ -587,11 +590,14 @@ What stays one space for the whole program: types and constructors (a constructo
 define differently is a compile error that names both), builtin names (refused as top-level
 names), foreign functions (a C symbol keeps its name; a function another file defines under the
 same name is that file's own) and the `main` of the file you compile (an imported file's `main`
-is that file's own). A function marked `#grad`, and a name the code the compiler generates calls
-by its spelling (`sha256_hex`, `unauth`, `auth_make`, and the `float_arr_map`,
-`float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and
-`float_outer` that `#grad` uses), needs one definition: two are a compile error that names both
-files. There is no `export` list yet: everything a file defines is visible to the files that
+is that file's own). Three kinds of name need one definition, because code the compiler
+generates refers to them by their spelling; two are a compile error that names both files: a
+function marked `#grad` (its derivative is named after it), a function one of whose
+definitions walks an authenticated type (its prover and verifier are named after it,
+`<name>__prove` and `<name>__verify`), and the names that code calls or recognizes
+(`sha256_hex`, `unauth`, `auth_make`, and the `float_arr_map`, `float_arr_map2`,
+`float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and `float_outer` that `#grad`
+uses). There is no `export` list yet: everything a file defines is visible to the files that
 import it.
 
 ### Qualified Imports

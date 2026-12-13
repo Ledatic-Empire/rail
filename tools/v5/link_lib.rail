@@ -241,6 +241,8 @@ lk_fn_of n textlabels =
   else ""
 lk_in x xs = if xs == [] then false else if head xs == x then true else lk_in x (tail xs)
 
+-- the names as the program spells them (demangle)
+lk_demangle_all ns = if ns == [] then [] else cons (demangle (head ns)) (lk_demangle_all (tail ns))
 -- The names behind the compiler's `_RAIL_UNDEFINED_IDENT.<name>` markers, in order.
 lk_undefined_idents imports acc =
   if imports == [] then reverse acc
@@ -904,7 +906,7 @@ lk_link_file_via hex_path src_path out_path =
   -- fail in dyld at launch, so it is refused by name before the layout.
   let undef = lk_undefined_idents imports []
   if undef != [] then
-    let _ = print (cat ["  link: refused, undefined identifier(s): ", join ", " undef])
+    let _ = print (cat ["  link: refused, undefined identifier(s): ", join ", " (lk_demangle_all undef)])
     0 - 1
   else
   -- A label defined twice is refused by name (2026-12-11): the lookup took the newest, so a

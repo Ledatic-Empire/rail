@@ -1,7 +1,8 @@
 # Names that belong to their module: a design, decided for approach 1a
 
 Status: **approach 1a is implemented for function names** (branch `usability/f-module-names`,
-2026-12-13; tests t491 to t499, t270, t470, t471 and t473 rewritten). Types, constructors and
+2026-12-13; tests t491 to t499 and, after the review, t500 to t514; t270, t470, t471 and t473
+rewritten). Types, constructors and
 `export` are not: section 8 says what was built, how it differs from section 4, and what is
 open. Sections 1 to 7 are the design as written on 2026-12-12: the problem as measured on master
 `07ed2b1` (2026-12-11), two approaches, what each breaks, a migration that keeps the suite green
@@ -302,24 +303,32 @@ resolver (`mod_resolve`, `docs/COMPILER_TOUR.md` section 2).
 - **A file is a module for its function names.** One file under two spellings is one module
   (its device and inode). A use means its own module's definition, else the one the modules it
   imports (directly or through theirs) bring when exactly one does; a use two of them could
-  mean, or one in a module that imports none of two definitions, is an error at its line and
-  column that names both files. A name with one definition is seen everywhere, as before. One
-  text in two modules is one definition unless its body uses a name that needs a module's view;
-  then each module keeps its own copy.
+  mean, or one in a module that imports none of two definitions, is an error that names both
+  files, said once per function at the expression it sits in (the start of the innermost
+  expression that carries a position, the type gate's granularity: `map helper [1, 2]` is
+  reported at `map`). A name with one definition is seen everywhere, as before. One text in two
+  modules is one definition unless its body uses a name that needs a module's view; then each
+  module keeps its own copy. Whether a body uses such a name is asked of the walk that rewrites
+  it (`mod_rw`), so the two cannot disagree on scope.
 - **Rename only on a clash** replaces "a unique internal string for every name". Only the
   definitions of a name that two modules define differently (and of a text whose body uses such
   a name) are renamed, to `<name>.mod<K>`, K the module's place in the order of first
-  declaration; `.` is in no name a program writes, and `demangle` (`tools/v5/demangle.rail`) takes it
-  off in every message. A program with no such name is not changed at all: no shell call, the
+  declaration; `.` is in no name a program writes, and `demangle` (`tools/v5/demangle.rail`)
+  takes every `.mod<digits>` out of a name in a message, a name derived from a renamed one
+  (`g.mod0__grad`) included. The one place that prints the internal spelling on purpose is the
+  linker's report of a linked file that defines the label of a renamed function: that label is
+  what the file defines. A program with no such name is not changed at all: no shell call, the
   same bytes and the same messages as before (the corpus comparison in CHANGELOG.md).
 - **Never renamed:** the compiled file's `main` (an import's `main` is its own), foreign
   names (C symbols; a function another module defines under one is that module's own), builtin
   names (refused at top level, t292), locals (a parameter, a `let`, a lambda's parameter, a
   match arm's name shadow a renamed name exactly where code generation lets them).
-- **Refused, naming the files:** a `#grad` target, and a name code the compiler generates calls
-  or reads by its spelling (`sha256_hex`, `unauth`, `auth_make`, `float_arr_map`,
-  `float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t`,
-  `float_outer`), when two modules define it.
+- **Refused, naming the files**, when two modules define it, because code the compiler
+  generates refers to it by its spelling: a `#grad` target (its derivative is named after it);
+  a function one of whose definitions walks an authenticated type (its `__prove` and `__verify`
+  clones are named after it); and a name that code calls or recognizes (`sha256_hex`, `unauth`,
+  `auth_make`, `float_arr_map`, `float_arr_map2`, `float_arr_sum`, `float_dot`,
+  `float_mat_vec`, `float_mat_vec_t`, `float_outer`).
 - **Unchanged:** types and constructors (the guard's rule), `import ... as M` and the `_` rule
   (t60, t72), the runtime-label refusal (t481), import cycles (they still hang the parser).
 - **Step 2 was not needed.** Under the rule that a name with one definition is seen everywhere,
@@ -335,6 +344,9 @@ resolver (`mod_resolve`, `docs/COMPILER_TOUR.md` section 2).
   (`getenv x = 0`) links, and the binary dies (exit 139). A prefix ends both. Also open: a
   function named like a runtime label that two modules define is renamed and so escapes the
   runtime-label refusal (measured: `str_unwrap` in a program and in its import compiles and
-  each call reaches its own, while one `str_unwrap` alone is refused at link), and the `__prove` and `__verify` clones of
-  an authenticated traversal are named after a function and are not checked against a renamed
-  one.
+  each call reaches its own, while one `str_unwrap` alone is refused at link). The place of a
+  use that cannot be resolved is the expression's, not the name's: the parser gives a position
+  to an expression it enters through `pe`, not to a name inside one; a finer place is a change
+  to the parser.
+- **The review** (two reviewers on `23c52e2`, then one commit of fixes): the findings, what was
+  done about each and the mutation table are in the CHANGELOG entry.
