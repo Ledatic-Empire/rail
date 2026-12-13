@@ -836,6 +836,7 @@ filter_exports_ast decls =
     else cons d (filter_exports_ast (tail decls))
 ast_private_fn d = match d
   | DFn nm ps b -> str_starts_with "_" nm
+  | DCopy x -> ast_private_fn x
   | _ -> false
 
 -- A parse error inside an imported file carries a token count of THAT file, which the
@@ -853,6 +854,7 @@ relocate_import_errs decls path positions ntoks p_outer =
     match d
     | DErr m p -> cons (DErr (reloc_msg m p path positions ntoks) p_outer) rest
     | DFn n ps b -> if nd_has_err b then cons (DFn n ps (reloc_errs b (path, positions, ntoks, p_outer))) rest else cons d rest
+    | DCopy x -> cons (DCopy (head (relocate_import_errs [x] path positions ntoks p_outer))) rest
     | _ -> cons d rest
 reloc_msg m p path positions ntoks =
   let rem = str_to_int p
@@ -909,6 +911,7 @@ prefix_decls_ast pfx decls =
   else cons (ast_prefix_fn pfx (head decls)) (prefix_decls_ast pfx (tail decls))
 ast_prefix_fn pfx d = match d
   | DFn nm ps b -> DFn (append pfx nm) ps b
+  | DCopy x -> DCopy (ast_prefix_fn pfx x)
   | _ -> d
 
 pdcl ts =
@@ -1218,11 +1221,23 @@ import_after_as r2 =
     r4
   else r2
 
--- pprog_at: the program with positions (NAt, NSrc), for the type gate. pprog_ast: the same
--- program with them stripped, which is what every other pass reads. pprog_pin: pprog_at with
--- the pin every imported file's bytes go through (pin_read); pprog_at reads them unpinned.
+-- An import line that found its file: the line itself (DImport, the file read and, once at_src_decls
+-- stamps it, the file the line is in), then the import's declarations ahead of the rest of the
+-- program, each function named M_<name> when the line ends `as M`.
+import_line path imp_decls r2 pin =
+  let r3 = sn r2
+  if ct r3 == "id" && cv r3 == "as" then
+    let (qname, r4) = xp "id" (ad r3)
+    cons (DImport path "") (import_merge (prefix_decls_ast (append qname "_") imp_decls) (pprog_pin r4 pin))
+  else cons (DImport path "") (import_merge imp_decls (pprog_pin r2 pin))
+
+-- pprog_at: the program with positions (NAt, NSrc), for the type gate, through the resolver
+-- (mod_decls). pprog_ast: the same program with them stripped, which is what every other pass
+-- reads. pprog_pin: the parser itself, with the pin every imported file's bytes go through
+-- (pin_read; pprog_at reads them unpinned); what it returns still holds the import lines
+-- (DImport) and the merge's copies (DCopy), so every caller hands it to mod_resolve first.
 pprog_ast ts = at_strip_decls (pprog_at ts)
-pprog_at ts = pprog_pin ts PinOff
+pprog_at ts = mod_decls (pprog_pin ts PinOff)
 pprog_pin ts pin =
   let ts2 = sn ts
   if ct ts2 == "eof" then []
@@ -1233,7 +1248,7 @@ pprog_pin ts pin =
       append gen_decls (pprog_pin r pin)
     else if cv ts2 == "grad" then
       let (gnm, r) = xp "id" (ad ts2)
-      cons (DGradMark gnm) (pprog_pin r pin)
+      cons (DGradMark gnm "") (pprog_pin r pin)
     else pprog_pin (ad ts2) pin
   else if ct ts2 == "kw" then
     if cv ts2 == "import" then
@@ -1252,15 +1267,7 @@ pprog_pin ts pin =
           else
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
           let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_pin imp_toks pin)) path imp_pos (length imp_toks) (show (length r2)))
-          -- Check for "as Name" qualifier
-          let r3 = sn r2
-          if ct r3 == "id" then
-            if cv r3 == "as" then
-              let (qname, r4) = xp "id" (ad r3)
-              let prefixed = prefix_decls_ast (append qname "_") imp_decls
-              import_merge prefixed (pprog_pin r4 pin)
-            else import_merge imp_decls (pprog_pin r2 pin)
-          else import_merge imp_decls (pprog_pin r2 pin)
+          import_line path imp_decls r2 pin
       else if ct (sn r) == "id" then
         -- Bare: import math | import math as M. A module found nowhere is a compile error, as a
         -- quoted import is (until 2026-12-11 a line was printed and the program compiled without it).
@@ -1273,15 +1280,7 @@ pprog_pin ts pin =
           else
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
           let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_pin imp_toks pin)) path imp_pos (length imp_toks) (show (length r2)))
-          -- Check for "as Name" qualifier
-          let r3 = sn r2
-          if ct r3 == "id" then
-            if cv r3 == "as" then
-              let (qname, r4) = xp "id" (ad r3)
-              let prefixed = prefix_decls_ast (append qname "_") imp_decls
-              import_merge prefixed (pprog_pin r4 pin)
-            else import_merge imp_decls (pprog_pin r2 pin)
-          else import_merge imp_decls (pprog_pin r2 pin)
+          import_line path imp_decls r2 pin
       else pprog_pin r pin
     else if cv ts2 == "link" then
       -- link "path.s": the program carries that assembly (2026-11-04). The file is read like a
@@ -1307,10 +1306,13 @@ pprog_pin ts pin =
     else cons d (pprog_pin r pin)
 
 -- An import's declarations go ahead of the rest of the program, minus any later declaration
--- identical to one of them: a library imported along two paths (a diamond) is defined once.
--- Until 2026-09-23 it was defined twice and the build failed on duplicate labels, so libraries
--- relied on their importer for the types they match on. A different declaration under the same
--- name is kept, so a real conflict still fails.
+-- identical to one of them from the same file: a library imported along two paths (a diamond)
+-- is defined once. Until 2026-09-23 it was defined twice and the build failed on duplicate
+-- labels, so libraries relied on their importer for the types they match on. The same text from
+-- another file (decl_origin: the program's own, another module, another spelling of one) is kept
+-- as a DCopy for the resolver to judge (2026-12-13; until then it was dropped here, as
+-- mod_resolve now does). A different declaration under the same name is kept, so a real
+-- conflict still fails.
 import_merge first rest = append first (drop_dup_decls rest (decl_index first (arr_new asm_nbuckets [])))
 decl_index ds idx =
   if ds == [] then idx
@@ -1324,8 +1326,32 @@ drop_dup_decls ds idx =
   else
     let d = head ds
     let n = decl_nm d
-    if n != "" && decl_dup_in d n (arr_get idx (asm_hash_str n)) then drop_dup_decls (tail ds) idx
+    let twin = if n == "" then 0 else decl_twin d n (decl_origin d) "" (arr_get idx (asm_hash_str n)) 0
+    if twin == 1 then drop_dup_decls (tail ds) idx
+    else if twin == 2 then cons (DCopy d) (drop_dup_decls (tail ds) idx)
     else cons d (drop_dup_decls (tail ds) idx)
+-- 1 when the bucket holds a declaration identical to d from d's own file (the same one, met
+-- again), 2 when the identical ones are all from other files, 0 when none is identical; k is
+-- d's decl_key once a name has matched
+decl_twin d n src k bucket found =
+  if bucket == [] then found
+  else
+    let e = head bucket
+    if decl_nm e != n then decl_twin d n src k (tail bucket) found
+    else
+      let k2 = if k == "" then decl_key d else k
+      if decl_key e != k2 then decl_twin d n src k2 (tail bucket) found
+      else if decl_origin e == src then 1
+      else decl_twin d n src k2 (tail bucket) 2
+-- the file a declaration came from as the parser wrote it ("" for the program's own and for a
+-- `link`, which names its file in its name)
+decl_origin d = match d
+  | DFn n ps b -> dup_fn_file b ""
+  | DType n vs f -> f
+  | DForeign n a r f -> f
+  | DGradMark g f -> f
+  | DImport p f -> f
+  | _ -> ""
 decl_dup_in d n bucket =
   if bucket == [] then false
   else if decl_nm (head bucket) == n && decl_key (head bucket) == decl_key d then true
@@ -1336,24 +1362,49 @@ decl_dup_in d n bucket =
 -- hex_digit replaced the one stdlib/bytes.rail gives sha256). Until a name belongs to
 -- its module, a function, value, foreign function, constructor or type that two declarations
 -- define differently is an error that names both places, wherever the two come from: the
--- program, an import, two imports (and a constructor written twice in one type). Two identical declarations are one definition (import_merge drops the
+-- program, an import, two imports (and a constructor written twice in one type). Two identical declarations are one definition (mod_resolve drops the
 -- second where they meet across an import, a diamond or the `cat` idiom, and dedup_decls
 -- anywhere else). This replaced warn_shadowed, a WARNING that read definitions off the main
 -- file's text, so `n= 7` and a collision between two imports were never seen. dup_defs reads
--- the declarations as parsed (an imported function's body carries its file in NSrc, a type or
--- a foreign declaration in its last field) and returns the number of names refused; keys are
--- computed only when two declarations share a name. A function's line is where its body starts.
-dup_defs wdecls fname = dup_defs_go wdecls fname (arr_new asm_nbuckets []) 0
-dup_defs_go ds fname idx n =
+-- the declarations as parsed and resolved (an imported function's body carries its file in
+-- NSrc, a type or a foreign declaration in its last field) and returns the number of names
+-- refused; keys are computed only when two declarations share a name. A function's line is
+-- where its body starts. Since 2026-12-13 the resolver judges a function or foreign declaration
+-- against the others of its name and hands its verdict here as flags, (position in wdecls,
+-- message) in order, each said in its place in the program as before; types and constructors,
+-- and a function named like a constructor defined before it, are judged here.
+dup_defs wdecls flags fname = dup_defs_go wdecls flags fname (arr_new asm_nbuckets []) 0 0
+dup_defs_go ds flags fname idx i n =
   if ds == [] then n
-  else dup_defs_go (tail ds) fname idx (n + dup_def (head ds) fname idx)
-dup_def d fname idx = match d
-  | DFn nm ps b -> dup_enter nm nm d (dup_fn_file b fname) (at_pos b / 4096) "" idx
-  | DForeign nm a r f -> dup_enter nm nm d (dup_file f fname) 0 "as a foreign function " idx
+  else
+    let here = if flags == [] then "" else let (j, m) = head flags in if j == i then m else ""
+    let k = dup_def (head ds) here fname idx
+    dup_defs_go (tail ds) (if here == "" then flags else tail flags) fname idx (i + 1) (n + k)
+dup_def d here fname idx = match d
+  | DFn nm ps b -> dup_fn here nm d (dup_fn_file b fname) (at_pos b / 4096) "" idx
+  | DForeign nm a r f -> dup_fn here nm d (dup_file f fname) 0 "as a foreign function " idx
   | DType tn vs f ->
     let file = dup_file f fname
     dup_enter (cat [" type ", tn]) tn d file 0 "as a type " idx + dup_ctors vs d file tn idx
   | _ -> 0
+-- a function or a foreign declaration: here is the resolver's message for it, or ""; the first
+-- definition of its name is entered, for a constructor defined after it, and a constructor
+-- defined before it is judged here (the two are never the same declaration)
+dup_fn here nm d file ln what idx =
+  let b = asm_hash_str nm
+  let bucket = arr_get idx b
+  let same = dup_named nm bucket
+  if same == [] then
+    let _ = arr_set idx b (cons (nm, d, file, ln, what) bucket)
+    0
+  else
+    let (_, d0, file0, ln0, what0) = head same
+    if dup_is_type d0 then let _ = print (dup_msg nm file ln what file0 ln0 what0) in 1
+    else if here == "" then 0
+    else let _ = print here in 1
+dup_is_type d = match d
+  | DType n vs f -> true
+  | _ -> false
 -- a type's name is kept apart from the constructors (`type W = | W int` is one type), and a
 -- constructor written twice in one type is refused here: both copies are one declaration
 dup_ctors vs d file tn idx =
@@ -1382,9 +1433,12 @@ dup_enter key nm d file ln what idx =
   else if dup_identical (decl_key d) same then 0
   else
     let (_, d0, file0, ln0, what0) = head same
-    let why = if file == file0 then "" else " (a program that wants its own version of an imported name must not import the other)"
-    let _ = print (cat [dup_at file ln, ": error: '", nm, "' is defined twice, differently: ", what, "here and ", what0, "at ", dup_at file0 ln0, "; rename one of them", why])
+    let _ = print (dup_msg nm file ln what file0 ln0 what0)
     1
+-- the refusal of a name defined twice: where and as what the later definition is, then the earlier
+dup_msg nm file ln what file0 ln0 what0 =
+  let why = if file == file0 then "" else " (a program that wants its own version of an imported name must not import the other)"
+  cat [dup_at file ln, ": error: '", nm, "' is defined twice, differently: ", what, "here and ", what0, "at ", dup_at file0 ln0, "; rename one of them", why]
 dup_named nm bucket =
   if bucket == [] then []
   else
@@ -1415,22 +1469,72 @@ dedup_go ds idx =
         let _ = arr_set idx b (cons d bucket)
         cons d (dedup_go (tail ds) idx)
 
--- the name a declaration defines ("" for a parse error, which is never merged away)
+-- The resolver (2026-12-13; module-local names, docs/NAMESPACES_DESIGN.md, approach 1a). It
+-- reads the program as parsed, at every entry point, before any other pass, and returns it with
+-- the guard's verdicts on functions: (declarations, flags). It consumes the import lines
+-- (DImport) and the merge's copies (DCopy: the same text under the same name from another file,
+-- dropped here as import_merge dropped them until now, the first copy kept where it stands), so
+-- no later pass sees either. Each function and foreign declaration is judged against the first
+-- of its name: one that differs is the guard's error (dup_msg), said by dup_defs in its place in
+-- the program, as a flag (its position in the returned list, the message); an identical one is
+-- left to dedup_decls, as before. Types and constructors are dup_defs' alone. Nothing is renamed
+-- yet, and nothing here calls the shell: the names are still one flat space.
+mod_resolve ds fname = mod_go ds fname (arr_new asm_nbuckets []) 0
+mod_go ds fname idx i =
+  if ds == [] then ([], [])
+  else
+    let d = head ds
+    if mod_consumed d then mod_go (tail ds) fname idx i
+    else
+      let msg = mod_judge d fname idx
+      let (rest, flags) = mod_go (tail ds) fname idx (i + 1)
+      (cons d rest, if msg == "" then flags else cons (i, msg) flags)
+mod_consumed d = match d
+  | DImport p f -> true
+  | DCopy x -> true
+  | _ -> false
+mod_judge d fname idx = match d
+  | DFn nm ps b -> mod_enter nm d (dup_fn_file b fname) (at_pos b / 4096) "" idx
+  | DForeign nm a r f -> mod_enter nm d (dup_file f fname) 0 "as a foreign function " idx
+  | _ -> ""
+-- "" for the first definition of nm (entered) and for one identical to it, the guard's
+-- message otherwise
+mod_enter nm d file ln what idx =
+  let b = asm_hash_str nm
+  let bucket = arr_get idx b
+  let same = dup_named nm bucket
+  if same == [] then
+    let _ = arr_set idx b (cons (nm, d, file, ln, what) bucket)
+    ""
+  else if dup_identical (decl_key d) same then ""
+  else
+    let (_, d0, file0, ln0, what0) = head same
+    dup_msg nm file ln what file0 ln0 what0
+-- the declarations alone, for a caller that runs no duplicate check (types, infer, parse-check)
+mod_decls ds = let (out, flags) = mod_resolve ds "" in out
+
+-- the name a declaration defines ("" for a parse error, an import line and a merge's copy, which
+-- are never merged away)
 decl_nm d = match d
   | DFn n ps b -> n
   | DType n vs f -> n
   | DForeign n a r f -> n
   | DLink l s -> cat ["#link:", l]
-  | DGradMark g -> cat ["#grad:", g]
+  | DGradMark g f -> cat ["#grad:", g]
   | DErr m p -> ""
--- a string two declarations share only when they are the same declaration
+  | DImport p f -> ""
+  | DCopy x -> ""
+-- a string two declarations share only when they are the same declaration (where it came from
+-- is not part of it: decl_origin)
 decl_key d = match d
   | DFn n ps b -> cat ["F", n, "(", join " " ps, ")", ast_key b]
   | DType n vs f -> cat ["T", n, variants_key vs]
   | DForeign n a r f -> cat ["X", n, "/", show a, "/", r]
   | DLink l s -> cat ["L", l]
-  | DGradMark g -> cat ["G", g]
+  | DGradMark g f -> cat ["G", g]
   | DErr m p -> cat ["E", m, p]
+  | DImport p f -> cat ["I", p, "<", f]
+  | DCopy x -> cat ["C", decl_key x]
 variants_key vs = if vs == [] then "" else cat [variant_key (head vs), ";", variants_key (tail vs)]
 variant_key v = match v
   | Variant c idx ar mask fs -> cat [c, "/", show idx, "/", show ar, "/", join "," (ints_str mask), "/", fields_key fs]
@@ -3634,8 +3738,11 @@ get_arities_decl d base rest = match d
   | DForeign nm arity ret f -> cons (nm, (if ret == "str" then 2000 else if ret == "float" then 3000 else if ret == "ptr" then 4000 else 1000) + arity) rest
   | DFn nm ps b -> cons (nm, length ps) rest
   | DLink l s -> cons (l, 0) rest
-  | DGradMark g -> cons (g, 0) rest
+  | DGradMark g f -> cons (g, 0) rest
   | DErr m p -> cons (m, length p) rest
+  -- the resolver consumes these before any pass that asks
+  | DImport p f -> rest
+  | DCopy x -> rest
 
 ctor_arities variants base =
   if variants == [] then []
@@ -4362,7 +4469,7 @@ collect_grad_marks decls =
   if decls == [] then []
   else append (grad_mark_of (head decls)) (collect_grad_marks (tail decls))
 grad_mark_of d = match d
-  | DGradMark g -> [g]
+  | DGradMark g f -> [g]
   | _ -> []
 
 strip_grad_marks decls =
@@ -5801,21 +5908,23 @@ import "tools/runtime_arm64_data.rail"
 compile_program_with_file src fname pin =
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let wdecls = pprog_pin toks pin
+  let (wdecls, dflags) = mod_resolve (pprog_pin toks pin) fname
   let decls = inject_grad_fns (at_strip_decls wdecls)
   let errs = ce_decls decls
   let nerrs = report_errors errs positions ntoks fname + int_literals_out_of_range toks positions fname 0 + float_builtin_redefined decls fname + builtin_redefined decls fname
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
     ""
-  else compile_checked (inject_auth_fns decls) wdecls fname pin
+  else compile_checked (inject_auth_fns decls) wdecls dflags fname pin
 
 -- parse_float is tools/decimal64.rail compiled into the program that calls it (Tier 3, step 8,
 -- the run-time half, 2026-10-22). The compiler carries that file's text in the generated
 -- tools/decimal64_src.rail and adds its declarations ahead of a program that names parse_float
 -- and lacks d64_parse_float, the way an import's declarations are added (import_merge: the
 -- program's own later definitions of a d64_ name are dropped, as with any import); the
--- builtin's code then calls _d64_parse_float. A program that never parses gets nothing.
+-- builtin's code then calls _d64_parse_float. A program that never parses gets nothing. That
+-- merge makes no DCopy, which nothing after the resolver would consume: the file defines only
+-- functions, and both sides' functions are stripped of their files ("" on each).
 inject_parse_float decls =
   if decls_use_name "parse_float" decls == false then decls
   else if decls_have_fn "d64_parse_float" decls then decls
@@ -5868,8 +5977,8 @@ dyn_erase_decl d = match d
   | DFn n ps b -> if is_in "dyn" (arity_binders b ps) then d else if uses_var b "dyn" then DFn n ps (dyn_erase b) else d
   | _ -> d
 
-compile_checked decls0 wdecls fname pin =
-  let dup_errs = dup_defs wdecls fname
+compile_checked decls0 wdecls dflags fname pin =
+  let dup_errs = dup_defs wdecls dflags fname
   if dup_errs > 0 then
     let _ = print (cat [show dup_errs, " duplicate definition(s) -- a name is defined once"])
     ""
@@ -6145,9 +6254,9 @@ wide_app node scope fx =
 -- first hooked into this function only and never ran for `rail_native file`).
 compile_program src =
   let toks = tokenize src
-  let wdecls = pprog_at toks
+  let (wdecls, dflags) = mod_resolve (pprog_pin toks PinOff) "input"
   let decls = inject_grad_fns (at_strip_decls wdecls)
-  compile_checked (inject_auth_fns decls) wdecls "input" PinOff
+  compile_checked (inject_auth_fns decls) wdecls dflags "input" PinOff
 
 -- BUILD: assemble, link and sign, in process.
 --
@@ -10052,7 +10161,7 @@ pin_walk files pin =
 
 pin_program src path pin =
   let (toks, positions) = tokenize_with_pos src
-  let decls = at_strip_decls (pprog_pin toks pin)
+  let decls = at_strip_decls (mod_decls (pprog_pin toks pin))
   let nerrs = report_errors (ce_decls decls) positions (length toks) path
   if nerrs > 0 then 1
   else
@@ -11036,10 +11145,10 @@ compile_x86 prefix path =
   let _ = print (cat ["Compiling ", path, " → x86_64 (", show (length src), " chars)..."])
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let wdecls = pprog_pin toks pin
+  let (wdecls, dflags) = mod_resolve (pprog_pin toks pin) path
   let decls = at_strip_decls wdecls
   let errs = ce_decls decls
-  let nerrs0 = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path + dup_defs wdecls path
+  let nerrs0 = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path + dup_defs wdecls dflags path
   let nerrs = if nerrs0 > 0 then nerrs0 else type_gate wdecls path
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])

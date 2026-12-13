@@ -32,15 +32,21 @@ type Node =
 type Arm = | Arm str [str] Node Guard
 type Guard = | NoGuard | Guard Node
 
--- a type and a foreign declaration carry the file an import brought them from ("" for the
--- program's own), as an imported function's body carries NSrc; the duplicate check names it
+-- a type, a foreign declaration and a `#grad` mark carry the file an import brought them from
+-- ("" for the program's own), as an imported function's body carries NSrc; the duplicate check
+-- names it. Two exist only between the parser and the resolver (mod_resolve, which consumes
+-- them): DImport is an import line (the file it read, then the file the line is in, "" for the
+-- program's own), and DCopy a declaration the merge met again from another file, the same text
+-- under the same name (import_merge).
 type Decl =
   | DFn str [str] Node
   | DType str [Variant] str
   | DForeign str int str str
   | DLink str str
-  | DGradMark str
+  | DGradMark str str
   | DErr str str
+  | DImport str str
+  | DCopy Decl
 
 -- a constructor: name, index in its type, arity, auth mask, each field's declared type
 type Variant = | Variant str int int [int] [Field]
@@ -262,14 +268,17 @@ at_strip_decls ds = if ds == [] then [] else cons (at_strip_decl (head ds)) (at_
 at_strip_decl d = match d
   | DFn n ps b -> DFn n ps (at_strip b)
   | _ -> d
--- an imported file's functions carry its path at the root of their bodies, its types and
--- foreign declarations in their last field (one that already carries a path came through a
--- deeper import and keeps it)
+-- an imported file's functions carry its path at the root of their bodies, its types, foreign
+-- declarations, `#grad` marks and import lines in their last field (one that already carries a
+-- path came through a deeper import and keeps it)
 at_src_decls path ds = if ds == [] then [] else cons (at_src_decl path (head ds)) (at_src_decls path (tail ds))
 at_src_decl path d = match d
   | DFn n ps b -> DFn n ps (at_src_node path b)
   | DType n vs f -> if f == "" then DType n vs path else d
   | DForeign n a r f -> if f == "" then DForeign n a r path else d
+  | DGradMark g f -> if f == "" then DGradMark g path else d
+  | DImport p f -> if f == "" then DImport p path else d
+  | DCopy x -> DCopy (at_src_decl path x)
   | _ -> d
 at_src_node path b = match b
   | NSrc f x -> b

@@ -96,12 +96,21 @@ compiler started through PATH what `command -v` finds, its symbolic links follow
 compiler started by a path that is a link, beside the link's target (`link_target_try`, inside the
 lookup's own shell call, after a miss); one found nowhere is a compile error, and
 `import_after_as` skips its `as Name` as a found one's is skipped), their declarations merged
-ahead of the program's own by `import_merge`, which drops a declaration imported twice along
-two paths (a diamond) and keeps a genuinely different one. `dup_defs` refuses that conflict: a
+ahead of the program's own by `import_merge` (`import_line` puts a `DImport` marker, the file
+read and the file whose line it is, ahead of them), which drops a declaration imported twice
+along two paths (a diamond) and keeps a genuinely different one. The same text under the same
+name from another file (`decl_origin`) is kept as a `DCopy` for the resolver. `mod_resolve`
+reads the program as parsed at every entry point before any other pass (`pprog_at` and
+`mod_decls` for the callers that run no duplicate check): it consumes the markers and drops the
+copies, keeping the first where it stands, and judges every function and foreign declaration
+against the first of its name, handing `dup_defs` a flag (position, message) for each that
+differs. `dup_defs` says each flag in its place and refuses the rest of the conflicts itself: a
 function, value, foreign function, constructor or type that two declarations define differently
-is an error naming both files (an imported body carries its file in `NSrc`, a type or a foreign
-declaration in its last field), and `dedup_decls` keeps one of two identical declarations
-wherever they meet, so the assembler, which refuses a label defined twice, sees one.
+is an error naming both files (`dup_msg`; an imported body carries its file in `NSrc`, a type, a
+foreign declaration or a `#grad` mark in its last field), and `dedup_decls` keeps one of two
+identical declarations wherever they meet, so the assembler, which refuses a label defined
+twice, sees one. Names are still one flat space: the resolver renames nothing yet
+(`docs/NAMESPACES_DESIGN.md`).
 
 Every file an import or a `link` line names is read through `pin_read` and nowhere else
 (2026-12-11). `pprog_pin` threads a `Pin` to it through every import, nested ones included:
@@ -122,7 +131,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`, `dup_defs`, `dedup_decls`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `import_line`, `pprog_ast`, `pprog_at`, `import_merge`, `decl_origin`, `dup_defs`, `dup_msg`, `dedup_decls`, `mod_resolve`, `mod_decls`.
 
 ## 3. Codegen support: names, literals, float classification
 
