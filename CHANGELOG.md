@@ -456,6 +456,19 @@ All notable changes to Rail are documented here.
     (`runtime/arm64/syscall.s`) answered in bytes, so `fwrite b 2 3 f` was 6, and a failed write
     answered its errno. Both now return bytes / size, 0 on a failure or a size of 0, and a write
     is repeated until every byte is out. A caller with a size of 1 sees no change.
+- **CI keeps to five macOS jobs** (2026-12-11). Master's run of 2026-12-09 (07ed2b1) failed with
+  `neon` and `semantic` cancelled after 15 minutes without running a step: GitHub's annotation on
+  each says "The job was not acquired by Runner of type hosted even after multiple attempts", with
+  a notice that macOS arm64 runners were short of capacity. The checks did not time out; they never
+  started. The same commit had passed both jobs on its pull request that morning. The cause on our
+  side: the workflow asked for seven macOS jobs and the organization's plan (free) runs five at
+  once, so in every run two jobs waited for a second runner assignment (measured in three passing
+  runs of 12-06 and 12-09: five or six jobs start within four seconds, the rest only when one
+  finishes), and on 12-09 that second assignment never came. `neon` (13 s) is now the first step
+  of `numerics` and the `semantic` steps follow `examples`, so every macOS job is assigned in the
+  first wave. Every `run:` step of the old workflow is in the new one (compared line for line);
+  only the two jobs' own checkouts are gone. Not claimed: that GitHub always has capacity for five
+  jobs, or that two runs at once (a pull request and master) stay within five.
 
 ### Added
 - **One canonical form for Rail source: `rail_native fmt`** (2026-12-11). Tests t447 to t459,
