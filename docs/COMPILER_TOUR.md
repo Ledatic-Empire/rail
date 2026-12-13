@@ -111,8 +111,9 @@ bytes as before. Otherwise `mod_slow` takes over: each file gets its identity (`
 so one file under two spellings is one module) and its place in order (`mod_order`), the import
 lines give each module the modules it reaches (`mod_edges`, `mod_reach`, cycle-safe),
 `mod_infos` judges each name defined more than once (`mod_defs` judges a module's later
-definitions against its first, as `mod_go` does, and says each declaration once, a merge's
-copy of it aside; foreign declarations that differ are judged against each other only),
+definitions against its first, as `mod_go` does, and reads a module once: a second reading
+of its file under another spelling is passed over; foreign declarations that differ are
+judged against each other only),
 `mod_fix` finds the names that need a module's view (two different definitions, then one text
 whose body uses such a name, to a fixed point), `mod_classes` gives each definition of those
 its spelling (`<name>.mod<K>`; a foreign name and the compiled file's `main` keep theirs),

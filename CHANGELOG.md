@@ -155,10 +155,11 @@ All notable changes to Rail are documented here.
     mutants). What was found, and what was done:
     - The two paths judged a file's own duplicates differently: three definitions of `g` whose
       second and third texts are equal were two errors alone and one beside an unrelated clash
-      (the first round's once-per-text rule). `mod_defs` judges each declaration against the
-      first, as `mod_go` does, and says a declaration once (its module, line and text): t515
-      compiles 27 troubles of one file alone and beside a clash, in the program and in an
-      import, and wants the same lines; t503 holds the file reached under two spellings.
+      (the first round's once-per-text rule). `mod_defs` judges each declaration of a module
+      against its first, as `mod_go` does, and reads a module once (the rule the follow-up
+      below settled on): t515 compiles 29 troubles of one file alone and beside a clash, in the
+      program and in an import, and wants the same lines; t503 holds the file reached under two
+      spellings.
     - A refusal for generated code was made where none is generated: a function of the
       traversal's shape (`pick unauth t = match unauth t`) in a program with no authenticated
       type was refused with an untrue sentence, and the ten names in any program. Each refusal
@@ -186,13 +187,24 @@ All notable changes to Rail are documented here.
       reference): `import ... as M` and the `_` rule, a linked file that names a Rail
       function's label, the constructor-named function's one or two errors. "The `_` rule (t60,
       t72)" was a wrong citation: both test `import ... as`.
-    - Left as built: three foreign declarations of one name in one file, the second and third
-      the same text, are two errors alone and one beside a clash (a foreign declaration carries
-      no line, so the key cannot tell the third from a copy of the second).
+    - A follow-up, after the round (found by the round's builder and by a probe of the round):
+      a foreign declaration said twice was still judged differently by the two paths.
+      `foreign g x -> int`, `foreign g x y -> int` and the second again were two errors alone
+      and one beside a clash, and so were `g x = 2` and one foreign line twice. The round said
+      a declaration once by a key (its module, line and text), and a foreign declaration
+      carries no line, so the third was taken for the merge's copy of the second. The key is
+      gone. A module is read once: an entry that came through another spelling of the file
+      than the module's first is a second reading of the same file and is passed over, and
+      every declaration of the first reading is judged against the first, as `mod_go` judges
+      it, whether or not its text is another file's too. Tests first: t515's rows f122 and gff
+      failed on the round's compiler (500 of 501), and t503's fourth case on the key with its
+      copy test (a file's foreign line said twice that is also another file's line: one error
+      where the file alone gets two; 500 of 501).
     - Mutation proof (as in the first round): 25 mutants, 24 killed and one equivalent, the
       count each left in parentheses. The reviewer's five planted again: R07 and R08 (500,
-      t502), R12 and R16 (500, t517), R14 (500, t501). Per fix: the key without the line (499,
-      t503 and t515), no test of identity with the first (499, t508 and t515); the auth gate
+      t502), R12 and R16 (500, t517), R14 (500, t501). Per fix: the round's key without the
+      line (499, t503 and t515; the follow-up replaced the key, its own mutants are at the end),
+      no test of identity with the first (499, t508 and t515); the auth gate
       without its type test, without its `sha256_hex` test (499, t141 too), either gate not
       opening `DCopy`, the resolver's three auth names, seven float names or traversal refusal
       ungated, the resolver given both gates on (500 each, t516); the arm's body walked before
@@ -200,7 +212,12 @@ All notable changes to Rail are documented here.
       if's branch and the match's arms before the part the text has first (500 each, t504);
       the flat judgement over every definition, or without the function's own flags (500 each,
       t518); one once-key for every name (500, t504). The once-key of the first round
-      (`kind:name`), planted back, passes 501 of 501: equivalent, as above.
+      (`kind:name`), planted back, passes 501 of 501: equivalent, as above. The follow-up's
+      own four, each on the real suite with the source restored from git after: its first
+      version (the key kept, a declaration passed over only when it is a copy) with no copy
+      passed over and with every copy passed over (500 each, t503); the rule as built with a
+      second reading judged again (500, t503) and without its test of identity with the first
+      (499, t508 and t515).
   - **Measured.** At the first round of fixes: a program with no clash still compiled to the
     same bytes and text as at stage 1 (the stage-1 seed against that round's, the corpus below:
     1,350 of 1,350 the same,

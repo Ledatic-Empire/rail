@@ -1708,25 +1708,23 @@ mod_flat nm e0 es fname =
     else cons (j, mod_twice nm d d0 fname) rest
 -- the first entry of each module, and the guard's error for a later one of the same module that
 -- differs from it, as the guard (mod_go) judges it: each declaration against the first, one
--- identical to the first is one definition. A declaration is said once: seen holds (module, its
--- line as mod_place gives it, text) for the first entry and each one flagged, so the merge's copy
--- of a declaration (its file reached under two spellings) is not said again, a copy that
--- carries the only second text of its file is said, and a third definition whose text is the
--- second's is said too (its line is its own)
-mod_defs nm es fname defs flags = mod_defs_go nm es fname defs flags []
-mod_defs_go nm es fname defs flags seen =
+-- identical to the first is one definition. A module is read once: an entry that came through
+-- another spelling of the file than the module's first (decl_origin) is the merge's copy of a
+-- declaration already judged, a second reading of the same file, and is passed over. Every
+-- declaration of the first reading is judged, a copy included (a text that is another file's
+-- too is still this file's second definition), so a third definition whose text is the
+-- second's is said, and a foreign line said twice (it carries no line of its own)
+mod_defs nm es fname defs flags =
   if es == [] then (reverse defs, reverse flags)
   else
     let e = head es
     let (m, j, d, c) = e
-    let (file, ln, what) = mod_place d fname
-    let mk = cat [m, "\t", show ln, "\t", decl_key d]
     let mine = mod_def_in m defs
-    if mine == [] then mod_defs_go nm (tail es) fname (cons e defs) flags (cons mk seen)
+    if mine == [] then mod_defs nm (tail es) fname (cons e defs) flags
     else
       let (m0, j0, d0, c0) = head mine
-      if decl_key d == decl_key d0 || fv_has mk seen then mod_defs_go nm (tail es) fname defs flags seen
-      else mod_defs_go nm (tail es) fname defs (cons (j, mod_twice nm d d0 fname) flags) (cons mk seen)
+      if decl_key d == decl_key d0 || decl_origin d != decl_origin d0 then mod_defs nm (tail es) fname defs flags
+      else mod_defs nm (tail es) fname defs (cons (j, mod_twice nm d d0 fname) flags)
 mod_def_in m defs = if defs == [] then [] else let (m1, j, d, c) = head defs in if m1 == m then [head defs] else mod_def_in m (tail defs)
 mod_foreigns defs = if defs == [] then [] else let (m, j, d, c) = head defs in if mod_is_foreign d then cons (head defs) (mod_foreigns (tail defs)) else mod_foreigns (tail defs)
 mod_keys defs acc = if defs == [] then acc else let (m, j, d, c) = head defs in let k = decl_key d in mod_keys (tail defs) (if fv_has k acc then acc else cons k acc)
@@ -8494,7 +8492,9 @@ driver_mod_auth_clash sd =
 -- file reached under two spellings, on the slow path (a program helper meets the file's own);
 -- (b) a file whose second definition is also another file's text, imported before it and after;
 -- (c) as (a), with a third definition whose text is the second's: each later definition is said
--- once, at lines 2 and 3, the count 2
+-- once, at lines 2 and 3, the count 2; (d) a file that declares one foreign line twice after its
+-- own function of that name, the line being another file's too (so both are the merge's
+-- copies, and a foreign declaration carries no line): each is said, the count 2
 driver_mod_dup_once sd =
   let _ = print "  --- mod_duplicate_said_once ---"
   let d = cat [sd, "/mdo_d.rail"]
@@ -8509,6 +8509,9 @@ driver_mod_dup_once sd =
   let x3 = cat [sd, "/mdo_x3.rail"]
   let y3 = cat [sd, "/mdo_y3.rail"]
   let p3 = cat [sd, "/mdo3.rail"]
+  let fy = cat [sd, "/mdo_fy.rail"]
+  let fx = cat [sd, "/mdo_fx.rail"]
+  let p4 = cat [sd, "/mdo4.rail"]
   let _ = write_file d "g x = 1\ng x = 2\nhelper x = x * 7\n"
   let _ = write_file x (cat ["import \"", d, "\"\nsf x = g x\n"])
   let _ = write_file y (cat ["import \"", sd, "/./mdo_d.rail\"\nsg x = g x\n"])
@@ -8525,11 +8528,17 @@ driver_mod_dup_once sd =
   let o2 = mr_run sd "mdo_nm" "" q1
   let o3 = mr_run sd "mdo_mn" "" q2
   let o4 = mr_run sd "mdo3" "" p3
+  let _ = write_file fy "foreign g x y -> int\n"
+  let _ = write_file fx "g x = 2\nforeign g x y -> int\nforeign g x y -> int\n"
+  let _ = write_file p4 (cat ["import \"", fy, "\"\nimport \"", fx, "\"\nmain = 0\n"])
+  let o5 = mr_run sd "mdo4" "" p4
+  let fl = cat ["\n", fx, ": error: 'g' is defined twice, differently: as a foreign function here and at ", fx, ":1; rename one of them"]
+  let wd = cat [fl, fl, "\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]
   let once = "; rename one of them\n1 duplicate definition(s) -- a name is defined once\nrc=1;"
   let wa = cat ["\n", d, ":2: error: 'g' is defined twice, differently: here and at ", d, ":1", once]
   let wb = cat ["\n", m, ":2: error: 'g' is defined twice, differently: here and at ", m, ":1", once]
   let wc = cat ["\n", d3, ":2: error: 'g' is defined twice, differently: here and at ", d3, ":1; rename one of them\n", d3, ":3: error: 'g' is defined twice, differently: here and at ", d3, ":1; rename one of them\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]
-  mr_say "each refused once, at each later definition, the count 1, 1, 1 and 2" (str_contains wa o1 && str_contains wb o2 && str_contains wb o3 && str_contains wc o4) (cat [o1, "\n---\n", o2, "\n---\n", o3, "\n---\n", o4])
+  mr_say "each refused once, at each later definition, the count 1, 1, 1, 2 and 2" (str_contains wa o1 && str_contains wb o2 && str_contains wb o3 && str_contains wc o4 && str_contains wd o5) (cat [o1, "\n---\n", o2, "\n---\n", o3, "\n---\n", o4, "\n---\n", o5])
 -- t504: a name that cannot be resolved is said once per function, at its first place in the
 -- text: a match's scrutinee the parser copies into its variable arms, at 3:13; two names in one
 -- body are two. And for each form with two parts, the name in both, said at the earlier: an
@@ -8725,14 +8734,15 @@ mr_wk_bwant rows = if rows == [] then "" else let (l, e, v) = head rows in cat [
 -- unrelated clash (an import whose helper the program also defines: the slow path), as the
 -- program and inside an imported file; the two outputs must be equal once the directories are,
 -- and end as the row says (its count line, or what it prints). The c rows are the second
--- reviewer's 23 cases
+-- reviewer's 23 cases; f122 and gff are foreign declarations said twice (a foreign declaration
+-- carries no line, so only its not being the merge's copy tells the third from the second)
 mr_tp_rows _ =
   let m = "main =\n  let _ = print (show (g 0))\n  0\n"
   let fm = "main =\n  let _ = print (show (Ff 0))\n  0\n"
   let lm = "main =\n  let _ = print (show (length 0))\n  0\n"
   let xm = "main =\n  let _ = print \"x\"\n  0\n"
   let cm = "main =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n"
-  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], "\nab\nrc=0;"), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3)]
+  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], "\nab\nrc=0;"), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3), ("f122", cat ["foreign g x -> int\nforeign g x y -> int\nforeign g x y -> int\n", m], mr_tp_d 2), ("gff", cat ["g x = 2\nforeign g x -> int\nforeign g x -> int\n", m], mr_tp_d 2)]
 mr_tp_d n = cat ["\n", show n, " duplicate definition(s) -- a name is defined once\nrc=1;"]
 mr_tp_e n = cat ["\n", show n, " error(s) found\nrc=1;"]
 driver_mod_two_paths sd =
