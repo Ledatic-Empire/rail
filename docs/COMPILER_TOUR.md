@@ -99,7 +99,9 @@ lookup's own shell call, after a miss); one found nowhere is a compile error, an
 ahead of the program's own by `import_merge` (`import_line` puts a `DImport` marker, the file
 read and the file whose line it is, ahead of them), which drops a declaration imported twice
 along two paths (a diamond) and keeps a genuinely different one. The same text under the same
-name from another file (`decl_origin`) is kept as a `DCopy` for the resolver. `mod_resolve`
+name from another file (`decl_origin`) is kept as a `DCopy` for the resolver; a file is read
+once (its second reading is dropped whole, the copies a merge between the two readings made
+included). `mod_resolve`
 reads the program as parsed at every entry point before any other pass (`pprog_at` and
 `mod_decls` for the callers that run no duplicate check) and makes a file a module for its
 function names (2026-12-13, `docs/NAMESPACES_DESIGN.md`). `mod_go` walks the list once,
@@ -114,7 +116,8 @@ lines give each module the modules it reaches (`mod_edges`, `mod_reach`, cycle-s
 definitions against its first, the merge's copies included, and reads a module once: a second
 reading of its file under another spelling is passed over; a declaration is said once, by its
 own file's rule first, and the foreign declarations of a name that differ and that their own
-files accept are judged against the program's first foreign declaration, wherever they sit),
+files accept are judged against the program's first foreign declaration, wherever they sit;
+what a file means by a name is its first definition, so a use is judged beside those errors),
 `mod_fix` finds the names that need a module's view (two different definitions, then one text
 whose body uses such a name, to a fixed point), `mod_classes` gives each definition of those
 its spelling (`<name>.mod<K>`; a foreign name and the compiled file's `main` keep theirs),

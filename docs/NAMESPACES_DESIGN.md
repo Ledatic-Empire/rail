@@ -363,7 +363,8 @@ section 2).
   dies at load when two files define `helper` (there is no `_helper`); any label a linked file
   uses and nothing defines did so before. The label prefix is its home too. A function two
   imports define, named like a constructor, gets one collision error or two depending on
-  whether the type line comes before the imports or after them.
-- **The reviews** (two reviewers on `23c52e2`, one on `d50f820`, one on `d4f754d`, each
-  followed by a round of fixes): the findings, what was done about each and the mutation tables
+  whether the type line comes before the imports or after them, and one file with a
+  constructor, a function and a foreign declaration of one name gets three errors, not two.
+- **The reviews** (two reviewers on `23c52e2`, one on `d50f820`, one on `d4f754d`, one on
+  `9510412`, each followed by a round of fixes): the findings, what was done about each and the mutation tables
   are in the CHANGELOG entry.

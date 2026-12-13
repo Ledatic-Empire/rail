@@ -1312,12 +1312,15 @@ pprog_pin ts pin =
 -- another file (decl_origin: the program's own, another module, another spelling of one) is kept
 -- as a DCopy for the resolver to judge (2026-12-13; until then it was dropped here, as
 -- mod_resolve now does). A different declaration under the same name is kept, so a real
--- conflict still fails.
+-- conflict still fails. A file is read once: its second reading is dropped whole, the copies
+-- included (a merge between the two readings may have made a copy of a line on either side,
+-- when another file holds that line too), so the index holds what a copy copies and a copy in
+-- `rest` is looked up like any other declaration.
 import_merge first rest = append first (drop_dup_decls rest (decl_index first (arr_new asm_nbuckets [])))
 decl_index ds idx =
   if ds == [] then idx
   else
-    let d = head ds
+    let d = mod_inner (head ds)
     let n = decl_nm d
     let _ = if n == "" then 0 else let b = asm_hash_str n in let _ = arr_set idx b (cons d (arr_get idx b)) in 0
     decl_index (tail ds) idx
@@ -1325,14 +1328,15 @@ drop_dup_decls ds idx =
   if ds == [] then []
   else
     let d = head ds
-    let n = decl_nm d
-    let twin = if n == "" then 0 else decl_twin d n (decl_origin d) "" (arr_get idx (asm_hash_str n)) 0
+    let x = mod_inner d
+    let n = decl_nm x
+    let twin = if n == "" then 0 else decl_twin x n (decl_origin x) "" (arr_get idx (asm_hash_str n)) 0
     if twin == 1 then drop_dup_decls (tail ds) idx
-    else if twin == 2 then cons (DCopy d) (drop_dup_decls (tail ds) idx)
+    else if twin == 2 && mod_is_copy d == false then cons (DCopy d) (drop_dup_decls (tail ds) idx)
     else cons d (drop_dup_decls (tail ds) idx)
 -- 1 when the bucket holds a declaration identical to d from d's own file (the same one, met
--- again), 2 when the identical ones are all from other files, 0 when none is identical; k is
--- d's decl_key once a name has matched
+-- again; the bucket holds what the merge's copies copy too), 2 when the identical ones are all
+-- from other files, 0 when none is identical; k is d's decl_key once a name has matched
 decl_twin d n src k bucket found =
   if bucket == [] then found
   else
@@ -1666,12 +1670,15 @@ mod_twice nm d d0 fname =
 
 -- (name, kind, the first entry of each module in order, flags) for each name with two entries
 -- or more. kind: "flat" for a builtin's name (builtin_redefined refuses it), judged as the guard
--- judged it, each definition against the first; and "flat" for a name whose foreign
--- declarations differ, wherever each sits in its file (one C symbol). A declaration is said
--- once, and a file's own rule (S3, mod_defs) speaks first: what it says of a file is what it
--- says of that file alone, whatever the other files hold. The flat judgement adds the foreign
--- declarations their own files accept, each against the first foreign declaration of the
--- program (a function of that name is its file's own, and the flat judgement never reads one).
+-- judged it, each definition against the first; and "flat" for a name of which two files'
+-- first definitions are foreign declarations that differ (one C symbol: no file's view of it
+-- is made). A declaration is said once, and a file's own rule (S3, mod_defs) speaks first: what
+-- it says of a file is what it says of that file alone, whatever the other files hold. Where
+-- the foreign declarations of a name differ, wherever each sits in its file, the flat
+-- judgement adds the ones their own files accept, each against the first foreign declaration
+-- of the program (a function of that name is its file's own, and the flat judgement never
+-- reads one). What a file means by a name is its first definition, so the kind is read from
+-- those, and a use of the name is judged even when a later foreign line is refused.
 -- "one" when one module defines it (a second different definition there is the guard's error,
 -- S3); "same" for one text in two or more modules; "diff" for two texts or more in two modules
 -- or more
@@ -1685,11 +1692,10 @@ mod_infos names tab fname =
 mod_info nm es fname =
   if str_in nm builtin_call_names || str_in nm float_builtin_names then (nm, "flat", [], mod_flat nm (head es) (tail es) fname)
   else
-    let (defs, flags) = mod_defs nm es fname [] []
+    let (defs, own) = mod_defs nm es fname [] []
     let fs = mod_foreigns es
-    if tail (mod_keys fs []) != [] then
-      let ff = mod_flat nm (head fs) (tail fs) fname
-      (nm, "flat", [], append flags (mod_flags_but flags ff))
+    let flags = if tail (mod_keys fs []) != [] then append own (mod_flags_but own (mod_flat nm (head fs) (tail fs) fname)) else own
+    if tail (mod_keys (mod_foreigns defs) []) != [] then (nm, "flat", [], flags)
     else
       let kind = if tail (mod_keys defs []) != [] then "diff" else if tail defs != [] then "same" else "one"
       (nm, kind, defs, flags)
@@ -1710,7 +1716,8 @@ mod_flat nm e0 es fname =
 -- difference brings the program here). Each declaration against the first; one identical to
 -- the first is one definition. A module is read once: an entry that came through another
 -- spelling of the file than the module's first (decl_origin) is the merge's copy of a
--- declaration already judged, a second reading of the same file, and is passed over. Every
+-- declaration already judged, a second reading of the same file, and is passed over (a second
+-- reading under the same spelling never comes here: import_merge drops it whole). Every
 -- declaration of the first reading is judged, a copy included (a text that is another file's
 -- too is still this file's second definition), so a third definition whose text is the
 -- second's is said, and a foreign line said twice (it carries no line of its own)
@@ -8502,7 +8509,11 @@ driver_mod_auth_clash sd =
 -- (c) as (a), with a third definition whose text is the second's: each later definition is said
 -- once, at lines 2 and 3, the count 2; (d) a file that declares one foreign line twice after its
 -- own function of that name, the line being another file's too (so both are the merge's
--- copies, and a foreign declaration carries no line): each is said, the count 2
+-- copies, and a foreign declaration carries no line): each is said, the count 2; (e) a file
+-- read twice under one spelling with a file between the two readings that holds one of its
+-- lines (so the second reading reaches the merge partly as copies): the same import line
+-- twice, a diamond, foreign lines, and the other file before both readings: said once, the
+-- count 1 each
 driver_mod_dup_once sd =
   let _ = print "  --- mod_duplicate_said_once ---"
   let d = cat [sd, "/mdo_d.rail"]
@@ -8546,7 +8557,36 @@ driver_mod_dup_once sd =
   let wa = cat ["\n", d, ":2: error: 'g' is defined twice, differently: here and at ", d, ":1", once]
   let wb = cat ["\n", m, ":2: error: 'g' is defined twice, differently: here and at ", m, ":1", once]
   let wc = cat ["\n", d3, ":2: error: 'g' is defined twice, differently: here and at ", d3, ":1; rename one of them\n", d3, ":3: error: 'g' is defined twice, differently: here and at ", d3, ":1; rename one of them\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]
-  mr_say "each refused once, at each later definition, the count 1, 1, 1, 2 and 2" (str_contains wa o1 && str_contains wb o2 && str_contains wb o3 && str_contains wc o4 && str_contains wd o5) (cat [o1, "\n---\n", o2, "\n---\n", o3, "\n---\n", o4, "\n---\n", o5])
+  let oe = mr_dup_twice sd n m wb once
+  mr_say "each refused once, at each later definition, the count 1, 1, 1, 2 and 2; a file read twice said once" (str_contains wa o1 && str_contains wb o2 && str_contains wb o3 && str_contains wc o4 && str_contains wd o5 && oe == "") (cat [o1, "\n---\n", o2, "\n---\n", o3, "\n---\n", o4, "\n---\n", o5, oe])
+-- (e) of t503: "" when each of the four is said once, else what each printed. n is `g x = 2`,
+-- m is `g x = 1` then `g x = 2`
+mr_dup_twice sd n m wb once =
+  let a = cat [sd, "/mdo_ea.rail"]
+  let b = cat [sd, "/mdo_eb.rail"]
+  let mf = cat [sd, "/mdo_emf.rail"]
+  let zf = cat [sd, "/mdo_ezf.rail"]
+  let y = cat [sd, "/mdo_ey.rail"]
+  let mh = cat [sd, "/mdo_emh.rail"]
+  let ah = cat [sd, "/mdo_eah.rail"]
+  let q1 = cat [sd, "/mdo_e1.rail"]
+  let q2 = cat [sd, "/mdo_e2.rail"]
+  let q3 = cat [sd, "/mdo_e3.rail"]
+  let q4 = cat [sd, "/mdo_e4.rail"]
+  let _ = write_file a (cat ["import \"", m, "\"\na_fn x = 1\n"])
+  let _ = write_file b (cat ["import \"", m, "\"\nb_fn x = 2\n"])
+  let _ = write_file mf "foreign g x -> int\nforeign g x y -> int\n"
+  let _ = write_file zf "foreign g x y -> int\n"
+  let _ = write_file y "g x = 1\n"
+  let _ = write_file mh "g x = 2\ng x = 1\n"
+  let _ = write_file ah (cat ["import \"", y, "\"\nimport \"", mh, "\"\n"])
+  let _ = write_file q1 (cat ["import \"", m, "\"\nimport \"", n, "\"\nimport \"", m, "\"\nmain = 0\n"])
+  let _ = write_file q2 (cat ["import \"", a, "\"\nimport \"", n, "\"\nimport \"", b, "\"\nmain = 0\n"])
+  let _ = write_file q3 (cat ["import \"", mf, "\"\nimport \"", zf, "\"\nimport \"", mf, "\"\nmain = 0\n"])
+  let _ = write_file q4 (cat ["import \"", ah, "\"\nimport \"", mh, "\"\nmain = 0\n"])
+  let w3 = cat ["\n", mf, ": error: 'g' is defined twice, differently: as a foreign function here and as a foreign function at ", mf, once]
+  let w4 = cat ["\n", mh, ":2: error: 'g' is defined twice, differently: here and at ", mh, ":1", once]
+  cat [mr_fx_one sd "mdo_e1" q1 wb, mr_fx_one sd "mdo_e2" q2 wb, mr_fx_one sd "mdo_e3" q3 w3, mr_fx_one sd "mdo_e4" q4 w4]
 -- t504: a name that cannot be resolved is said once per function, at its first place in the
 -- text: a match's scrutinee the parser copies into its variable arms, at 3:13; two names in one
 -- body are two. And for each form with two parts, the name in both, said at the earlier: an
@@ -8765,7 +8805,10 @@ mr_wk_bwant rows = if rows == [] then "" else let (l, e, v) = head rows in cat [
 -- foreign lines' own disagreement adds nothing). A second table holds a file whose text is
 -- also another file's, so that its troubles arrive as the merge's copies: two imported files
 -- of one text (each has its own trouble, so each is said), and the program's own text after
--- an import of that text (the third reviewer's twins)
+-- an import of that text (the third reviewer's twins). And the walk that sends no program
+-- with one definition of each name to that judge makes no shell call: with a `stat` that logs
+-- its calls first on PATH, row c04 (one text written twice, no clash) makes none alone and
+-- some beside a clash
 mr_tp_rows _ =
   let m = "main =\n  let _ = print (show (g 0))\n  0\n"
   let fm = "main =\n  let _ = print (show (Ff 0))\n  0\n"
@@ -8786,7 +8829,16 @@ driver_mod_two_paths sd =
   let bad = mr_tp_bad sd l0 l1 rows
   let _ = shell (cat ["mkdir -p ", sd, "/mtp_tf ", sd, "/mtp_ts"])
   let bad2 = mr_tw_bad sd l0 l1 mr_tw_rows
-  mr_say (cat [show (length rows), " rows, each the same alone and beside a clash, in the program and in an import; ", show (length mr_tw_rows), " twins"]) (bad == "" && bad2 == "") (cat [bad, bad2])
+  let st = mr_tp_stat sd
+  mr_say (cat [show (length rows), " rows, each the same alone and beside a clash, in the program and in an import; ", show (length mr_tw_rows), " twins; no shell call without a clash"]) (bad == "" && bad2 == "" && st == "fast=0 slow=some;\n") (cat [bad, bad2, if st == "fast=0 slow=some;\n" then "" else cat ["\n--- stat calls (wanted fast=0 slow=some;): ", st]])
+-- the calls of `stat` a compile of row c04 makes, alone and beside a clash (mr_tp_bad wrote
+-- both programs)
+mr_tp_stat sd =
+  let b = cat [sd, "/mtp_bin"]
+  let lg = cat [sd, "/mtp_stat.log"]
+  let _ = shell (cat ["mkdir -p ", b, " && printf '#!/bin/sh\\necho x >> ", lg, "\\nexec /usr/bin/stat \"$@\"\\n' > ", b, "/stat && chmod +x ", b, "/stat"])
+  let one = cat ["rm -f ", lg, "; PATH=", b, ":$PATH ./rail_native --out-prefix ", sd, "/mtp_"]
+  shell (cat [one, "f/o_st run ", sd, "/mtp_f/c04.rail > /dev/null 2>&1; a=$(cat ", lg, " 2>/dev/null | wc -l | tr -d ' '); ", one, "s/o_st run ", sd, "/mtp_s/c04.rail > /dev/null 2>&1; b=$(cat ", lg, " 2>/dev/null | wc -l | tr -d ' '); echo \"fast=$a slow=$(if [ $b -gt 0 ]; then echo some; else echo none; fi);\""])
 -- (label, the text, "i" for two imported files of that text or "p" for one and the program's
 -- own text after it, the count)
 mr_tw_rows = [("g12", "g x = 1\ng x = 2\n", "i", 2), ("f12", "foreign g x -> int\nforeign g x y -> int\n", "i", 2), ("gff", "g x = 2\nforeign g x -> int\nforeign g x -> int\n", "i", 4), ("pg12", "g x = 1\ng x = 2\n", "p", 2)]
@@ -8905,7 +8957,10 @@ driver_mod_chains sd =
 -- clashes with; (e) one file with a function and two differing foreign lines, alone and beside
 -- an unrelated clash: the guard's two lines; (f) the files of (a) imported in the other order:
 -- two errors, the file's own and the other file's line against the program's first foreign
--- declaration
+-- declaration; (g) two files that each define a function and then a foreign line of its name,
+-- and a program that uses the name: each file's own error and the use two files could mean
+-- (what each file means by the name is its first definition, so a use is still judged);
+-- (h) two files whose first definitions are foreign lines that differ, and a use: the one error
 driver_mod_foreign_flat sd =
   let _ = print "  --- mod_foreigns_judged_alone ---"
   let f1 = cat [sd, "/mfx_f1.rail"]
@@ -8926,8 +8981,8 @@ driver_mod_foreign_flat sd =
   let ok1 = str_contains (cat [fx, "1 duplicate definition(s) -- a name is defined once\nrc=1;"]) o1 && length (str_split "error:" o1) == 2
   let ok3 = str_contains (cat [fx, q3, ":4: error: 'abs' is defined twice, differently: here and at ", q3, ":3; rename one of them\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]) o3
   let oc = mr_fx_cases sd f1 f3 mn
-  mr_say "one error for the two foreign declarations; one import alone runs; the program's second abs said; (a) to (f)" (ok1 && str_contains "\n5 7\nrc=0;" o2 && ok3 && oc == "") (cat [o1, "\n---\n", o2, "\n---\n", o3, oc])
--- (a) to (f) of t518: "" when each is as wanted, else what each printed
+  mr_say "one error for the two foreign declarations; one import alone runs; the program's second abs said; (a) to (h)" (ok1 && str_contains "\n5 7\nrc=0;" o2 && ok3 && oc == "") (cat [o1, "\n---\n", o2, "\n---\n", o3, oc])
+-- (a) to (h) of t518: "" when each is as wanted, else what each printed
 mr_fx_cases sd f1 f3 mn =
   let a = cat [sd, "/mfx_a.rail"]
   let bfn = cat [sd, "/mfx_bfn.rail"]
@@ -8943,6 +8998,15 @@ mr_fx_cases sd f1 f3 mn =
   let qc2 = cat [sd, "/mfxc2.rail"]
   let qd = cat [sd, "/mfxd.rail"]
   let qf = cat [sd, "/mfxf.rail"]
+  let ga = cat [sd, "/mfx_ga.rail"]
+  let gb = cat [sd, "/mfx_gb.rail"]
+  let qg = cat [sd, "/mfxg.rail"]
+  let qh = cat [sd, "/mfxh.rail"]
+  let um = "main =\n  let _ = print (show (g 3))\n  0\n"
+  let _ = write_file ga "g x = 1\nforeign g x -> int\n"
+  let _ = write_file gb "g x = 2\nforeign g x y -> int\n"
+  let _ = write_file qg (cat ["import \"", ga, "\"\nimport \"", gb, "\"\n", um])
+  let _ = write_file qh (cat ["import \"", a, "\"\nimport \"", fb, "\"\n", um])
   let qe0 = cat [sd, "/mfxe0.rail"]
   let qe1 = cat [sd, "/mfxe1.rail"]
   let xm = "main =\n  let _ = print \"x\"\n  0\n"
@@ -8978,9 +9042,13 @@ mr_fx_cases sd f1 f3 mn =
   let cc2 = mr_fx_one sd "mfxc2" qc2 wc2
   let cd = mr_fx_one sd "mfxd" qd wd
   let cf = mr_fx_one sd "mfxf" qf wf
+  let wg = cat ["\n", ga, ": error: 'g", tw, "at ", ga, ":1", own, gb, ": error: 'g", tw, "at ", gb, ":1", own, qg, ":4:24: error: 'g' could be the one in ", ga, " or the one in ", gb, ": this file's imports bring in both and it defines neither; define your own 'g' here, or import only one of them\n3 error(s) found\nrc=1;"]
+  let wh = cat ["\n", fb, ": error: 'g", tw, "as a foreign function at ", a, why, mr_fx_n 1]
+  let cg = mr_fx_one sd "mfxg" qg wg
+  let ch = mr_fx_one sd "mfxh" qh wh
   let ce0 = mr_fx_one sd "mfxe0" qe0 (mr_fx_e qe0 tw own)
   let ce1 = mr_fx_one sd "mfxe1" qe1 (mr_fx_e qe1 tw own)
-  cat [ca, cb, cc, cc2, cd, ce0, ce1, cf]
+  cat [ca, cb, cc, cc2, cd, ce0, ce1, cf, cg, ch]
 mr_fx_e q tw own = cat ["\n", q, ": error: 'g", tw, "at ", q, ":2", own, q, ": error: 'g", tw, "at ", q, ":2", own, mr_fx_n 2]
 mr_fx_n n = cat [show n, " duplicate definition(s) -- a name is defined once\nrc=1;"]
 mr_fx_one sd out p want =

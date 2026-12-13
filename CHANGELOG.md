@@ -6,8 +6,8 @@ All notable changes to Rail are documented here.
 
 ### Changed
 - **A file is a module for its function names** (2026-12-13; approach 1a of
-  `docs/NAMESPACES_DESIGN.md`, built in two stages and three rounds of fixes, one after each of
-  three reviews, section 8 there). Tests t491 to t518, 501/501; t270, t470, t471 and t473 changed
+  `docs/NAMESPACES_DESIGN.md`, built in two stages and four rounds of fixes, one after each of
+  four reviews, section 8 there). Tests t491 to t518, 501/501; t270, t470, t471 and t473 changed
   with them. A
   program may define a function an import also defines, and two imports may each keep a helper
   of one name: with `import "stdlib/sha256.rail"` and the program's own `hex_digit c = 7`,
@@ -267,7 +267,8 @@ All notable changes to Rail are documented here.
     - A follow-up to the round (the lead's, on its own ruling): a declaration is said once,
       and a file's own rule speaks first. What `mod_defs` says of a file is what it says of that
       file alone, whatever the other files hold (so one file's refusal is the guard's, line for
-      line); the flat judgement adds only the foreign declarations their own files accept, each
+      line, but for a name that is also a constructor: the fourth review, below); the flat
+      judgement adds only the foreign declarations their own files accept, each
       against the program's first foreign declaration. Tests first, on the round's compiler
       (499 of 501): a row of t515 (`g x = 1` and two differing foreign lines: two errors, alone,
       beside a clash, in the program and in an import; it said three) and t518, whose cases are
@@ -323,6 +324,56 @@ All notable changes to Rail are documented here.
       round's follow-up's two that still apply: a second reading judged again (500, t503), and no test
       of identity with the first (499, t508 and t515). The second round's six walk-order
       mutants stand as they were (t504 is unchanged, the place rule not built).
+  - **The fourth review.** One more reviewer worked on the third round and its follow-up alone
+    (`d4f754d` to `9510412`): 4,428 generated programs (lines drawn from two functions and two
+    foreign declarations of one name, in one to three files and wrapper files, every order,
+    repeated imports, diamonds, a second spelling, with and without an unrelated clash) against
+    an oracle written from the rules and the merge, and each file with a trouble of its own
+    against the stage-1 seed's refusal of that file alone. No crash, no hang, no wrong answer
+    and no wrong acceptance; the 1,025 programs that compile give the same bytes as on
+    `d4f754d`; no program with differing foreign declarations compiles. One message defect,
+    two gaps in the tests, one older count. The fixes are the lead's, tests first (499 of 501
+    on `9510412`: t503 and t518):
+    - A file read twice under one spelling, with a file between the two readings that holds
+      one of its lines, had its duplicate said twice (79 of the 4,428, all of this shape: the
+      same import line twice, or a diamond). The merge drops a second reading declaration by
+      declaration, each against an identical one from the same file; a merge between the two
+      readings had already made a copy of the shared line on one side, and a copy was neither
+      dropped nor looked up, so it reached `mod_defs` as a second definition. It was in the
+      slow path since the second round's follow-up (which took out the key that hid it), and
+      the one judge made it the answer without a clash too. Now `import_merge` reads a file
+      once: the index holds what a copy copies, and a copy in the later list is looked up like
+      any declaration, so a second reading is dropped whole (t503 (e): the import line twice,
+      a diamond, foreign lines, and the other file before both readings, one error each).
+    - Choosing the flat judgement from every foreign declaration had also taken the name out
+      of the files' views, so a use two files' functions could mean was no longer said beside
+      their foreign lines' errors (three errors on `d4f754d`, two after the round). What a file
+      means by a name is its first definition: the kind is read from those again, "flat" only
+      when two files' first definitions are foreign declarations that differ, and the flat
+      judgement only adds its errors (t518 (g): each file's own error and the use; (h): two
+      files that begin with differing foreign lines and a use, the one error).
+    - No test held that a program with one definition of each name makes no shell call (a
+      mutant that sends every program to the slow path passed 501 of 501): t515 compiles one
+      of its rows with a `stat` that logs its calls first on PATH, none alone and some beside
+      a clash.
+    - Not fixed (older than the range, and of the constructor family below): one file with a
+      type's constructor, a function and a foreign declaration all of one name gets three
+      errors where the stage-1 seed says two.
+    - The reviewer's generator and oracle, run again by the lead: on `9510412` they report
+      the defect again (14 of 400 programs with repeated imports, 21 of 400 with wrapper
+      files); on this seed all 4,428 programs agree with the oracle, and each of the 5,176
+      files with a trouble of its own is refused as the stage-1 seed refuses that file alone.
+    - Mutation proof (as before), five on this round's commit, the count each left in
+      parentheses: the merge's index without what the copies copy (500, t503 (e), the other
+      file before both readings); a copy in the later list never dropped (500, t503 (e), the
+      other three); the kind "flat" whenever foreign declarations differ, as the third round
+      had it (500, t518 (g)); never "flat" (500, t518 (h)); and the reviewer's mutant that
+      sends every program to the slow path (500, t515's shell-call case). The reviewer's six:
+      two that blind the walk to foreign declarations fail four tests each, one that drops
+      every flag the flat judgement adds fails t518, two passed 501 of 501 on `9510412` (every
+      program sent to the slow path, and a "flat" name given the files' views: the last two
+      above are their like on this round's code), and one (the copies judged on the walk as
+      well) is equivalent, as the comment above `mod_resolve` argues.
   - **Measured.** At the first round of fixes: a program with no clash still compiled to the
     same bytes and text as at stage 1 (the stage-1 seed against that round's, the corpus below:
     1,350 of 1,350 the same,
@@ -384,7 +435,9 @@ All notable changes to Rail are documented here.
     load (`dyld: Symbol not found: _helper`) when two files define `helper`: a linked file must
     not name a Rail function's label (the language reference says so; nothing checks it). A
     function two imports define, named like a constructor of the compiled file, gets one
-    collision error when the type line follows the imports and two when it precedes them.
+    collision error when the type line follows the imports and two when it precedes them; one
+    file with a constructor, a function and a foreign declaration of one name gets three errors
+    where two were said before.
     Found and not fixed (they predate this): a program's identical copy of an imported
     function written above the import line is judged twice by the type gate; an import cycle
     hangs the parser; the x86 path refuses the compiler's own source.
