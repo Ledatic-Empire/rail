@@ -1,0 +1,18 @@
+-- tools/v5/demangle.rail -- the name a message prints for a function.
+--
+-- A function whose name two modules define is spelled <name>.mod<K> inside the compiler
+-- (mod_resolve, tools/compile.rail, 2026-12-13): demangle gives the name without a final
+-- `.mod<digits>`; any other name, a compiler-made one with a '.' included, comes back as it is.
+-- It is here, and not in tools/ast.rail, because the linker (tools/v5/link_lib.rail) reports a
+-- label defined twice by its function's name, and tools/v5 imports only stdlib and itself
+-- (tools/verify/stdlib_alone.rail); tools/ast.rail imports it for every other pass.
+demangle s = if str_contains ".mod" s then demangle_go s (length s - 1) else s
+-- i walks back over the digits that end s; at the first other character, s ends in .mod<digits>
+-- only if that character closes a ".mod" and a digit came after it
+demangle_go s i =
+  if i < 0 then s
+  else
+    let c = char_to_int (str_sub s i 1)
+    if c >= 48 && c <= 57 then demangle_go s (i - 1)
+    else if i < length s - 1 && i >= 3 && str_sub s (i - 3) 4 == ".mod" then str_sub s 0 (i - 3)
+    else s

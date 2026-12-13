@@ -565,6 +565,35 @@ import "stdlib/math.rail"
 
 The imported file is tokenized, parsed, and its declarations are spliced into the current compilation. Functions whose names start with `_` are considered private and are not exported.
 
+Each file is a module, and a function belongs to the file that defines it (since 2026-12-13):
+
+- A file defines a function name once. Two different definitions in one file are a compile
+  error that names both lines; the same definition written twice is one.
+- A name used in a file means that file's own definition, if it has one. If it has none, the
+  name means the definition in the files it imports, directly or through their imports, when
+  exactly one of them defines it. When two of them do, the use is a compile error at its line
+  and column that names both files: define your own, or import only one of them. When the file
+  imports none of the files that define it and two files elsewhere in the program do, the use
+  is an error too: import the one you mean.
+- A name defined once in the whole program is seen from every file, as before, the files that
+  do not import the one defining it included.
+
+So a program may define `hex_digit` while `stdlib/bytes.rail` defines its own: the program's
+calls reach the program's, and the library's callers (`hex_to_bytes`, and through it
+`sha256_hex`) reach the library's. Two libraries may each keep a helper of one name. One file
+imported under two spellings (`lib.rail`, `./lib.rail`) is one module.
+
+What stays one space for the whole program: types and constructors (a constructor two files
+define differently is a compile error that names both), builtin names (refused as top-level
+names), foreign functions (a C symbol keeps its name; a function another file defines under the
+same name is that file's own) and the `main` of the file you compile (an imported file's `main`
+is that file's own). A function marked `#grad`, and a name the code the compiler generates calls
+by its spelling (`sha256_hex`, `unauth`, `auth_make`, and the `float_arr_map`,
+`float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and
+`float_outer` that `#grad` uses), needs one definition: two are a compile error that names both
+files. There is no `export` list yet: everything a file defines is visible to the files that
+import it.
+
 ### Qualified Imports
 
 Use `as` to prefix all imported names:
@@ -789,6 +818,8 @@ let result = map double (map triple [1, 2, 3])
 
 5. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
 
-6. **No module system**: `import` is textual inclusion, and top-level names are one flat space.
-   A name defined twice with different bodies (by the program and an import, or by two imports)
-   is a compile error that names both files; two identical definitions are one.
+6. **Modules for function names only, and no `export`**: a file is a module for its functions
+   (Import System, above), but everything a file defines is visible to every file that imports
+   it, and types and constructors are one space for the whole program: a constructor or type
+   two files define differently is a compile error that names both; two identical definitions
+   are one.

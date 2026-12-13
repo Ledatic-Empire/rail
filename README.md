@@ -16,7 +16,7 @@ it: `./rail_native self && cmp rail_native /tmp/rail_self`.
 </p>
 
 <p align="center">
-  <a href="#check-the-claims"><img src="https://img.shields.io/badge/tests-473%2F473-brightgreen" alt="tests 473/473"></a>
+  <a href="#check-the-claims"><img src="https://img.shields.io/badge/tests-482%2F482-brightgreen" alt="tests 482/482"></a>
   <a href="#check-the-claims"><img src="https://img.shields.io/badge/self--hosting-fixed%20point-blue" alt="self-hosting"></a>
   <a href="#2-speaks-https-natively"><img src="https://img.shields.io/badge/HTTPS-pure%20Rail-ff5500" alt="pure-Rail HTTPS"></a>
   <a href="#how-it-works"><img src="https://img.shields.io/badge/GC-ARM64%20assembly-purple" alt="GC in ARM64 asm"></a>
@@ -48,7 +48,7 @@ and compares the bytes.
 
 ```
 ./rail_native self && cmp rail_native /tmp/rail_self   # silent: the seed is what its source builds
-./rail_native test                                     # 473/473 tests passed
+./rail_native test                                     # 482/482 tests passed
 ```
 
 ### What the self-hosting is for
@@ -79,7 +79,7 @@ targets. Nothing to install: the seed binary is in the repo and needs no toolcha
 ```bash
 ./rail_native <file.rail>          # compile to /tmp/rail_out (in-process assembler, linker and signer)
 ./rail_native run <file.rail>      # compile and execute
-./rail_native test                 # the suite; the last line is 473/473 tests passed and the exit code says so
+./rail_native test                 # the suite; the last line is 482/482 tests passed and the exit code says so
 ./rail_native quick                # the 15-case smoke subset, a few seconds
 ./rail_native self                 # self-compile to /tmp/rail_self; cmp it with rail_native
 ./rail_native x86 <file.rail>      # cross-compile to Linux x86_64 assembly (/tmp/rail_x86.s)
@@ -103,7 +103,7 @@ here or read them there.
 | Claim | Command | CI |
 |---|---|---|
 | The committed seed is what its source builds, and the build is a fixed point | `./rail_native self && cmp rail_native /tmp/rail_self` | `test`: seed reproduced, then gen1 == gen2 |
-| The suite passes and the runner reports its own count | `./rail_native test` (473/473 tests passed, exit 0 only then) | `test` |
+| The suite passes and the runner reports its own count | `./rail_native test` (482/482 tests passed, exit 0 only then) | `test` |
 | The documents cite what exists and quote the suite's count (this badge included) | `./rail_native run tools/verify/tour_check.rail` | `test` |
 | The status matrix's numbers are the tree's | `./rail_native run tools/verify/gen_status.rail && git diff docs/STATUS.md` | `test` |
 | Rail's doubles are C's doubles, bit for bit, on arm64 and on x86-64 | `bash tools/verify/numerics_vs_c/run_ci.sh arm64` | `numerics`, `numerics-x86` |
@@ -336,10 +336,11 @@ Things Rail does not do, so you do not hit them as surprises:
 - The `x86_64` backend is measured, not supported: the suite does not run on it, and only the
   numerics probe and the known-case corpus do. Its three float and calling-convention defects
   found on 2026-10-29 were fixed the same day (`tools/fuzz/known/x86_cases.json`).
-- Top-level names are one flat space shared with every import. A name defined twice with
-  different bodies is a compile error that names both files (since 2026-12-11; until then the
-  later definition replaced the other everywhere, the stdlib's own callers included). Treat
-  imported names as reserved.
+- A file is a module for its function names (since 2026-12-13): a program may define a function
+  an import also defines, and each file's calls reach its own, else the one its imports bring; a
+  use two imports could mean is a compile error naming both files. There is no `export` list,
+  and types and constructors are still one space: one defined differently by two files is a
+  compile error that names both (`docs/language-reference.md`, Import System).
 - Rail has Hindley-Milner inference and no soundness proof, and is standardised by nobody. Use it
   because it is small, fast and checkable, not because it is Haskell.
 - The attested-training model generalizes 0/10 to unseen function names (above). Composition

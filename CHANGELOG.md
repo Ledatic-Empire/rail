@@ -4,6 +4,98 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Changed
+- **A file is a module for its function names** (2026-12-13; approach 1a of
+  `docs/NAMESPACES_DESIGN.md`, built in two stages, section 8 there). Tests t491 to t499,
+  482/482; t270, t470, t471 and t473 changed with them. A program may define a function an
+  import also defines, and two imports may each keep a helper of one name: with
+  `import "stdlib/sha256.rail"` and the program's own `hex_digit c = 7`, `sha256_hex "abc"`
+  prints `ba7816bf...` and the program's `hex_digit 48` prints 7, whether the definition is
+  above the import line or below it; two imports whose `helper` differs print 6 and 50. From
+  2026-12-11 each was refused (`dup_defs`); before that the later definition replaced the other
+  everywhere (the digest `a74bc638...`; 50 and 50).
+  - **The rules** (`docs/language-reference.md`, Import System). A use means its own file's
+    definition, else the one the files it imports (directly or through theirs) bring when
+    exactly one does. A use two of them could mean is refused at its line and column:
+    `<file>:<line>:<col>: error: 'helper' could be the one in <a> or the one in <b>: this file
+    imports both and defines neither; define your own 'helper' here, or import only one of
+    them`; and one in a file that imports neither of two definitions: `<file>:<line>:<col>:
+    error: 'helper' is defined in <a> and in <b>, and this file imports neither; import the one
+    you mean`. A name with one definition is seen from every file, as before. A file defines a
+    name once (the guard's message, unchanged, t483). One file under two spellings is one module
+    (its device and inode). One text in two files is one definition, unless its body uses a name
+    that needs a file's view: then each file keeps its own copy. Never renamed: the compiled
+    file's `main` (an import's `main` is its own), foreign names (a function another file
+    defines under one is that file's own), locals (a parameter, a `let`, a lambda's parameter
+    and a match arm's name shadow a renamed name exactly where code generation lets them),
+    builtin names (still refused at top level, t292). Refused with the files named: a `#grad`
+    target two files define (`error: 'f' is marked #grad in <file> and is also defined in <b>;
+    a derivative is named after its function ('f__grad'), so the name needs one definition:
+    rename one of them`), and a name code the compiler generates calls or reads by its spelling
+    (`sha256_hex`, `unauth`, `auth_make`, `float_arr_map`, `float_arr_map2`, `float_arr_sum`,
+    `float_dot`, `float_mat_vec`, `float_mat_vec_t`, `float_outer`: `error: '<n>' is defined in
+    <a> and in <b>; code the compiler generates (for #grad and for authenticated types) calls
+    '<n>' by name, so it needs one definition: rename one of them`); such a refusal ends `N
+    error(s) found`. Unchanged: types and constructors (the guard's rule, t472, t484),
+    `import ... as` and the `_` rule (t60, t72), the runtime-label refusal (t481), import
+    cycles.
+  - **How.** Stage 1 (`08a5e1f`) put one resolver, `mod_resolve`, before every pass at every
+    entry point and gave it the import lines (`DImport`) and the merge's copies (`DCopy`), with
+    no change in behaviour. Stage 2 renames only on a clash: the definitions of a name two files
+    define differently become `<name>.mod<K>` (K the file's place in the order of first
+    declaration), and each body's references are rewritten to the definition they mean
+    (`mod_rw`: one arm per syntax-tree constructor and none for the rest; the code generator's
+    scope). A program in which no name has two different definitions from two files takes the
+    walk the guard took and nothing more: no shell call, the same list. Messages print the
+    source spelling (`demangle`, `tools/v5/demangle.rail`, which `tools/ast.rail` imports): the type gate's "in <fn>" and call text,
+    `rail types` and `infer`, arity, pattern and argument-count errors, did-you-mean (which can
+    now suggest such a name), the frame note, the linker's duplicate report and the x86
+    undefined report.
+  - **Measured.** A program with no clash compiles to the same bytes and text as before: the
+    stage-1 seed against this one over the 225 programs of the tree in six modes (`bin`, `asm`,
+    `x86`, `types`, `parse-check`, `infer`), 1,350 of 1,350 the same (1,304 built by both, 46
+    refused by both with the same text), and over 31 out-of-tree programs (`bin`, `asm`), 62 of
+    62 (54 and 8); it makes no shell call (a logging `stat` first on PATH: none for a program
+    importing `sha256`, two files' worth for a clash). On one source the two seeds self-compile
+    to the same bytes in 15.05 s and 15.10 s (mean of 3, the runs overlapping: 14.98 to 15.12
+    against 15.07 to 15.14); the tree's self-compile went from 14.49 s to 15.01 s with its
+    source (785,745 to 824,710 characters of `tools/compile.rail`). `asm
+    stdlib/https_strict.rail`: 3.40 s before and after. A program that imports the TLS stack
+    and clashes takes the slow path: 3.64 s against 3.43 s.
+  - **Planted defects** (each in the compiler, built by the seed, installed as `rail_native`,
+    the real suite run; each test failed, then the compiler's files and the seed were restored
+    and compared byte for byte): each test failed, and the run counted 469 to 481 of 482. t270: every body read in the main
+    file's view (bytes' `hex_to_bytes` reached the program's `hex_digit`: `ff` read as 119).
+    t470: no flag for a second different definition in one file (two `hex_digit.mod0` labels,
+    refused at link, not by the guard). t471: the guard's walk never hands over (the two
+    helpers refused as defined twice). t473: the x86 back end labels a function by its source
+    spelling (`as` refused `_hex_digit` defined twice). t491: a module's own definition not
+    preferred (`could be the one in stdlib/bytes.rail or the one in input`). t492: an
+    application's argument not rewritten (`map helper xs`: `undefined identifier(s): helper`).
+    t493: a use that cannot be resolved not reported (`'helper' is not defined` at link). t494:
+    no fixed point (`fb 5` printed 6). t495: a file's spelling taken for its identity (`'from_d'
+    could be the one in .../md_d.rail or the one in ..././md_d.rail`). t496, twice: the compiled
+    file's `main` renamed (`defines no main`), and a foreign name given a module's spelling
+    (`'abs.mod1' is not defined`). t497: locals rewritten as globals (`in p4: \`helper + 1\`
+    mixes int -> int and int`). t498, twice: no check of the generated-code names (the
+    `sha256_hex` program printed `mine`), and none of `#grad` targets (`'f__grad' is not
+    defined`). t499: `demangle` returning its argument (`in helper.mod0`, `'helper.mod0' takes 1
+    argument(s)`, no did-you-mean).
+  - **Not claimed.** `export`; types and constructors per module; a label prefix for user
+    functions (the `strlen` program is still refused at link); a function named like a C import
+    the runtime calls but does not define (`getenv`) still links and dies; a function named like
+    a runtime label that two files define is renamed and runs, where one alone is refused at
+    link; the `__prove` and `__verify` clones of an authenticated traversal are not checked
+    against a renamed function; two imports that each define `main`, with none in the compiled
+    file, are refused by `run` as a file with no `main`; `rail types`, `infer` and `parse-check`
+    report no use that cannot be resolved (they never ran the duplicate check either); the
+    native-Linux perl rule, an x86 link and a run on Linux of a program with a renamed function
+    (not run here; the x86 assembly was assembled, the Linux binary built); gc_stress does not
+    stress t491's two programs (it reads `let tN = run_test` only, and skips t476b the same way).
+    Found and not fixed (they predate this): a program's identical copy of an imported function
+    written above the import line is judged twice by the type gate; an import cycle hangs the
+    parser; the x86 path refuses the compiler's own source.
+
 ### Fixed
 - **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305
   changed with them. Where two parts of the toolchain disagreed and nothing compared them, and the

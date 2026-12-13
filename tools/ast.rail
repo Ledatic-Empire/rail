@@ -3,6 +3,9 @@
 -- The parser (tools/compile.rail, pa .. pprog_ast) builds these and every pass after it reads
 -- them. Imported by tools/compile.rail.
 
+-- demangle: the name a message prints for a function two modules define (<name>.mod<K>)
+import "tools/v5/demangle.rail"
+
 type Node =
   | NInt str
   | NFloat str

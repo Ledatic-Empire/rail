@@ -11,6 +11,8 @@
 import "tools/v5/asm.rail"
 import "stdlib/codesign.rail"
 import "stdlib/codebuf.rail"
+-- demangle, for a function name two modules define (lk_report_dups)
+import "tools/v5/demangle.rail"
 
 -- ===========================================================================
 -- M1 — data / bss / mod_init section walker.
@@ -213,7 +215,9 @@ lk_dup_syms syms textlabels idx acc =
 -- twice the program (or an import) defines f and so does the runtime or a module the compiler
 -- adds (decimal64 for parse_float), which the duplicate-definition check does not see. A function
 -- whose name has a '.' is one the compiler makes up (no name a program writes has one, since
--- 2026-12-11), so the program does not define it. Any other label comes from a linked file.
+-- 2026-12-11), so the program does not define it, unless it is <name>.mod<K>: the program's
+-- <name>, which two modules define (tools/compile.rail, mod_resolve; 2026-12-13), so a linked
+-- file defines that label too. Any other label comes from a linked file.
 lk_report_dups names textlabels = lk_report_dups_go names textlabels []
 lk_report_dups_go names textlabels seen =
   if names == [] then length seen
@@ -224,7 +228,8 @@ lk_report_dups_go names textlabels seen =
     if lk_in key seen then lk_report_dups_go (tail names) textlabels seen
     else
       let own = "labels a prefix of their own, as .Lmyfile_ for myfile.s)"
-      let msg = if f == "" then cat ["  asm: label '", n, "' is defined twice; a label is defined once (give a linked file's ", own] else if str_contains "." f then cat ["  asm: '_", f, "' is defined twice: `", f, "` is a function the compiler makes up (a '.' is in no name a program writes), so a linked file defines it too (give that file's ", own] else cat ["  asm: '_", f, "' is defined twice: the program defines `", f, "`, which the runtime or a module the compiler adds also defines; rename it (if a linked file defines it, give that file's ", own]
+      let src = demangle f
+      let msg = if f == "" then cat ["  asm: label '", n, "' is defined twice; a label is defined once (give a linked file's ", own] else if src != f then cat ["  asm: '_", f, "' is defined twice: the program defines `", src, "` (two modules define it, so the compiler spells this one `", f, "`), and so does a linked file (give that file's ", own] else if str_contains "." f then cat ["  asm: '_", f, "' is defined twice: `", f, "` is a function the compiler makes up (a '.' is in no name a program writes), so a linked file defines it too (give that file's ", own] else cat ["  asm: '_", f, "' is defined twice: the program defines `", f, "`, which the runtime or a module the compiler adds also defines; rename it (if a linked file defines it, give that file's ", own]
       let _ = print msg
       lk_report_dups_go (tail names) textlabels (cons key seen)
 -- the Rail function a label belongs to, "" for none

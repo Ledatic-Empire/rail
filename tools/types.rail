@@ -170,7 +170,7 @@ hm_set_binding st id t = arr_set (hm_binds st) id t
 -- an error, placed: file:line:col: error: in <fn>: <what>
 hm_err st msg =
   let _ = hm_set_int st 9 0
-  let _ = arr_set (hm_errs_a st) 0 (cons (cat [hm_where st, "error: in ", arr_get (hm_name_a st) 0, ": ", msg]) (hm_errors st))
+  let _ = arr_set (hm_errs_a st) 0 (cons (cat [hm_where st, "error: in ", demangle (arr_get (hm_name_a st) 0), ": ", msg]) (hm_errors st))
   0
 
 -- ── classes: a variable that must be a number, or a number or a string ──
@@ -457,7 +457,7 @@ hm_ast_node node d = match node
   | NFloat v -> v
   | NStr v -> cat ["\"", v, "\""]
   | NBool v -> v
-  | NVar v -> v
+  | NVar v -> demangle v
   | NOp o l r -> cat [hm_ast_operand l (d - 1), " ", o, " ", hm_ast_operand r (d - 1)]
   | NApp f a -> hm_ast_app node d
   | NList es -> "[..]"
@@ -474,7 +474,7 @@ hm_ast_node node d = match node
 hm_ast_operand a0 d = let a = at_peel a0 in match a
   | NOp o l r -> cat ["(", hm_ast_n a d, ")"]
   | _ -> hm_ast_n a d
-hm_ast_app node d = let (f, args) = ast_flat node in cat [if f == ".expr" then "(..)" else f, " ", join " " (hm_ast_args args (d - 1))]
+hm_ast_app node d = let (f, args) = ast_flat node in cat [if f == ".expr" then "(..)" else demangle f, " ", join " " (hm_ast_args args (d - 1))]
 hm_ast_args args d = if args == [] then [] else cons (hm_ast_paren (head args) d) (hm_ast_args (tail args) d)
 hm_ast_paren a0 d = let a = at_peel a0 in match a
   | NApp f x -> cat ["(", hm_ast_n a d, ")"]
@@ -795,7 +795,7 @@ hm_lost_write st env cx node fname args =
         else if hm_sch_fi sch < 0 then 0
         else
           let x = hm_sch_ty sch
-          if hm_head x == "fn" && hm_tys x == [] then hm_err st (cat ["`", hm_ast node, "` writes into a new value: `", v, "` is a function with no parameters, evaluated again at every use, so the write is lost; make it once (`let a = ", v, "`) and pass it"])
+          if hm_head x == "fn" && hm_tys x == [] then hm_err st (cat ["`", hm_ast node, "` writes into a new value: `", demangle v, "` is a function with no parameters, evaluated again at every use, so the write is lost; make it once (`let a = ", demangle v, "`) and pass it"])
           else 0
     | _ -> 0
 -- Two calls the code generator decides by name, refused here (2026-12-11).
@@ -1684,7 +1684,7 @@ hm_report st fns genv k nstatic =
   else
     let nm = hm_fn_name (head fns)
     let sch = hm_scheme nm genv
-    let _ = print (cat ["  ", nm, " : ", hm_sig st sch])
+    let _ = print (cat ["  ", demangle nm, " : ", hm_sig st sch])
     let st2 = if hm_static st (hm_sch_ty sch) then nstatic + 1 else nstatic
     hm_report st (tail fns) genv (k + 1) st2
 

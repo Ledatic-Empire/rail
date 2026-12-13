@@ -1,13 +1,15 @@
 # Names that belong to their module: a design, decided for approach 1a
 
-Status: **design only**. Nothing in this document is implemented. It states the problem as
-measured on master `07ed2b1` (2026-12-11), two approaches, what each breaks, a migration that
-keeps the suite green at every step, and what each costs in the self-hosting compiler.
+Status: **approach 1a is implemented for function names** (branch `usability/f-module-names`,
+2026-12-13; tests t491 to t499, t270, t470, t471 and t473 rewritten). Types, constructors and
+`export` are not: section 8 says what was built, how it differs from section 4, and what is
+open. Sections 1 to 7 are the design as written on 2026-12-12: the problem as measured on master
+`07ed2b1` (2026-12-11), two approaches, what each breaks, a migration that keeps the suite green
+at every step, and what each costs in the self-hosting compiler.
 
 Decided 2026-12-12 by the owner: **approach 1a** (section 4), module-local names with everything
 exported when a file has no `export` line, built after the interim guard of section 3. The guard
-is on branch `usability/b-diagnostics`. Nothing of approach 1a is implemented yet; it is a branch
-of its own, after the guard merges.
+is on branch `usability/b-diagnostics`.
 
 How the numbers were made: every count below was measured on that commit with the seed in the
 tree (`rail_native`, sha256 `b6ce8298...ddd82`), by compiling probe programs with a private
@@ -35,7 +37,8 @@ No module identity survives parsing, and the passes that follow disagree about d
 - **Splice.** `pprog_at` (`tools/compile.rail`) parses each import and merges its declarations
   ahead of the rest of the program (`import_merge`). The merge drops a later declaration only
   when its name and whole body are identical (`decl_key`); a different body under the same
-  name is kept.
+  name is kept. (Out of date since 2026-12-13: the merge drops only an identical declaration
+  from the same file; one from another file is kept as a `DCopy` for the resolver, section 8.)
 - **Bare strings.** A declaration is `DFn str [str] Node` (`tools/ast.rail`). An imported
   function body carries its file in an `NSrc` wrapper, used for error positions and stripped
   before code generation. Types, constructors and foreign declarations carry no source.
@@ -161,12 +164,14 @@ unchanged: they simply never see two equal strings again. `_main` and foreign na
 alone; constructors keep their source spelling in the tables `show` prints; messages demangle.
 User functions get a label prefix the runtime never uses, which also ends the `strlen`
 collision. `import ... as M` and the `_` rule are rebuilt on the resolver (references
-rewritten), or deleted.
+rewritten), or deleted. (As built, only the names that clash are renamed, and there is no label
+prefix yet: section 8.)
 
 **What it breaks.**
 - A program that redefines a library's function *in order to change the library's behaviour*
   (the `json_escape` override). Under module-local names the library keeps its own. Such a
-  program must pass the behaviour in, or copy the function it wants changed.
+  program must pass the behaviour in, or copy the function it wants changed. (The in-tree
+  example is gone: section 8.)
 - `tools/types.rail`'s 11 upward uses, until they move.
 - With "direct imports only" visibility: the 29 transitive-only pairs. Keeping transitive
   visibility at first breaks none; tightening it later is a separate, mechanical step (add
@@ -266,6 +271,7 @@ is rewritten once.
 ## 7. What is settled, and what is not
 
 - **Settled (2026-12-12): approach 1, after the guard, with 1a**, export everything by default.
+  Built for function names on 2026-12-13 (section 8).
   Approach 1 is the smaller change and can be stopped at any step; approach 2 is approach 1 plus
   a spelling rule and a rewrite of every program, and can still follow 1. If it ever does, the
   names the compiler makes up must move off the '.' first: since `usability/d-fmt` they are
@@ -273,7 +279,10 @@ is rewritten once.
   would make '.' writable.
 - **Builtins.** Whether a module's own definition should beat a builtin of the same name
   inside that module. Today a builtin name is refused at top level (t292) and the list grows.
-- **Direct-import-only visibility**, and when.
+- **Direct-import-only visibility**, and when. It needs the upward names of `tools/types.rail`
+  dealt with first: 13 of them, and 8 cannot move down (section 8).
+- **Types and constructors per module**, and `export`.
+- **A label prefix for user functions** (section 8).
 - **Package names** for anything installed by `rail get`: two repositories with one name
   collide in the package directory, and a bare import cannot say `user/repo`. A module design
   decides how a dependency is named in source.
@@ -282,3 +291,50 @@ Not measured, and needed before step 4 of either approach: whether a rename-only
 the compiler's own seed byte-identical; how the REPL behaves when a name is defined twice;
 what the Linux and x86-64 paths do with a duplicate label (their system assemblers should
 refuse it); duplicate labels in out-of-tree corpora that were only scanned, not compiled.
+
+## 8. What was built (2026-12-13), and how it differs from section 4
+
+Branch `usability/f-module-names`, in two commits: stage 1 (`08a5e1f`) gave the resolver
+everything it reads with no change in behaviour, stage 2 the semantics. The rules, in a user's
+words, are in `docs/language-reference.md` (Import System); `tools/compile.rail` has the
+resolver (`mod_resolve`, `docs/COMPILER_TOUR.md` section 2).
+
+- **A file is a module for its function names.** One file under two spellings is one module
+  (its device and inode). A use means its own module's definition, else the one the modules it
+  imports (directly or through theirs) bring when exactly one does; a use two of them could
+  mean, or one in a module that imports none of two definitions, is an error at its line and
+  column that names both files. A name with one definition is seen everywhere, as before. One
+  text in two modules is one definition unless its body uses a name that needs a module's view;
+  then each module keeps its own copy.
+- **Rename only on a clash** replaces "a unique internal string for every name". Only the
+  definitions of a name that two modules define differently (and of a text whose body uses such
+  a name) are renamed, to `<name>.mod<K>`, K the module's place in the order of first
+  declaration; `.` is in no name a program writes, and `demangle` (`tools/v5/demangle.rail`) takes it
+  off in every message. A program with no such name is not changed at all: no shell call, the
+  same bytes and the same messages as before (the corpus comparison in CHANGELOG.md).
+- **Never renamed:** the compiled file's `main` (an import's `main` is its own), foreign
+  names (C symbols; a function another module defines under one is that module's own), builtin
+  names (refused at top level, t292), locals (a parameter, a `let`, a lambda's parameter, a
+  match arm's name shadow a renamed name exactly where code generation lets them).
+- **Refused, naming the files:** a `#grad` target, and a name code the compiler generates calls
+  or reads by its spelling (`sha256_hex`, `unauth`, `auth_make`, `float_arr_map`,
+  `float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t`,
+  `float_outer`), when two modules define it.
+- **Unchanged:** types and constructors (the guard's rule), `import ... as M` and the `_` rule
+  (t60, t72), the runtime-label refusal (t481), import cycles (they still hang the parser).
+- **Step 2 was not needed.** Under the rule that a name with one definition is seen everywhere,
+  an upward use keeps working. The scouts of this work measured 13 upward names in
+  `tools/types.rail` (not 11, on `usability/b-diagnostics` `84d254a`), and 8 of them cannot move
+  down (`types_src` would move up instead). It becomes necessary with direct-import-only
+  visibility (section 7).
+- **The `json_escape` override is gone:** `tools/lsp_server.rail` no longer defines it (only
+  `stdlib/json.rail` does, by a grep of the tree on 2026-12-13).
+- **Open, for a later slice:** the label prefix for user functions (the `strlen` program of
+  section 1 is still refused at link, as under the guard), and the silent case the scouts
+  found: a program function named like a C import the runtime calls but does not define
+  (`getenv x = 0`) links, and the binary dies (exit 139). A prefix ends both. Also open: a
+  function named like a runtime label that two modules define is renamed and so escapes the
+  runtime-label refusal (measured: `str_unwrap` in a program and in its import compiles and
+  each call reaches its own, while one `str_unwrap` alone is refused at link), and the `__prove` and `__verify` clones of
+  an authenticated traversal are named after a function and are not checked against a renamed
+  one.
