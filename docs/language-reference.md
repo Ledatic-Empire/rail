@@ -590,15 +590,64 @@ What stays one space for the whole program: types and constructors (a constructo
 define differently is a compile error that names both), builtin names (refused as top-level
 names), foreign functions (a C symbol keeps its name; a function another file defines under the
 same name is that file's own) and the `main` of the file you compile (an imported file's `main`
-is that file's own). Three kinds of name need one definition, because code the compiler
-generates refers to them by their spelling; two are a compile error that names both files: a
-function marked `#grad` (its derivative is named after it), a function one of whose
-definitions walks an authenticated type (its prover and verifier are named after it,
-`<name>__prove` and `<name>__verify`), and the names that code calls or recognizes
-(`sha256_hex`, `unauth`, `auth_make`, and the `float_arr_map`, `float_arr_map2`,
-`float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and `float_outer` that `#grad`
-uses). There is no `export` list yet: everything a file defines is visible to the files that
-import it.
+is that file's own). Some names need one definition where code the compiler generates refers to
+them by their spelling, and only where that code is generated; two definitions there are a
+compile error that names both files. A function marked `#grad` (its derivative is named after
+it). In a program that has an authenticated type and defines `sha256_hex` (the programs for
+which provers and verifiers are made): a function one of whose definitions has the traversal
+shape, a body that is `match unauth <parameter>` (its prover and verifier are named after it,
+`<name>__prove` and `<name>__verify`), and `sha256_hex`, `unauth` and `auth_make`. In a program
+with a `#grad` mark: the `float_arr_map`, `float_arr_map2`, `float_arr_sum`, `float_dot`,
+`float_mat_vec`, `float_mat_vec_t` and `float_outer` that `#grad` uses. In any other program
+these are names like any other: a program may define its own `sha256_hex` beside
+`stdlib/sha256.rail`'s, or its own `float_dot` beside `stdlib/float_arr.rail`'s, and each file's
+calls reach its own. There is no `export` list yet: everything a file defines is visible to the
+files that import it.
+
+### Known defects: two exceptions to the module rule
+
+Each gives a wrong answer with no message. Both were there before function names belonged to
+their file (the compiler of stage 1 prints the same), and whether the two features are rebuilt
+or removed is not decided.
+
+1. **`import ... as M`**: the library's calls inside its own bodies are not prefixed, so they
+   reach the importing program's unprefixed function of that name. With `ql.rail`
+
+   ```rail
+   helper x = x + 1
+   pub x = helper x
+   ```
+
+   this program prints `500` (the program's `helper`), where `import "ql.rail"` and `pub 5`
+   print `6`:
+
+   ```rail
+   import "ql.rail" as M
+   helper x = x * 100
+   main =
+     let _ = print (show (M_pub 5))
+     0
+   ```
+
+2. **A `_` name is dropped from its own file**: a function whose name starts with `_` is removed
+   from the library itself, not only from what its importers see, so the library's calls reach
+   the importing program's function of that name, or nothing. With `up.rail`
+
+   ```rail
+   _p x = 5
+   pub x = _p x
+   ```
+
+   this program prints `7` (the program's `_p`), where a library function named `p` gives `5`;
+   without the program's `_p` it is refused (`'_p' is not defined`):
+
+   ```rail
+   import "up.rail"
+   _p x = 7
+   main =
+     let _ = print (show (pub 1))
+     0
+   ```
 
 ### Qualified Imports
 
@@ -643,6 +692,11 @@ arrive untagged as the FFI passes them (ints as machine integers, strings as poi
 bytes); the result is retagged by the declared return kind. A file no directory has is a compile
 error naming the path. A string starting with `-` (`link "-lsqlite3"`) is still parsed and not
 acted upon, and the x86-64 backend ignores every link declaration.
+
+A linked file must not name the label of a Rail function (`b _helper`). A function two files
+define is given an internal spelling (`helper.mod1`), so there may be no `_helper`, and a label
+the file uses that nothing defines is not refused at link: the program links and dies at load
+(`dyld: Symbol not found: _helper`), with or without module names.
 
 ## Foreign Function Interface (FFI)
 

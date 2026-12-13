@@ -295,10 +295,12 @@ refuse it); duplicate labels in out-of-tree corpora that were only scanned, not 
 
 ## 8. What was built (2026-12-13), and how it differs from section 4
 
-Branch `usability/f-module-names`, in two commits: stage 1 (`08a5e1f`) gave the resolver
-everything it reads with no change in behaviour, stage 2 the semantics. The rules, in a user's
-words, are in `docs/language-reference.md` (Import System); `tools/compile.rail` has the
-resolver (`mod_resolve`, `docs/COMPILER_TOUR.md` section 2).
+Branch `usability/f-module-names`, in four commits: stage 1 (`08a5e1f`) gave the resolver
+everything it reads with no change in behaviour, stage 2 (`23c52e2`) the semantics, and a round
+of fixes followed each of two reviews (`d50f820` after the first; the second's is the commit
+that wrote this sentence). The rules, in a user's words, are in `docs/language-reference.md`
+(Import System); `tools/compile.rail` has the resolver (`mod_resolve`, `docs/COMPILER_TOUR.md`
+section 2).
 
 - **A file is a module for its function names.** One file under two spellings is one module
   (its device and inode). A use means its own module's definition, else the one the modules it
@@ -323,14 +325,22 @@ resolver (`mod_resolve`, `docs/COMPILER_TOUR.md` section 2).
   names (C symbols; a function another module defines under one is that module's own), builtin
   names (refused at top level, t292), locals (a parameter, a `let`, a lambda's parameter, a
   match arm's name shadow a renamed name exactly where code generation lets them).
-- **Refused, naming the files**, when two modules define it, because code the compiler
-  generates refers to it by its spelling: a `#grad` target (its derivative is named after it);
-  a function one of whose definitions walks an authenticated type (its `__prove` and `__verify`
-  clones are named after it); and a name that code calls or recognizes (`sha256_hex`, `unauth`,
-  `auth_make`, `float_arr_map`, `float_arr_map2`, `float_arr_sum`, `float_dot`,
-  `float_mat_vec`, `float_mat_vec_t`, `float_outer`).
-- **Unchanged:** types and constructors (the guard's rule), `import ... as M` and the `_` rule
-  (t60, t72), the runtime-label refusal (t481), import cycles (they still hang the parser).
+- **Refused, naming the files**, when two modules define it and code the compiler generates
+  refers to it by its spelling, which is decided by the generator's own gate (`auth_gen_on`,
+  `grad_gen_on`, called by the generator and by the resolver alike): a `#grad` target (its
+  derivative is named after it); in a program that has an authenticated type and defines
+  `sha256_hex`, a function one of whose definitions has the traversal shape `synth_clones`
+  reads (its `__prove` and `__verify` clones are named after it) and `sha256_hex`, `unauth`
+  and `auth_make`; in a program with a `#grad` mark, `float_arr_map`, `float_arr_map2`,
+  `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and `float_outer`. In any
+  other program each is a name like any other.
+- **Unchanged:** types and constructors (the guard's rule), `import ... as M` (t60, t72) and
+  the `_` rule (t60's library has a `_private`; no test reads it), the runtime-label refusal
+  (t481), import cycles (they still hang the parser). The first two contradict the module rule
+  and are known defects, measured the same before module names: after `import ... as M` a
+  library's own calls reach the program's unprefixed function of that name, and a library's `_`
+  function is dropped from the library itself, so its calls reach the program's
+  (`docs/language-reference.md`, Import System).
 - **Step 2 was not needed.** Under the rule that a name with one definition is seen everywhere,
   an upward use keeps working. The scouts of this work measured 13 upward names in
   `tools/types.rail` (not 11, on `usability/b-diagnostics` `84d254a`), and 8 of them cannot move
@@ -347,6 +357,11 @@ resolver (`mod_resolve`, `docs/COMPILER_TOUR.md` section 2).
   each call reaches its own, while one `str_unwrap` alone is refused at link). The place of a
   use that cannot be resolved is the expression's, not the name's: the parser gives a position
   to an expression it enters through `pe`, not to a name inside one; a finer place is a change
-  to the parser.
-- **The review** (two reviewers on `23c52e2`, then one commit of fixes): the findings, what was
-  done about each and the mutation table are in the CHANGELOG entry.
+  to the parser. A linked `.s` file that names a Rail function's label (`b _helper`) links and
+  dies at load when two files define `helper` (there is no `_helper`); any label a linked file
+  uses and nothing defines did so before. The label prefix is its home too. A function two
+  imports define, named like a constructor, gets one collision error or two depending on
+  whether the type line comes before the imports or after them.
+- **The reviews** (two reviewers on `23c52e2`, then one commit of fixes; one more reviewer on
+  `d50f820`, then a second commit of fixes): the findings, what was done about each and the
+  mutation tables are in the CHANGELOG entry.

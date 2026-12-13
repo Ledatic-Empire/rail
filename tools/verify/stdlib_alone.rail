@@ -13,8 +13,8 @@
 -- And a naming rule: no name is defined in two modules (a `foreign` declaration may repeat: it
 -- declares, it does not define). Since 2026-12-13 a function name belongs to its file, but types
 -- and constructors are still one space for the whole program, and a function two stdlib modules
--- defined would make an unqualified use of it, from a program that imports both, an error (it
--- could mean either).
+-- defined with two different texts would make an unqualified use of it, from a program that
+-- imports both, an error (it could mean either; two identical texts are one definition).
 -- Run from the repo root:  ./rail_native run tools/verify/stdlib_alone.rail
 -- Each module is compiled at the default arena (until 2026-12-11 at RAIL_ARENA_MB=3000, which no
 -- longer changed anything).

@@ -1570,7 +1570,7 @@ mod_slow ds fname =
   let msgs = arr_new n []
   let _ = mod_mark ds 0 keep
   let _ = mod_decide infos set classes tab keep rename msgs
-  let _ = mod_gen_check classes msgs ds
+  let _ = mod_gen_check classes msgs ds (auth_gen_on ds, grad_gen_on ds)
   let _ = mod_grad_check ds 0 ids classes fname msgs
   mod_out ds 0 0 (fname, ids, views, keep, rename, msgs)
 
@@ -1669,11 +1669,13 @@ mod_twice nm d d0 fname =
   dup_msg nm file ln what file0 ln0 what0
 
 -- (name, kind, the first entry of each module in order, flags) for each name with two entries
--- or more. kind: "flat" for a builtin's name (builtin_redefined refuses it) and for foreign
--- declarations of one name that differ (one C symbol), judged as the guard judged them, each
--- definition against the first; "one" when one module defines it (a second different definition
--- there is the guard's error, S3); "same" for one text in two or more modules; "diff" for two
--- texts or more in two modules or more
+-- or more. kind: "flat" for a builtin's name (builtin_redefined refuses it), judged as the guard
+-- judged it, each definition against the first, and for foreign declarations of one name that
+-- differ (one C symbol), each foreign declaration against the first foreign declaration: a
+-- function of that name is its file's own and not part of that judgement, so only its file's
+-- rule (S3) is said of it, as of a declaration that judgement did not flag; "one" when one
+-- module defines it (a second different definition there is the guard's error, S3); "same" for
+-- one text in two or more modules; "diff" for two texts or more in two modules or more
 mod_infos names tab fname =
   if names == [] then []
   else
@@ -1685,10 +1687,16 @@ mod_info nm es fname =
   if str_in nm builtin_call_names || str_in nm float_builtin_names then (nm, "flat", [], mod_flat nm (head es) (tail es) fname)
   else
     let (defs, flags) = mod_defs nm es fname [] []
-    if tail (mod_keys (mod_foreigns defs) []) != [] then (nm, "flat", [], mod_flat nm (head es) (tail es) fname)
+    if tail (mod_keys (mod_foreigns defs) []) != [] then
+      let fs = mod_foreigns es
+      let ff = mod_flat nm (head fs) (tail fs) fname
+      (nm, "flat", [], append ff (mod_flags_but ff flags))
     else
       let kind = if tail (mod_keys defs []) != [] then "diff" else if tail defs != [] then "same" else "one"
       (nm, kind, defs, flags)
+-- the flags whose position no flag of ff has
+mod_flags_but ff flags = if flags == [] then [] else let (j, m) = head flags in if mod_flag_has j ff then mod_flags_but ff (tail flags) else cons (head flags) (mod_flags_but ff (tail flags))
+mod_flag_has j ff = if ff == [] then false else let (k, m) = head ff in if k == j then true else mod_flag_has j (tail ff)
 mod_flat nm e0 es fname =
   if es == [] then []
   else
@@ -1699,22 +1707,26 @@ mod_flat nm e0 es fname =
     else if decl_key d == decl_key d0 then rest
     else cons (j, mod_twice nm d d0 fname) rest
 -- the first entry of each module, and the guard's error for a later one of the same module that
--- differs from it, once per text: seen holds (module, text) for the first entry and for each one
--- flagged, so a text the module defines twice under two spellings of its file (the merge's copy)
--- is said once, and a copy that carries the only second text of its file is said
+-- differs from it, as the guard (mod_go) judges it: each declaration against the first, one
+-- identical to the first is one definition. A declaration is said once: seen holds (module, its
+-- line as mod_place gives it, text) for the first entry and each one flagged, so the merge's copy
+-- of a declaration (its file reached under two spellings) is not said again, a copy that
+-- carries the only second text of its file is said, and a third definition whose text is the
+-- second's is said too (its line is its own)
 mod_defs nm es fname defs flags = mod_defs_go nm es fname defs flags []
 mod_defs_go nm es fname defs flags seen =
   if es == [] then (reverse defs, reverse flags)
   else
     let e = head es
     let (m, j, d, c) = e
-    let mk = cat [m, "\t", decl_key d]
+    let (file, ln, what) = mod_place d fname
+    let mk = cat [m, "\t", show ln, "\t", decl_key d]
     let mine = mod_def_in m defs
     if mine == [] then mod_defs_go nm (tail es) fname (cons e defs) flags (cons mk seen)
-    else if fv_has mk seen then mod_defs_go nm (tail es) fname defs flags seen
     else
       let (m0, j0, d0, c0) = head mine
-      mod_defs_go nm (tail es) fname defs (cons (j, mod_twice nm d d0 fname) flags) (cons mk seen)
+      if decl_key d == decl_key d0 || fv_has mk seen then mod_defs_go nm (tail es) fname defs flags seen
+      else mod_defs_go nm (tail es) fname defs (cons (j, mod_twice nm d d0 fname) flags) (cons mk seen)
 mod_def_in m defs = if defs == [] then [] else let (m1, j, d, c) = head defs in if m1 == m then [head defs] else mod_def_in m (tail defs)
 mod_foreigns defs = if defs == [] then [] else let (m, j, d, c) = head defs in if mod_is_foreign d then cons (head defs) (mod_foreigns (tail defs)) else mod_foreigns (tail defs)
 mod_keys defs acc = if defs == [] then acc else let (m, j, d, c) = head defs in let k = decl_key d in mod_keys (tail defs) (if fv_has k acc then acc else cons k acc)
@@ -1868,28 +1880,33 @@ mod_rename es cls keep rename =
 -- whether the class of module m is kept at position j
 mod_cls_own m j cls = if cls == [] then false else let (iname, r, k, mem) = head cls in if r == m && k == j then true else mod_cls_own m j (tail cls)
 
--- S10: a name the compiler's generated code refers to by its spelling needs one definition.
--- (ii) The bare names in inject_auth_fns, synth_auth_decls, synth_verify_fn and
--- synth_ideal_prims (sha256_hex, unauth, auth_make) and those synth_grad_decls and the
--- derivative helpers call or recognize (float_arr_map, float_arr_map2, float_arr_sum, float_dot,
--- float_mat_vec, float_mat_vec_t, float_outer). (iii) A function one of whose definitions walks
--- an authenticated type (auth_fn_param, the shape synth_clones reads): its prover and verifier
+-- S10: a name the compiler's generated code refers to by its spelling needs one definition,
+-- when that code is generated: gates is (auth_gen_on, grad_gen_on) of the program, the
+-- generators' own gates, so a refusal is made exactly when its generator runs. (ii) Under the
+-- first, the bare names in inject_auth_fns, synth_auth_decls, synth_verify_fn and
+-- synth_ideal_prims (sha256_hex, unauth, auth_make); under the second, those synth_grad_decls
+-- and the derivative helpers call or recognize (float_arr_map, float_arr_map2, float_arr_sum,
+-- float_dot, float_mat_vec, float_mat_vec_t, float_outer). (iii) Under the first, a function one
+-- of whose definitions has the shape synth_clones reads (auth_fn_param): its prover and verifier
 -- are named after it. Each name in classes has two classes or more (mod_res).
-mod_gen_names = ["sha256_hex", "unauth", "auth_make", "float_arr_map", "float_arr_map2", "float_arr_sum", "float_dot", "float_mat_vec", "float_mat_vec_t", "float_outer"]
-mod_gen_check classes msgs ds =
+mod_auth_names = ["sha256_hex", "unauth", "auth_make"]
+mod_grad_names = ["float_arr_map", "float_arr_map2", "float_arr_sum", "float_dot", "float_mat_vec", "float_mat_vec_t", "float_outer"]
+mod_gen_check classes msgs ds gates =
   if classes == [] then 0
   else
+    let (auth, grad) = gates
     let (nm, cls) = head classes
     let c2 = head (tail cls)
-    let walker = mod_cls_auth cls ds
-    let _ = if str_in nm mod_gen_names then mod_flag_at (mod_cls_pos c2) (cat ["error: '", nm, "' is defined in ", mod_cls_file (head cls), " and in ", mod_cls_file c2, "; code the compiler generates (for #grad and for authenticated types) refers to '", nm, "' by name, so it needs one definition: rename one of them"]) msgs
+    let walker = if auth then mod_cls_auth cls ds else []
+    let _ = if (auth && str_in nm mod_auth_names) || (grad && str_in nm mod_grad_names) then mod_flag_at (mod_cls_pos c2) (cat ["error: '", nm, "' is defined in ", mod_cls_file (head cls), " and in ", mod_cls_file c2, "; code the compiler generates (for #grad and for authenticated types) refers to '", nm, "' by name, so it needs one definition: rename one of them"]) msgs
     else if walker == [] then 0
     else
       let (a, b) = mod_pair_with (head walker) cls
       mod_flag_at (mod_cls_pos b) (cat ["error: '", nm, "' is defined in ", mod_cls_file a, " and in ", mod_cls_file b, ", and one of them walks an authenticated type; its prover and verifier are named after it ('", nm, "__prove', '", nm, "__verify'), so the name needs one definition: rename one of them"]) msgs
-    mod_gen_check (tail classes) msgs ds
+    mod_gen_check (tail classes) msgs ds gates
 mod_flag_at j msg msgs = arr_set msgs j (cons (msg, 1) (arr_get msgs j))
--- the first class whose definition walks an authenticated type, as a list of one, or []
+-- the first class whose definition has the shape synth_clones reads (in a program whose prover
+-- and verifier are made, it walks an authenticated type), as a list of one, or []
 mod_cls_auth cls ds =
   if cls == [] then []
   else if mod_walks_auth (mod_nth ds (mod_cls_pos (head cls))) then [head cls]
@@ -1948,8 +1965,10 @@ mod_rw_body b ps view file =
   let errs = arr_new 1 []
   let b2 = mod_rw b ps 0 (view, file, errs)
   (b2, mod_once (reverse (arr_get errs 0)) [])
--- a name that cannot be resolved is said once in a body, at its first place in the walk (the
--- parser copies a match's scrutinee into each variable arm, and a name may be used twice)
+-- a name that cannot be resolved is said once in a body, at its first place in the text (the
+-- parser copies a match's scrutinee into each variable arm, and a name may be used twice; the
+-- walk takes each node's parts in the order the text has them, an arm's guard before its body).
+-- The key is the name alone: a body is walked in one view, and a view gives a name one kind
 mod_once ms seen =
   if ms == [] then []
   else
@@ -1984,15 +2003,18 @@ mod_rw node scope pos cx = match node
   | NSrc f x -> NSrc f (mod_rw x scope pos cx)
 mod_rw_l ns scope pos cx = if ns == [] then [] else cons (mod_rw (head ns) scope pos cx) (mod_rw_l (tail ns) scope pos cx)
 mod_rw_arms arms scope pos cx = if arms == [] then [] else cons (mod_rw_arm (head arms) scope pos cx) (mod_rw_arms (tail arms) scope pos cx)
+-- the guard first, as the text has it, so a name in both is said at the guard
 mod_rw_arm a scope pos cx = match a
-  | Arm c bs b g -> Arm c bs (mod_rw b (append bs scope) pos cx) (mod_rw_guard g (append bs scope) pos cx)
+  | Arm c bs b g ->
+    let g2 = mod_rw_guard g (append bs scope) pos cx
+    Arm c bs (mod_rw b (append bs scope) pos cx) g2
 mod_rw_guard g scope pos cx = match g
   | NoGuard -> NoGuard
   | Guard n -> Guard (mod_rw n scope pos cx)
 -- a name not bound in scope: its spelling in the view, or, when the view cannot tell which
 -- definition it means, the name as written (no definition has that spelling any more, so it
--- cannot reach the wrong one) and the error at the use, keyed by its kind and name; in the view
--- mod_body_uses builds ("u") the use alone is recorded
+-- cannot reach the wrong one) and the error at the use, keyed by the name (mod_once); in the
+-- view mod_body_uses builds ("u") the use alone is recorded
 mod_rw_var v node pos cx =
   let (view, file, errs) = cx
   let (k, a, b) = mod_view_of v view
@@ -2001,7 +2023,7 @@ mod_rw_var v node pos cx =
   else
     let at = if pos > 0 then cat [file, ":", show (pos / 4096), ":", show (pos % 4096)] else file
     let msg = if k == "b" then cat [at, ": error: '", v, "' could be the one in ", a, " or the one in ", b, ": this file's imports bring in both and it defines neither; define your own '", v, "' here, or import only one of them"] else if k == "c" then cat [at, ": error: '", v, "' is defined in ", a, " and in ", b, ", and this file imports neither; define your own '", v, "' here, or import the one you mean"] else ""
-    let _ = arr_set errs 0 (cons (cat [k, ":", v], msg) (arr_get errs 0))
+    let _ = arr_set errs 0 (cons (v, msg) (arr_get errs 0))
     node
 -- whether a flag is a use that could not be resolved, not a name defined twice
 mod_flags_resolve flags = if flags == [] then false else let (i, m, k) = head flags in if k == 1 then true else mod_flags_resolve (tail flags)
@@ -4519,16 +4541,28 @@ auth_helper_src _ =
        "    __auth_dec pj (vstart + n) end (cons v acc)\n",
        "__auth_fields pj = __auth_dec pj 1 (length (chars pj)) []\n"]
 
+-- The generator's gate (2026-12-13): provers, verifiers and digests are made only for a program
+-- that has an authenticated type and defines sha256_hex. The resolver asks the same function
+-- before it refuses a name this code refers to (S10, mod_gen_check), so the two cannot disagree;
+-- it asks of the program as parsed, so the gate reads through the merge's copies (DCopy) and
+-- past the import lines (DImport, which declare neither).
+auth_gen_on ds = auth_gen_go ds false false
+auth_gen_go ds ty sh =
+  if ty && sh then true
+  else if ds == [] then false
+  else
+    let d = mod_inner (head ds)
+    auth_gen_go (tail ds) (ty || auth_type_of d != []) (sh || decl_fn_name d == "sha256_hex")
+
 inject_auth_fns decls =
-  let types = collect_auth_types decls
-  if types == [] then decls
-  else if decls_have_fn "sha256_hex" decls then
+  if auth_gen_on decls == false then decls
+  else
+    let types = collect_auth_types decls
     let helpers = pprog_ast (auth_rename_toks (tokenize (auth_helper_src 0)) [])
     let d0 = append decls helpers
     let d1 = append d0 (synth_auth_decls types)
     let d2 = append d1 (synth_ideal_prims decls)
     append d2 (synth_clones decls types)
-  else decls
 
 auth_rename_toks ts acc =
   if ts == [] then rev acc
@@ -5667,10 +5701,13 @@ synth_grad_decls marks decls =
             cons gfn (cons rgfn rest)
           else cons gfn rest
 
+-- The generator's gate: derivatives are made only for a program with a `#grad` mark. The
+-- resolver asks it too (S10, mod_gen_check), of the program as parsed, through its copies.
+grad_gen_on ds = if ds == [] then false else if grad_mark_of (mod_inner (head ds)) != [] then true else grad_gen_on (tail ds)
+
 inject_grad_fns decls =
-  let marks = collect_grad_marks decls
-  if marks == [] then decls
-  else append (strip_grad_marks decls) (synth_grad_decls marks decls)
+  if grad_gen_on decls == false then decls
+  else append (strip_grad_marks decls) (synth_grad_decls (collect_grad_marks decls) decls)
 
 -- ===========================================================================
 -- FUNCTION CODEGEN: prologue, early return, GC slot bits, compile_func
@@ -8330,7 +8367,7 @@ driver_mod_locals sd =
   drv_cmd "mod_locals_shadow" (cat ["--out-prefix ", sd, "/ml run ", p]) ["6\n28\n1005\n41\n9\n9\n11\n9\nrc=0;"] 0
 -- t498: a name code the compiler generates depends on by its spelling needs one definition
 -- (S10): a #grad target defined in another module too, in both of its forms, and sha256_hex
--- and float_arr_sum beside the stdlib's
+-- (under an authenticated type) and float_arr_sum (under a #grad mark) beside the stdlib's
 driver_mod_generated sd =
   let _ = print "  --- mod_generated_names ---"
   let g = cat [sd, "/mg_g.rail"]
@@ -8343,8 +8380,8 @@ driver_mod_generated sd =
   let _ = write_file g2 "f x = x *. 3.0\n"
   let _ = write_file p1 (cat ["import \"", g, "\"\n#grad f\nf x = (x *. x) +. (3.0 *. x)\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n"])
   let _ = write_file p2 (cat ["import \"", g, "\"\nimport \"", g2, "\"\n#grad f\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n"])
-  let _ = write_file p3 "import \"stdlib/sha256.rail\"\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  0\n"
-  let _ = write_file p4 "import \"stdlib/float_arr.rail\"\nfloat_arr_sum a = 0.0\nmain =\n  let _ = print (show_float (float_arr_sum (float_arr_new 2 1.0)))\n  0\n"
+  let _ = write_file p3 "import \"stdlib/sha256.rail\"\ntype AT = | ALeaf s | ANode auth AT\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  0\n"
+  let _ = write_file p4 "import \"stdlib/float_arr.rail\"\n#grad sq4\nsq4 x = x *. x\nfloat_arr_sum a = 0.0\nmain =\n  let _ = print (show_float (float_arr_sum (float_arr_new 2 1.0)))\n  0\n"
   let o = shell (cat ["for n in 1 2 3 4; do ./rail_native --out-prefix ", sd, "/mg$n run ", sd, "/mg$n.rail 2>&1; echo \"rc=$?;\"; done"])
   let tail1 = "; a derivative is named after its function ('f__grad'), so the name needs one definition: rename one of them\n1 error(s) found\nrc=1;"
   let w1 = cat ["error: 'f' is marked #grad in ", p1, " and is also defined in ", g, tail1]
@@ -8399,9 +8436,9 @@ driver_mod_grad_callee sd =
   let ok = str_contains "error: #grad f: cannot differentiate the call to 'sq' with respect to 'x'" o && str_contains "1 error(s) found\nrc=1;" o && str_contains ".mod" o == false
   mr_say "the call to 'sq'" ok o
 -- t501: a name derived from a renamed function (the derivative helper of `g`, which two files
--- define) prints as the program would spell it, `g__grad`, in the undefined-name error and in
--- the link refusal, on macOS and through the Linux linker; and demangle strips every
--- `.mod<digits>` and nothing else
+-- define) prints as the program would spell it, `g__grad`, in the undefined-name error (its
+-- did-you-mean in full) and in the link refusal, on macOS and through the Linux linker; and
+-- demangle strips every `.mod<digits>` and nothing else
 driver_mod_derived_names sd =
   let _ = print "  --- mod_derived_names_spelled ---"
   let tag = last_of (split "/" sd)
@@ -8411,8 +8448,9 @@ driver_mod_derived_names sd =
   let _ = write_file p (cat ["import \"stdlib/float_arr.rail\"\nimport \"", a, "\"\ng x = x *. x\n#grad f\nf xs = float_arr_map g xs\nmain =\n  let d = f__grad (float_arr_new 2 3.0)\n  let _ = print (show_float (float_arr_get d 0))\n  0\n"])
   let o = mr_run sd "mdn" "run" p
   let l = shell (cat ["./rail_native --out-prefix ", sd, "/mdnl linux ", p, " 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; rm -rf /tmp/rail_mdn_", tag, "_*"])
-  let ok_r = str_contains "error: 'g__grad' is not defined" o && str_contains "link: refused, undefined identifier(s): g__grad\n" o && str_contains "rc=1;" o && str_contains ".mod" o == false
-  let ok_l = str_contains "error: 'g__grad' is not defined" l && (str_contains "TOOLS" l == false || str_contains "`_RAIL_UNDEFINED_IDENT.g__grad'" l) && str_contains ".mod" l == false
+  let said = "error: 'g__grad' is not defined; did you mean 'f__grad'?\n"
+  let ok_r = str_contains said o && str_contains "link: refused, undefined identifier(s): g__grad\n" o && str_contains "rc=1;" o && str_contains ".mod" o == false
+  let ok_l = str_contains said l && (str_contains "TOOLS" l == false || str_contains "`_RAIL_UNDEFINED_IDENT.g__grad'" l) && str_contains ".mod" l == false
   let bad = mr_demangle_bad [("a.mod0", "a"), ("a.mod12__grad", "a__grad"), ("a.mod3.grad_elt", "a.grad_elt"), ("fetch.mod1__prove", "fetch__prove"), ("x_mod1", "x_mod1"), ("mod0", "mod0"), ("a.model", "a.model"), ("a.mod", "a.mod"), ("a.modx1", "a.modx1")]
   mr_say "g__grad in the error and the link refusal (run and linux); demangle strips every .mod<digits>" (ok_r && ok_l && bad == "") (cat [o, "\n---\n", l, "\n--- demangle: ", bad])
 mr_demangle_bad cs =
@@ -8423,24 +8461,40 @@ mr_demangle_bad cs =
     cat [if got == want then "" else cat [s, " gave ", got, "; "], mr_demangle_bad (tail cs)]
 -- t502: a function two files define, one of which walks an authenticated type, is refused: its
 -- prover and verifier are named after it (S10 iii); the same program with the import's function
--- renamed runs
+-- renamed runs. The refusal names the walker's file and another: with three files and the
+-- walker third, the first file and the walker's (never two that do not walk); with the walker
+-- in the import and a plain function in the program, the two files (never one twice)
 driver_mod_auth_clash sd =
   let _ = print "  --- mod_auth_traversal_clash ---"
   let a = cat [sd, "/mau_lib.rail"]
   let a2 = cat [sd, "/mau_lib2.rail"]
+  let a3 = cat [sd, "/mau_lib3.rail"]
+  let w = cat [sd, "/mau_libw.rail"]
   let p = cat [sd, "/mau.rail"]
   let q = cat [sd, "/mau2.rail"]
+  let r = cat [sd, "/mau3.rail"]
+  let s = cat [sd, "/mau4.rail"]
   let _ = write_file a "fetch t p = 0\n"
   let _ = write_file a2 "fetch9 t p = 0\n"
-  let body = "type Tree = | Tip s | Bin auth Tree auth Tree\nfetch t path = match unauth t\n  | Tip s -> s\n  | Bin l r -> if head path == 0 then fetch l (tail path) else fetch r (tail path)\nmain =\n  let t = Bin (Bin (Tip \"alpha\") (Tip \"bravo\")) (Bin (Tip \"charlie\") (Tip \"delta\"))\n  let pbuf = arr_new 1 []\n  let v = fetch__prove t (cons 1 (cons 0 [])) pbuf\n  let pf = arr_get pbuf 0\n  let _ = print (cat [v, \" \", show (length pf)])\n  0\n"
+  let _ = write_file a3 "fetch t p = 1\n"
+  let walker = "type Tree = | Tip s | Bin auth Tree auth Tree\nfetch t path = match unauth t\n  | Tip s -> s\n  | Bin l r -> if head path == 0 then fetch l (tail path) else fetch r (tail path)\n"
+  let body = cat [walker, "main =\n  let t = Bin (Bin (Tip \"alpha\") (Tip \"bravo\")) (Bin (Tip \"charlie\") (Tip \"delta\"))\n  let pbuf = arr_new 1 []\n  let v = fetch__prove t (cons 1 (cons 0 [])) pbuf\n  let pf = arr_get pbuf 0\n  let _ = print (cat [v, \" \", show (length pf)])\n  0\n"]
   let _ = write_file p (cat ["import \"stdlib/sha256.rail\"\nimport \"", a, "\"\n", body])
   let _ = write_file q (cat ["import \"stdlib/sha256.rail\"\nimport \"", a2, "\"\n", body])
-  let o = cat [mr_run sd "mau" "run" p, mr_run sd "mau2" "run" q]
-  let w = cat ["error: 'fetch' is defined in ", a, " and in ", p, ", and one of them walks an authenticated type; its prover and verifier are named after it ('fetch__prove', 'fetch__verify'), so the name needs one definition: rename one of them\n1 error(s) found\nrc=1;"]
-  mr_say "refused naming both files; renamed by hand it prints charlie 3" (str_contains w o && str_contains "charlie 3\nrc=0;" o) o
+  let _ = write_file r (cat ["import \"stdlib/sha256.rail\"\nimport \"", a, "\"\nimport \"", a3, "\"\n", body])
+  let _ = write_file w (cat ["import \"stdlib/sha256.rail\"\n", walker])
+  let _ = write_file s (cat ["import \"", w, "\"\nfetch a b = a + b\nmain =\n  let _ = print (show (fetch 1 2))\n  0\n"])
+  let o = cat [mr_run sd "mau" "run" p, mr_run sd "mau2" "run" q, mr_run sd "mau3" "run" r, mr_run sd "mau4" "run" s]
+  let tl = ", and one of them walks an authenticated type; its prover and verifier are named after it ('fetch__prove', 'fetch__verify'), so the name needs one definition: rename one of them\n1 error(s) found\nrc=1;"
+  let w1 = cat ["error: 'fetch' is defined in ", a, " and in ", p, tl]
+  let w3 = cat ["error: 'fetch' is defined in ", a, " and in ", r, tl]
+  let w4 = cat ["error: 'fetch' is defined in ", w, " and in ", s, tl]
+  mr_say "refused naming the walker's file and another; renamed by hand it prints charlie 3" (has_all [w1, w3, w4, "charlie 3\nrc=0;"] o) o
 -- t503: a definition two files define differently inside one file is said once (S3): (a) the
 -- file reached under two spellings, on the slow path (a program helper meets the file's own);
--- (b) a file whose second definition is also another file's text, imported before it and after
+-- (b) a file whose second definition is also another file's text, imported before it and after;
+-- (c) as (a), with a third definition whose text is the second's: each later definition is said
+-- once, at lines 2 and 3, the count 2
 driver_mod_dup_once sd =
   let _ = print "  --- mod_duplicate_said_once ---"
   let d = cat [sd, "/mdo_d.rail"]
@@ -8451,6 +8505,10 @@ driver_mod_dup_once sd =
   let m = cat [sd, "/mdo_m.rail"]
   let q1 = cat [sd, "/mdo_nm.rail"]
   let q2 = cat [sd, "/mdo_mn.rail"]
+  let d3 = cat [sd, "/mdo_d3.rail"]
+  let x3 = cat [sd, "/mdo_x3.rail"]
+  let y3 = cat [sd, "/mdo_y3.rail"]
+  let p3 = cat [sd, "/mdo3.rail"]
   let _ = write_file d "g x = 1\ng x = 2\nhelper x = x * 7\n"
   let _ = write_file x (cat ["import \"", d, "\"\nsf x = g x\n"])
   let _ = write_file y (cat ["import \"", sd, "/./mdo_d.rail\"\nsg x = g x\n"])
@@ -8459,23 +8517,33 @@ driver_mod_dup_once sd =
   let _ = write_file m "g x = 1\ng x = 2\n"
   let _ = write_file q1 (cat ["import \"", n, "\"\nimport \"", m, "\"\nmain = 0\n"])
   let _ = write_file q2 (cat ["import \"", m, "\"\nimport \"", n, "\"\nmain = 0\n"])
+  let _ = write_file d3 "g x = 1\ng x = 2\ng x = 2\nhelper x = x * 7\n"
+  let _ = write_file x3 (cat ["import \"", d3, "\"\nsf x = g x\n"])
+  let _ = write_file y3 (cat ["import \"", sd, "/./mdo_d3.rail\"\nsg x = g x\n"])
+  let _ = write_file p3 (cat ["import \"", x3, "\"\nimport \"", y3, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (helper 1))\n  0\n"])
   let o1 = mr_run sd "mdo" "" p
   let o2 = mr_run sd "mdo_nm" "" q1
   let o3 = mr_run sd "mdo_mn" "" q2
+  let o4 = mr_run sd "mdo3" "" p3
   let once = "; rename one of them\n1 duplicate definition(s) -- a name is defined once\nrc=1;"
   let wa = cat ["\n", d, ":2: error: 'g' is defined twice, differently: here and at ", d, ":1", once]
   let wb = cat ["\n", m, ":2: error: 'g' is defined twice, differently: here and at ", m, ":1", once]
-  mr_say "each refused once, at the second definition, the count 1" (str_contains wa o1 && str_contains wb o2 && str_contains wb o3) (cat [o1, "\n---\n", o2, "\n---\n", o3])
--- t504: a name that cannot be resolved is said once per function, at its first place: a match's
--- scrutinee the parser copies into its variable arms, at 3:13; two names in one body are two
+  let wc = cat ["\n", d3, ":2: error: 'g' is defined twice, differently: here and at ", d3, ":1; rename one of them\n", d3, ":3: error: 'g' is defined twice, differently: here and at ", d3, ":1; rename one of them\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]
+  mr_say "each refused once, at each later definition, the count 1, 1, 1 and 2" (str_contains wa o1 && str_contains wb o2 && str_contains wb o3 && str_contains wc o4) (cat [o1, "\n---\n", o2, "\n---\n", o3, "\n---\n", o4])
+-- t504: a name that cannot be resolved is said once per function, at its first place in the
+-- text: a match's scrutinee the parser copies into its variable arms, at 3:13; two names in one
+-- body are two. And for each form with two parts, the name in both, said at the earlier: an
+-- operator's two sides, an application's head and argument, a let's value and body, an if's
+-- condition and branch, a match's scrutinee and an arm, an arm's guard and body (one row each)
+mr_uo_rows = [("op", "k z = (helper z) + (helper 2)\n", "3:8"), ("app", "k z = helper (helper z)\n", "3:7"), ("let", "k z =\n  let y = helper z\n  helper y\n", "4:11"), ("if", "k z = if helper z > 0 then helper 1 else 0\n", "3:10"), ("match", "k z = match helper z\n  | 0 -> helper 1\n  | _ -> 2\n", "3:13"), ("guard", "k z = match z\n  | x if helper x > 3 -> helper x\n  | _ -> 0\n", "4:10")]
 driver_mod_use_once sd =
   let _ = print "  --- mod_unresolved_said_once ---"
   let a = cat [sd, "/muo_a.rail"]
   let b = cat [sd, "/muo_b.rail"]
   let p = cat [sd, "/muo.rail"]
   let q = cat [sd, "/muo2.rail"]
-  let _ = write_file a "cv = 1\ndv = 1\n"
-  let _ = write_file b "cv = 2\ndv = 2\n"
+  let _ = write_file a "cv = 1\ndv = 1\nhelper x = x + 1\n"
+  let _ = write_file b "cv = 2\ndv = 2\nhelper x = x * 10\n"
   let hd = cat ["import \"", a, "\"\nimport \"", b, "\"\n"]
   let _ = write_file p (cat [hd, "k z = match cv\n  | 0 -> 1\n  | x if x > z -> x\n  | y -> y + 1\nmain =\n  let _ = print (show (k 0))\n  0\n"])
   let _ = write_file q (cat [hd, "k z = cv + dv\nmain =\n  let _ = print (show (k 0))\n  0\n"])
@@ -8483,7 +8551,17 @@ driver_mod_use_once sd =
   let tl = cat [" could be the one in ", a, " or the one in ", b, ": this file's imports bring in both and it defines neither; define your own '"]
   let w1 = cat [p, ":3:13: error: 'cv'", tl, "cv' here, or import only one of them\n1 error(s) found\nrc=1;"]
   let w2 = cat [q, ":3:7: error: 'cv'", tl, "cv' here, or import only one of them\n", q, ":3:7: error: 'dv'", tl, "dv' here, or import only one of them\n2 error(s) found\nrc=1;"]
-  mr_say "cv once at 3:13; cv and dv two" (str_contains w1 o && str_contains w2 o) o
+  let bad = mr_uo_bad sd hd tl mr_uo_rows
+  mr_say (cat ["cv once at 3:13; cv and dv two; ", show (length mr_uo_rows), " forms at their earlier place"]) (str_contains w1 o && str_contains w2 o && bad == "") (cat [o, bad])
+mr_uo_bad sd hd tl rows =
+  if rows == [] then ""
+  else
+    let (l, k, at) = head rows
+    let p = cat [sd, "/muo_", l, ".rail"]
+    let _ = write_file p (cat [hd, k, "main =\n  let _ = print (show (k 1))\n  0\n"])
+    let o = mr_run sd (cat ["muo_", l]) "" p
+    let w = cat ["\n", p, ":", at, ": error: 'helper'", tl, "helper' here, or import only one of them\n1 error(s) found\nrc=1;"]
+    cat [if str_contains w o then "" else cat ["\n--- ", l, " wanted ", at, ":\n", o], mr_uo_bad sd hd tl (tail rows)]
 -- t505: a function named like a constructor whose body uses a name that cannot be resolved: the
 -- collision and the use are both said, and counted
 driver_mod_ctor_and_use sd =
@@ -8533,14 +8611,16 @@ driver_mod_same_twice_slow sd =
   let _ = write_file p (cat ["import \"", h, "\"\nk x = x + 1\nk x = x + 1\nhelper x = x - 1\nmain =\n  let _ = print (show (k 1))\n  let _ = print (show (helper 1))\n  let _ = print (show (from_lib 1))\n  0\n"])
   drv_cmd "mod_identical_copy_on_slow_path" (cat ["--out-prefix ", sd, "/mst run ", p]) ["2\n0\n101\nrc=0;"] 0
 -- t509: each name generated code refers to by its spelling is refused when two files define it
--- (S10 ii); the list is the test's own, so a name dropped from the compiler's fails here
+-- and that code is generated (S10 ii): the first three under an authenticated type (with
+-- sha256_hex, which is one of them), the other seven under a `#grad` mark; the list is the
+-- test's own, so a name dropped from the compiler's fails here
 mr_gen_names = ["sha256_hex", "unauth", "auth_make", "float_arr_map", "float_arr_map2", "float_arr_sum", "float_dot", "float_mat_vec", "float_mat_vec_t", "float_outer"]
 driver_mod_gen_each sd =
   let _ = print "  --- mod_generated_names_each ---"
   let a = cat [sd, "/mge_lib.rail"]
   let p = cat [sd, "/mge.rail"]
   let _ = write_file a (mr_gen_defs mr_gen_names "0")
-  let _ = write_file p (cat ["import \"", a, "\"\n", mr_gen_defs mr_gen_names "1", "main = 0\n"])
+  let _ = write_file p (cat ["import \"", a, "\"\ntype GeT = | GeLeaf s | GeNode auth GeT\n#grad ge_sq\nge_sq x = x *. x\n", mr_gen_defs mr_gen_names "1", "main = 0\n"])
   let o = mr_run sd "mge" "" p
   mr_say "each of the ten refused, 10 counted" (has_all (mr_gen_wants mr_gen_names a p) o && str_contains "\n10 error(s) found\nrc=1;" o) o
 mr_gen_defs ns v = if ns == [] then "" else cat [head ns, " x = ", v, "\n", mr_gen_defs (tail ns) v]
@@ -8635,6 +8715,137 @@ mr_wk_wlines rows k =
     let (l, e, v, va, vb) = head rows
     cat [k, l, " ", (if k == "p " then v else cat [va, " ", vb]), "\n", mr_wk_wlines (tail rows) k]
 mr_wk_bwant rows = if rows == [] then "" else let (l, e, v) = head rows in cat ["b ", l, " ", v, "\n", mr_wk_bwant (tail rows)]
+
+-- t515 to t518: the second review of module-local names (2026-12-13). t515, t516 and t518 were
+-- written before their fixes and failed on the compiler without them (and t503 and t504 gained
+-- a case each that did); t517 fails on the reviewer's mutants of the fixed point.
+--
+-- t515: a file's own troubles are judged the same on both paths. Each row is compiled alone
+-- (beside an import whose names clash with nothing: the resolver's fast path) and beside an
+-- unrelated clash (an import whose helper the program also defines: the slow path), as the
+-- program and inside an imported file; the two outputs must be equal once the directories are,
+-- and end as the row says (its count line, or what it prints). The c rows are the second
+-- reviewer's 23 cases
+mr_tp_rows _ =
+  let m = "main =\n  let _ = print (show (g 0))\n  0\n"
+  let fm = "main =\n  let _ = print (show (Ff 0))\n  0\n"
+  let lm = "main =\n  let _ = print (show (length 0))\n  0\n"
+  let xm = "main =\n  let _ = print \"x\"\n  0\n"
+  let cm = "main =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n"
+  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], "\nab\nrc=0;"), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3)]
+mr_tp_d n = cat ["\n", show n, " duplicate definition(s) -- a name is defined once\nrc=1;"]
+mr_tp_e n = cat ["\n", show n, " error(s) found\nrc=1;"]
+driver_mod_two_paths sd =
+  let _ = print "  --- mod_two_paths_agree ---"
+  let _ = shell (cat ["mkdir -p ", sd, "/mtp_f ", sd, "/mtp_s ", sd, "/mtp_bf ", sd, "/mtp_bs"])
+  let l0 = cat [sd, "/mtp_lib0.rail"]
+  let l1 = cat [sd, "/mtp_lib1.rail"]
+  let _ = write_file l0 "helperz x = x + 100\n"
+  let _ = write_file l1 "helper x = x + 100\n"
+  let rows = mr_tp_rows 0
+  let bad = mr_tp_bad sd l0 l1 rows
+  mr_say (cat [show (length rows), " rows, each the same alone and beside a clash, in the program and in an import"]) (bad == "") bad
+mr_tp_bad sd l0 l1 rows =
+  if rows == [] then ""
+  else
+    let (l, src, want) = head rows
+    let t = str_replace "main =" "tmain =" src
+    let _ = write_file (cat [sd, "/mtp_f/", l, ".rail"]) (cat ["import \"", l0, "\"\n", src, "helper x = x - 1\n"])
+    let _ = write_file (cat [sd, "/mtp_s/", l, ".rail"]) (cat ["import \"", l1, "\"\n", src, "helper x = x - 1\n"])
+    let _ = write_file (cat [sd, "/mtp_bf/t_", l, ".rail"]) t
+    let _ = write_file (cat [sd, "/mtp_bs/t_", l, ".rail"]) t
+    let _ = write_file (cat [sd, "/mtp_bf/", l, ".rail"]) (cat ["import \"", sd, "/mtp_bf/t_", l, ".rail\"\nimport \"", l0, "\"\nhelper x = x - 1\nmain = tmain\n"])
+    let _ = write_file (cat [sd, "/mtp_bs/", l, ".rail"]) (cat ["import \"", sd, "/mtp_bs/t_", l, ".rail\"\nimport \"", l1, "\"\nhelper x = x - 1\nmain = tmain\n"])
+    let f = mr_tp_out sd "f" l
+    let s = mr_tp_out sd "s" l
+    let bf = mr_tp_out sd "bf" l
+    let bs = mr_tp_out sd "bs" l
+    let ok = f == s && bf == bs && str_contains want f && str_contains want bf
+    cat [if ok then "" else cat ["\n--- ", l, " (wanted the two the same, ending", want, "):\n", f, "--- beside a clash:\n", s, "--- in an import:\n", bf, "--- beside a clash:\n", bs], mr_tp_bad sd l0 l1 (tail rows)]
+-- the output of one row's compile and run, without the line that names the binary, with its
+-- directory spelled mtp_X
+mr_tp_out sd k l =
+  let d = cat [sd, "/mtp_", k]
+  let o = shell (cat ["./rail_native --out-prefix ", d, "/o_", l, " run ", d, "/", l, ".rail > ", d, "/", l, ".out 2>&1; echo \"rc=$?;\" >> ", d, "/", l, ".out; grep -v '^wrote ' ", d, "/", l, ".out"])
+  str_replace (cat ["/mtp_", k, "/"]) "/mtp_X/" o
+-- t516: a name generated code refers to is refused only when that code is generated, as the
+-- generator's own gate says (S10): with no authenticated type, or without sha256_hex, no prover
+-- or verifier is made, so a function of the traversal's shape that two files define is each
+-- file's own (a parameter named unauth; an authenticated type without sha256_hex and the
+-- program's own unauth; no authenticated type and the program's own unauth), and so is a
+-- sha256_hex beside stdlib/sha256.rail's; without a #grad mark, a float_dot beside
+-- stdlib/float_arr.rail's. Each file's callers reach their own. And the gates read a program as
+-- the resolver sees it, through the merge's copies (DCopy) and past its import lines (DImport)
+driver_mod_gen_gated sd =
+  let _ = print "  --- mod_generated_names_gated ---"
+  let lp = cat [sd, "/mgg_libp.rail"]
+  let lf = cat [sd, "/mgg_libf.rail"]
+  let lh = cat [sd, "/mgg_libh.rail"]
+  let ld = cat [sd, "/mgg_libd.rail"]
+  let _ = write_file lp "pick f t = 0\n"
+  let _ = write_file lf "fetch t p = 0\n"
+  let _ = write_file lh "import \"stdlib/sha256.rail\"\nlib_hex s = sha256_hex s\n"
+  let _ = write_file ld "import \"stdlib/float_arr.rail\"\nlib_dot a b = float_dot a b\n"
+  let walk = "fetch t path = match unauth t\n  | Tip s -> s\n  | Bin l r -> if head path == 0 then fetch l (tail path) else fetch r (tail path)\nmain =\n  let t = Bin (Bin (Tip \"alpha\") (Tip \"bravo\")) (Bin (Tip \"charlie\") (Tip \"delta\"))\n  let _ = print (fetch t (cons 1 (cons 0 [])))\n  0\n"
+  let _ = write_file (cat [sd, "/mgg1.rail"]) (cat ["import \"", lp, "\"\npick unauth t = match unauth t\n  | 0 -> \"zero\"\n  | _ -> \"other\"\nmain =\n  let _ = print (pick (\\x -> x - 1) 1)\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg2.rail"]) (cat ["import \"", lf, "\"\nunauth x = x\ntype Tree = | Tip s | Bin auth Tree auth Tree\n", walk])
+  let _ = write_file (cat [sd, "/mgg3.rail"]) (cat ["import \"", lf, "\"\nunauth x = x\ntype Tree = | Tip s | Bin Tree Tree\n", walk])
+  let _ = write_file (cat [sd, "/mgg4.rail"]) (cat ["import \"stdlib/sha256.rail\"\nimport \"", lh, "\"\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (lib_hex \"abc\")\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg5.rail"]) (cat ["import \"stdlib/float_arr.rail\"\nimport \"", ld, "\"\nfloat_dot a b = 42.0\nmain =\n  let x = float_arr_new 2 3.0\n  let _ = print (show_float (float_dot x x))\n  let _ = print (show_float (lib_dot x x))\n  0\n"])
+  let o = shell (cat ["for n in 1 2 3 4 5; do ./rail_native --out-prefix ", sd, "/mgg$n run ", sd, "/mgg$n.rail 2>&1; echo \"rc=$?;\"; done"])
+  let ds = pprog_pin (tokenize "type Tree = | Tip s | Bin auth Tree auth Tree\nsha256_hex s = s\n#grad f\nf x = x *. x\n") PinOff
+  let gates = cat [mr_tf (auth_gen_on (mr_dcopies ds)), mr_tf (grad_gen_on (mr_dcopies ds)), mr_tf (auth_gen_on (mr_dcopies (tail ds))), mr_tf (auth_gen_on (mr_dcopies [head ds])), mr_tf (grad_gen_on (mr_dcopies [head ds]))]
+  let ok = has_all ["\nzero\nrc=0;", "\ncharlie\nrc=0;\n", "\nmine\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nrc=0;", "\n42\n18\nrc=0;"] o && length (str_split "\ncharlie\nrc=0;" o) == 3 && gates == "ttfff"
+  mr_say "each runs, each file's callers reaching their own; the gates read through DCopy" ok (cat [o, "\n--- gates (want ttfff): ", gates])
+mr_tf b = if b then "t" else "f"
+mr_dcopies ds = if ds == [] then [] else cons (DImport "mgg_i.rail" "") (cons (DCopy (head ds)) (mr_dcopies (tail ds)))
+-- t517: the one-text rule to its fixed point: a function whose one text uses a function whose
+-- one text uses a name two files define differently is split too, two levels down and three
+-- (the reviewer's chain printed 6 6 500 when the question saw only the first name of the set,
+-- or when the set grew one round only)
+driver_mod_chains sd =
+  let _ = print "  --- mod_one_text_chains ---"
+  let a2 = cat [sd, "/mch_a2.rail"]
+  let b2 = cat [sd, "/mch_b2.rail"]
+  let a3 = cat [sd, "/mch_a3.rail"]
+  let b3 = cat [sd, "/mch_b3.rail"]
+  let p2 = cat [sd, "/mch2.rail"]
+  let p3 = cat [sd, "/mch3.rail"]
+  let chain = "f x = helper x\ng x = f x + 0\n"
+  let _ = write_file a2 (cat ["helper x = x + 1\n", chain, "ga x = g x\n"])
+  let _ = write_file b2 (cat ["helper x = x + 2\n", chain, "gb x = g x\n"])
+  let _ = write_file a3 (cat ["helper x = x + 1\n", chain, "h x = g x * 1\nha x = h x\n"])
+  let _ = write_file b3 (cat ["helper x = x + 2\n", chain, "h x = g x * 1\nhb x = h x\n"])
+  let _ = write_file p2 (cat ["import \"", a2, "\"\nimport \"", b2, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (ga 5), \" \", show (gb 5), \" \", show (helper 5)])\n  0\n"])
+  let _ = write_file p3 (cat ["import \"", a3, "\"\nimport \"", b3, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (ha 5), \" \", show (hb 5), \" \", show (helper 5)])\n  0\n"])
+  let o2 = mr_run sd "mch2" "run" p2
+  let o3 = mr_run sd "mch3" "run" p3
+  mr_say "6 7 500 two levels down and three" (str_contains "\n6 7 500\nrc=0;" o2 && str_contains "\n6 7 500\nrc=0;" o3) (cat [o2, "\n---\n", o3])
+-- t518: foreign declarations that disagree are judged against each other only (one C symbol):
+-- with `foreign abs x -> int` in one import, `foreign abs x y -> int` in another and the
+-- program's own abs, one error, the second foreign declaration's; with the first import alone
+-- the program runs. A function of that name is its file's own: a second one in the program is
+-- the guard's error, said too
+driver_mod_foreign_flat sd =
+  let _ = print "  --- mod_foreigns_judged_alone ---"
+  let f1 = cat [sd, "/mfx_f1.rail"]
+  let f3 = cat [sd, "/mfx_f3.rail"]
+  let q1 = cat [sd, "/mfx1.rail"]
+  let q2 = cat [sd, "/mfx2.rail"]
+  let q3 = cat [sd, "/mfx3.rail"]
+  let _ = write_file f1 "foreign abs x -> int\nfa x = abs x\n"
+  let _ = write_file f3 "foreign abs x y -> int\nfb x = abs x 1\n"
+  let mn = "main =\n  let _ = print (cat [show (fa (0 - 5)), \" \", show (abs 3)])\n  0\n"
+  let _ = write_file q1 (cat ["import \"", f1, "\"\nimport \"", f3, "\"\nabs x = 7\n", mn])
+  let _ = write_file q2 (cat ["import \"", f1, "\"\nabs x = 7\n", mn])
+  let _ = write_file q3 (cat ["import \"", f1, "\"\nimport \"", f3, "\"\nabs x = 7\nabs x = 8\n", mn])
+  let o1 = mr_run sd "mfx1" "run" q1
+  let o2 = mr_run sd "mfx2" "run" q2
+  let o3 = mr_run sd "mfx3" "run" q3
+  let fx = cat [f3, ": error: 'abs' is defined twice, differently: as a foreign function here and as a foreign function at ", f1, "; rename one of them (a program that wants its own version of an imported name must not import the other)\n"]
+  let ok1 = str_contains (cat [fx, "1 duplicate definition(s) -- a name is defined once\nrc=1;"]) o1 && length (str_split "error:" o1) == 2
+  let ok3 = str_contains (cat [fx, q3, ":4: error: 'abs' is defined twice, differently: here and at ", q3, ":3; rename one of them\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]) o3
+  mr_say "one error for the two foreign declarations; one import alone runs; the program's second abs said" (ok1 && str_contains "\n5 7\nrc=0;" o2 && ok3) (cat [o1, "\n---\n", o2, "\n---\n", o3])
 
 -- t475: the assembler refuses a label defined twice (issue #200: a linked .s whose .Lsh_done was
 -- also the runtime's took _rail_shell's branches, and the program died with a bus error), and a
@@ -10247,15 +10458,21 @@ run_tests _ =
   let t513 = driver_mod_use_place sd
   let t514 = driver_mod_walk_table sd
   let s_mrv = (if t500 then 1 else 0) + (if t501 then 1 else 0) + (if t502 then 1 else 0) + (if t503 then 1 else 0) + (if t504 then 1 else 0) + (if t505 then 1 else 0) + (if t506 then 1 else 0) + (if t507 then 1 else 0) + (if t508 then 1 else 0) + (if t509 then 1 else 0) + (if t510 then 1 else 0) + (if t511 then 1 else 0) + (if t512 then 1 else 0) + (if t513 then 1 else 0) + (if t514 then 1 else 0)
+  -- the second review of module-local names (2026-12-13)
+  let t515 = driver_mod_two_paths sd
+  let t516 = driver_mod_gen_gated sd
+  let t517 = driver_mod_chains sd
+  let t518 = driver_mod_foreign_flat sd
+  let s_mr2 = (if t515 then 1 else 0) + (if t516 then 1 else 0) + (if t517 then 1 else 0) + (if t518 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/497 tests passed"]
+  let summary = cat [show total, "/501 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 

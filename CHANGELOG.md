@@ -6,8 +6,9 @@ All notable changes to Rail are documented here.
 
 ### Changed
 - **A file is a module for its function names** (2026-12-13; approach 1a of
-  `docs/NAMESPACES_DESIGN.md`, built in two stages and one round of fixes after a review,
-  section 8 there). Tests t491 to t514, 497/497; t270, t470, t471 and t473 changed with them. A
+  `docs/NAMESPACES_DESIGN.md`, built in two stages and two rounds of fixes, one after each of
+  two reviews, section 8 there). Tests t491 to t518, 501/501; t270, t470, t471 and t473 changed
+  with them. A
   program may define a function an import also defines, and two imports may each keep a helper
   of one name: with `import "stdlib/sha256.rail"` and the program's own `hex_digit c = 7`,
   `sha256_hex "abc"` prints `ba7816bf...` and the program's `hex_digit 48` prints 7, whether the
@@ -32,20 +33,24 @@ All notable changes to Rail are documented here.
     under one is that file's own), locals (a parameter, a `let`, a tuple `let`, a lambda's
     parameter and a match arm's name shadow a renamed name exactly where code generation lets
     them, t497, t514), builtin names (still refused at top level, t292). Refused with the files
-    named, because code the compiler generates refers to the name by its spelling: a `#grad`
-    target two files define (`error: 'f' is marked #grad in <file> and is also defined in <b>;
-    a derivative is named after its function ('f__grad'), so the name needs one definition:
-    rename one of them`); a function two files define, one of whose definitions walks an
-    authenticated type (`error: 'fetch' is defined in <a> and in <b>, and one of them walks an
-    authenticated type; its prover and verifier are named after it ('fetch__prove',
-    'fetch__verify'), so the name needs one definition: rename one of them`, t502); and a name
-    that code calls or recognizes (`sha256_hex`, `unauth`, `auth_make`, `float_arr_map`,
-    `float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t`,
-    `float_outer`: `error: '<n>' is defined in <a> and in <b>; code the compiler generates (for
+    named, because code the compiler generates refers to the name by its spelling, and only
+    where that code is generated (the generators' own gates, `auth_gen_on` and `grad_gen_on`,
+    which the resolver calls too, t516): a `#grad` target two files define (`error: 'f' is
+    marked #grad in <file> and is also defined in <b>; a derivative is named after its function
+    ('f__grad'), so the name needs one definition: rename one of them`); in a program that has
+    an authenticated type and defines `sha256_hex` (the programs provers and verifiers are made
+    for), a function two files define, one of whose definitions has the traversal shape
+    `match unauth <param>` (`error: 'fetch' is defined in <a> and in <b>, and one of them walks
+    an authenticated type; its prover and verifier are named after it ('fetch__prove',
+    'fetch__verify'), so the name needs one definition: rename one of them`, t502), and
+    `sha256_hex`, `unauth` and `auth_make`; in a program with a `#grad` mark, `float_arr_map`,
+    `float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and
+    `float_outer` (`error: '<n>' is defined in <a> and in <b>; code the compiler generates (for
     #grad and for authenticated types) refers to '<n>' by name, so it needs one definition:
     rename one of them`, each of the ten t509); such a refusal ends `N error(s) found`.
-    Unchanged: types and constructors (the guard's rule, t472, t484), `import ... as` and the
-    `_` rule (t60, t72), the runtime-label refusal (t481), import cycles.
+    Unchanged: types and constructors (the guard's rule, t472, t484), `import ... as M` (t60,
+    t72) and the `_` rule (t60's library has a `_private`; no test reads it), both known
+    defects (Not claimed, below), the runtime-label refusal (t481), import cycles.
   - **How.** Stage 1 (`08a5e1f`) put one resolver, `mod_resolve`, before every pass at every
     entry point and gave it the import lines (`DImport`) and the merge's copies (`DCopy`), with
     no change in behaviour. Stage 2 renames only on a clash: the definitions of a name two files
@@ -142,8 +147,63 @@ All notable changes to Rail are documented here.
       (495); the head and the tail of the list and of the arms walks (496 each); a variable's
       scope test (495). A revert of each of F3 to F7 alone was not run: the new tests on the
       compiler before the round failed one per finding (above).
-  - **Measured.** At this round: a program with no clash still compiles to the same bytes and text
-    as at stage 1 (the stage-1 seed against this one, the corpus below: 1,350 of 1,350 the same,
+  - **The second review.** One more reviewer worked on `d50f820` (twelve findings, sixteen
+    mutants, five of which changed what a program prints or is told and passed the suite), and
+    one more defect was found beside it. The fixes came in one round, tests first: on `d50f820`
+    with the new tests, t503, t504, t515, t516 and t518 failed, each for its finding (496 of
+    501); t517 and the new cases of t501 and t502 close gaps (they pass there and fail on their
+    mutants). What was found, and what was done:
+    - The two paths judged a file's own duplicates differently: three definitions of `g` whose
+      second and third texts are equal were two errors alone and one beside an unrelated clash
+      (the first round's once-per-text rule). `mod_defs` judges each declaration against the
+      first, as `mod_go` does, and says a declaration once (its module, line and text): t515
+      compiles 27 troubles of one file alone and beside a clash, in the program and in an
+      import, and wants the same lines; t503 holds the file reached under two spellings.
+    - A refusal for generated code was made where none is generated: a function of the
+      traversal's shape (`pick unauth t = match unauth t`) in a program with no authenticated
+      type was refused with an untrue sentence, and the ten names in any program. Each refusal
+      now asks the generator's own gate, of the program as parsed (`auth_gen_on`, `grad_gen_on`,
+      which `inject_auth_fns` and `inject_grad_fns` call): t516 runs the reviewer's three
+      programs, a program's own `sha256_hex` beside the stdlib's with no authenticated type and
+      its own `float_dot` with no `#grad` mark (each file's callers reach their own), and holds
+      the gates to read through `DCopy` and past `DImport`; t498, t502 and t509 moved with the
+      rule and keep their refusals (ten in t509, each text in full). `run`, a compile, `x86` and
+      `linux` judge a program alike.
+    - A name in an arm's guard and its body was reported at the body: the walk takes the guard
+      first. t504 has a row for each form with two parts (an operator, an application, a let,
+      an if, a match, an arm); the others were in text order already.
+    - No test held the fixed point (mutants R12 and R16 printed `6 6 500` for `6 7 500`), the
+      two files a refusal names (R07, R08) or the did-you-mean of a derived name (R14): t517
+      (chains two and three levels down), t502's three-file cases, t501's full text.
+    - Foreign declarations that disagree were judged with the functions of their name: with
+      `foreign abs x -> int` and `foreign abs x y -> int` in two imports and the program's own
+      `abs x = 7`, the program's function was a second error, though with either import alone
+      it runs. The flat judgement compares foreign declarations only (t518: one error; with one
+      import it prints `5 7`).
+    - The once-key of a name that cannot be resolved is the name alone (one view gives a name
+      one kind; the old key, planted back, passes the suite: equivalent).
+    - Not fixed, by decision, and now in the documents (Not claimed, below, and the language
+      reference): `import ... as M` and the `_` rule, a linked file that names a Rail
+      function's label, the constructor-named function's one or two errors. "The `_` rule (t60,
+      t72)" was a wrong citation: both test `import ... as`.
+    - Left as built: three foreign declarations of one name in one file, the second and third
+      the same text, are two errors alone and one beside a clash (a foreign declaration carries
+      no line, so the key cannot tell the third from a copy of the second).
+    - Mutation proof (as in the first round): 25 mutants, 24 killed and one equivalent, the
+      count each left in parentheses. The reviewer's five planted again: R07 and R08 (500,
+      t502), R12 and R16 (500, t517), R14 (500, t501). Per fix: the key without the line (499,
+      t503 and t515), no test of identity with the first (499, t508 and t515); the auth gate
+      without its type test, without its `sha256_hex` test (499, t141 too), either gate not
+      opening `DCopy`, the resolver's three auth names, seven float names or traversal refusal
+      ungated, the resolver given both gates on (500 each, t516); the arm's body walked before
+      its guard, and the operator's right side, the application's argument, the let's body, the
+      if's branch and the match's arms before the part the text has first (500 each, t504);
+      the flat judgement over every definition, or without the function's own flags (500 each,
+      t518); one once-key for every name (500, t504). The once-key of the first round
+      (`kind:name`), planted back, passes 501 of 501: equivalent, as above.
+  - **Measured.** At the first round of fixes: a program with no clash still compiled to the
+    same bytes and text as at stage 1 (the stage-1 seed against that round's, the corpus below:
+    1,350 of 1,350 the same,
     1,304 built by both and 46 refused by both with the same text; 62 of 62, 54 and 8); the
     reviewer's two generated families, run again against this seed, agree with their oracle on
     every case (400 import graphs; 460 with one text in several files, 222 of them accepted), the
@@ -192,7 +252,18 @@ All notable changes to Rail are documented here.
     native-Linux perl rule, an x86 link and a run on Linux of a program with a renamed function
     (not run here; the x86 assembly was assembled, the Linux binary built); gc_stress does not
     stress t491's two programs (it reads `let tN = run_test` only, and skips t476b the same
-    way). Found and not fixed (they predate this): a program's identical copy of an imported
+    way). Two exceptions to the module rule, known defects with no message, measured the same
+    on the stage-1 seed and documented with their programs in `docs/language-reference.md`
+    (Import System): after `import "ql.rail" as M`, the library's own call to `helper` reaches
+    the program's `helper` (`M_pub 5` prints 500 where a plain import's `pub 5` prints 6); a
+    library's function named with a leading `_` is dropped from the library itself, so its call
+    reaches the program's `_p` (7 where a name without the `_` gives 5) or is refused as not
+    defined. A linked `.s` that names a Rail function's label (`b _helper`) links and dies at
+    load (`dyld: Symbol not found: _helper`) when two files define `helper`: a linked file must
+    not name a Rail function's label (the language reference says so; nothing checks it). A
+    function two imports define, named like a constructor of the compiled file, gets one
+    collision error when the type line follows the imports and two when it precedes them.
+    Found and not fixed (they predate this): a program's identical copy of an imported
     function written above the import line is judged twice by the type gate; an import cycle
     hangs the parser; the x86 path refuses the compiler's own source.
 

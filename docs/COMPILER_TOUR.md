@@ -110,18 +110,23 @@ two different definitions from two files leaves it unchanged, with no shell call
 bytes as before. Otherwise `mod_slow` takes over: each file gets its identity (`file_identity`,
 so one file under two spellings is one module) and its place in order (`mod_order`), the import
 lines give each module the modules it reaches (`mod_edges`, `mod_reach`, cycle-safe),
-`mod_infos` judges each name defined more than once (`mod_defs` flags a second text of one
-module once), `mod_fix` finds the names that need a module's view (two different definitions,
-then one text whose body uses such a name, to a fixed point), `mod_classes` gives each
-definition of those its spelling (`<name>.mod<K>`; a foreign name and the compiled file's
-`main` keep theirs), `mod_views` decides what each name means in each module (its own, else the
-one it reaches, else an error naming both files), `mod_decide` what is kept and renamed,
-`mod_gen_check` and `mod_grad_check` refuse a name generated code or a `#grad` mark depends on
-(an authenticated traversal's included), and `mod_out` writes the list with every body
-rewritten by `mod_rw` (one arm per `Node` constructor, cg2's scope: a local is never
-rewritten). There is one walk: `mod_body_uses` asks it whether a body uses a name, in a view
+`mod_infos` judges each name defined more than once (`mod_defs` judges a module's later
+definitions against its first, as `mod_go` does, and says each declaration once, a merge's
+copy of it aside; foreign declarations that differ are judged against each other only),
+`mod_fix` finds the names that need a module's view (two different definitions, then one text
+whose body uses such a name, to a fixed point), `mod_classes` gives each definition of those
+its spelling (`<name>.mod<K>`; a foreign name and the compiled file's `main` keep theirs),
+`mod_views` decides what each name means in each module (its own, else the one it reaches,
+else an error naming both files), `mod_decide` what is kept and renamed, `mod_gen_check` and
+`mod_grad_check` refuse a name generated code or a `#grad` mark depends on (an authenticated
+traversal's included) where that code is generated, asking the generators' own gates
+(`auth_gen_on`, `grad_gen_on`, which `inject_auth_fns` and `inject_grad_fns` call too), and
+`mod_out` writes the list with every body rewritten by `mod_rw` (one arm per `Node`
+constructor, cg2's scope: a local is never rewritten; each node's parts in the order the text
+has them). There is one walk: `mod_body_uses` asks it whether a body uses a name, in a view
 where each such name is a use it records and leaves as it is, and `mod_rw_body` says each name
-it cannot resolve once per function. `dup_defs` says each flag in its place and refuses the rest of the conflicts
+it cannot resolve once per function, at its first place in the text. `dup_defs` says each flag
+in its place and refuses the rest of the conflicts
 itself: a constructor or type that two declarations define differently is an error naming both
 files (`dup_msg`; an imported body carries its file in `NSrc`, a type, a foreign declaration or
 a `#grad` mark in its last field), and `dedup_decls` keeps one of two identical declarations
