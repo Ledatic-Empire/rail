@@ -5,6 +5,74 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **No shared output path** (2026-12-11). Tests t386 to t401, 385/385. A path the caller did not
+  name is private to the invocation; a path the caller named is written whole or not at all, and
+  a failed write fails the build.
+  - **Root cause.** `parse_out_prefix` (`tools/compile.rail`) chose `/tmp/rail_out` for every
+    caller without `--out-prefix`, and `compile_and_run` built there, ran it and kept it, so two
+    runs at once ran one binary: measured on the seed before, two simultaneous runs of two
+    programs through one output path ran the same binary in 30 of 30 rounds, one reporting the
+    other's output and exit code. `macho_write_file` (`stdlib/macho.rail`) wrote `path.hex` and
+    `path.new`, names every writer of a path shared, ignored the result of its one shell line and
+    returned 0, so `lk_link_file` printed "wrote" and `build` "link: OK" after a failed write.
+    `self`, `x86`, `linux` and `asm` ignored `--out-prefix`; `build_linux` wrote eight fixed
+    `/tmp` names and returned 0 whatever `as` and `ld` did; `build` kept the assembly
+    of every refused program; the suite wrote fixed `/tmp` data files and probe prefixes (two
+    through a `mktemp` template whose X's do not end it, which macOS takes as a fixed name: two
+    suites at once failed t291 on this branch until those moved), and the
+    REPL it runs fixed `/tmp/rail_repl*` files.
+  - **Found in review, same day.** The shell `compile_and_run` hands the program to wrote its
+    status line before its EXIT trap ran; when rail_native itself is killed (the house's alarm
+    idiom, `tools/run_with_timeout.sh`) that write into a pipe nobody reads killed the shell by
+    SIGPIPE, and each such run left its directory for good (three kill styles, three
+    directories). `mv -f` moves a file into a directory, so a directory given as the output got
+    the temporary and the build said it wrote (`macho_write_file_via`, `write_named`, the `ld`
+    step of `build_linux` and `compile_x86`). `write_named` refused `/dev/stdout` and a writable
+    file in a directory that takes no new file, which `asm` wrote before. `build_linux` could not
+    tell an output it could not make from a failed link: "ld: FAILED", every intermediate kept.
+    `cv_now_yyyymmddhhmmss` (`stdlib/tls13_cert_verify.rail`), which t333 reaches through
+    `stdlib/cert_chain.rail`, read the time through `/tmp/rail_now.txt`, one file for every
+    caller (four callers at once read 0 in 1,185 of 8,000 calls); t397 read only the suite's own
+    text and did not see it.
+  - **Now.** Each invocation makes one `mktemp -d` directory under `/tmp` (`scratch_dir`; it
+    replaces `build`'s `mktemp -u`, so a compile makes no more shell calls) for every
+    intermediate, removed when the invocation ends. A `run` without `--out-prefix` builds there
+    under the source's stem; the shell that runs the program removes the directory as soon as it
+    exits, before the status line, and its EXIT trap covers HUP, INT or TERM; exit code, output,
+    argument quoting and stdin are as before, and `run --out-prefix P` is unchanged. The writer
+    names its temporary with `mktemp` beside the path, checks the write and refuses a directory
+    at the rename; a failure names the path and the build exits 1. A text output that exists and
+    is not a regular file, or whose directory takes no new file, is written in place as before
+    (the open refuses a directory). `ld_named` tells a failed link from an output it cannot
+    make. Every command honors `--out-prefix P` (`self`: P and P.s; `x86`, `asm`: P.s; `linux`:
+    P); without it the products keep their names. A refused program leaves nothing; a line the
+    assembler cannot encode keeps the assembly and names it. A suite program writes its data
+    beside its own binary, and the suite and the REPL keep their other files in a directory of
+    their own; `cv_now_yyyymmddhhmmss` reads `date`'s output and `append_line`
+    (`stdlib/file.rail`, compiled into t252) names its temporary with `mktemp`. t397 reads every
+    file the suite reaches (the stdlib it imports, the tools it runs, and their imports to the
+    end) and fails when it finds no suite between its markers. `tools/test/rail_test.rail` and
+    `tools/fuzz/diff_fuzz.rail` compile with `--out-prefix` instead of reading `/tmp/rail_out`.
+  - **Considered.** Moving every product to a per-invocation or input-derived name would also end
+    the sharing of `/tmp/rail_out`, `/tmp/rail_self`, `/tmp/rail_x86.s` and `/tmp/rail_linux`,
+    but out-of-tree callers read those names after a compile and cannot move in the same change;
+    so only what no caller names became private. For the killed run, a shell that ignores
+    SIGPIPE would also live to run its trap, but the program inherits an ignored signal and would
+    no longer die writing to a closed pipe; removing the directory first changes nothing the
+    program sees.
+  - **Not claimed.** The default product names are still shared by callers that pass no
+    `--out-prefix` (each gets a complete file); two callers that pass one prefix still replace
+    each other's product; the `generate` command's `/tmp` files and the `#generate` cache are
+    unchanged; the Linux-host build path was changed by reading and was not run, nor was the
+    rename of an `x86` link (a Mac has no x86-64 libc to link). A text written in place is not
+    whole or nothing. A run whose shell is killed by KILL leaves its directory. t397 reads text:
+    a fixed path assembled at run time, or a name that ends in `_` in the suite's own text, is
+    not seen. A program that crashes under a `run` without `--out-prefix` leaves no binary to
+    debug, and the shell's crash line names a path already removed: `--out-prefix P` keeps it
+    (kept as is: a kept directory per crash would fill `/tmp` under a fuzzer, and an exit status
+    above 128 does not tell a signal from a program's own code, so a hint would misfire). A
+    named text output replaces a symlink at its path instead of writing through it, as the
+    binary writer has since 2026-11-19.
 - **Three defects that compiled in silence** (2026-12-07; found by rail-lab's Qwen 4 engine, each
   reproduced there in a program of a few lines). Tests t383 to t385, 369/369.
   - **A write into a function with no parameters is a type error.** `g = arr_new 4 0` is a function

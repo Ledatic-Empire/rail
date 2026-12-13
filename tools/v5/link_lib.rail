@@ -819,11 +819,19 @@ lk_emit_all_lc buf lay le imports n_imp text_size modinit_size data_size bss_siz
   emit_code_signature_lc buf p14 (lk_nth le 10) (lk_nth le 11)
 
 -- Link a .s (already on disk at src_path) into a complete signed, runnable
--- Mach-O at out_path with NO as/ld/codesign. Returns the file size, or -1
--- (and writes nothing) when an instruction had no encoding. Since Tier 3
--- step 6 this is the link path of every macOS compile (`build` and
--- `self_compile` in tools/compile.rail), not only the compiler's own.
-lk_link_file src_path out_path =
+-- Mach-O at out_path with NO as/ld/codesign. Returns the file size, or a
+-- negative code and writes nothing: -1 when the program names an identifier
+-- nothing defines (the program's error), -2 when an instruction had no
+-- encoding or an @PAGE reference did not resolve (the toolchain's, or a
+-- linked .s), -3 when out_path could not be written (2026-12-11; a failed
+-- write was reported as written until then). Since Tier 3 step 6 this is the
+-- link path of every macOS compile (`build` and `self_compile` in
+-- tools/compile.rail), not only the compiler's own.
+lk_link_file src_path out_path = lk_link_file_via "" src_path out_path
+
+-- The same, with the writer's hex text at hex_path (a private name the caller made), or at a
+-- name the writer makes beside out_path when hex_path is "".
+lk_link_file_via hex_path src_path out_path =
   let src = read_file src_path
   -- Parse the source ONCE and build the label map ONCE, then thread `lines`,
   -- `textlabels` and `relocs` through every pass (was: 5 re-splits of src, 4
@@ -860,12 +868,12 @@ lk_link_file src_path out_path =
   let (textbuf, asm_bad) = asm_assemble_r records textlabels (text_size + 16)
   if asm_bad != 0 then
     let _ = print (cat ["  link: refused, ", src_path, " has an instruction the assembler does not encode (named above)"])
-    0 - 1
+    0 - 2
   else
   let nbad = lk_bake_pass_r records textbuf 0 1 syms textlabels lay 0
   if nbad > 0 then
     let _ = print (cat ["  link: refused, ", show nbad, " @PAGE reference(s) in ", src_path, " did not resolve (named above)"])
-    0 - 1
+    0 - 2
   else
   let _ = lk_patch_imports textbuf relocs imports (lk_nth lay 0) (lk_nth lay 2)
   -- data image + rebases
@@ -895,6 +903,8 @@ lk_link_file src_path out_path =
   let _ = lk_emit_indirect buf (lk_nth le 6) n_imp
   let _ = lk_emit_strtab buf (lk_nth le 8) imports
   let _ = emit_signature_n buf (lk_nth le 10) (lk_nth le 10) 0 (lk_nth lay 4)
-  let _ = macho_write_file out_path buf file_size
-  let _ = print (cat ["wrote ", out_path, " (", show file_size, " bytes); imports=", show n_imp, " rebases=", show (length rebs), " main@0x", lk_hex main_vaddr])
-  file_size
+  let wr = if hex_path == "" then macho_write_file out_path buf file_size else macho_write_file_via hex_path out_path buf file_size
+  if wr != 0 then 0 - 3
+  else
+    let _ = print (cat ["wrote ", out_path, " (", show file_size, " bytes); imports=", show n_imp, " rebases=", show (length rebs), " main@0x", lk_hex main_vaddr])
+    file_size
