@@ -295,10 +295,10 @@ refuse it); duplicate labels in out-of-tree corpora that were only scanned, not 
 
 ## 8. What was built (2026-12-13), and how it differs from section 4
 
-Branch `usability/f-module-names`, in four commits: stage 1 (`08a5e1f`) gave the resolver
-everything it reads with no change in behaviour, stage 2 (`23c52e2`) the semantics, and a round
-of fixes followed each of two reviews (`d50f820` after the first; the second's is the commit
-that wrote this sentence). The rules, in a user's words, are in `docs/language-reference.md`
+Branch `usability/f-module-names`: stage 1 (`08a5e1f`) gave the resolver everything it reads
+with no change in behaviour, stage 2 (`23c52e2`) the semantics, and the review rounds follow
+them, each a review and a round of fixes (the CHANGELOG entry has each). The rules, in a user's
+words, are in `docs/language-reference.md`
 (Import System); `tools/compile.rail` has the resolver (`mod_resolve`, `docs/COMPILER_TOUR.md`
 section 2).
 
@@ -319,8 +319,10 @@ section 2).
   takes every `.mod<digits>` out of a name in a message, a name derived from a renamed one
   (`g.mod0__grad`) included. The one place that prints the internal spelling on purpose is the
   linker's report of a linked file that defines the label of a renamed function: that label is
-  what the file defines. A program with no such name is not changed at all: no shell call, the
-  same bytes and the same messages as before (the corpus comparison in CHANGELOG.md).
+  what the file defines. A program in which no name has two different definitions is not
+  changed at all: no shell call, the same bytes and the same messages as before (the corpus
+  comparison in CHANGELOG.md). Any other goes to the slow path, which alone says what a file
+  defines twice.
 - **Never renamed:** the compiled file's `main` (an import's `main` is its own), foreign
   names (C symbols; a function another module defines under one is that module's own), builtin
   names (refused at top level, t292), locals (a parameter, a `let`, a lambda's parameter, a
@@ -362,6 +364,6 @@ section 2).
   uses and nothing defines did so before. The label prefix is its home too. A function two
   imports define, named like a constructor, gets one collision error or two depending on
   whether the type line comes before the imports or after them.
-- **The reviews** (two reviewers on `23c52e2`, then one commit of fixes; one more reviewer on
-  `d50f820`, then a second commit of fixes): the findings, what was done about each and the
-  mutation tables are in the CHANGELOG entry.
+- **The reviews** (two reviewers on `23c52e2`, one on `d50f820`, one on `d4f754d`, each
+  followed by a round of fixes): the findings, what was done about each and the mutation tables
+  are in the CHANGELOG entry.

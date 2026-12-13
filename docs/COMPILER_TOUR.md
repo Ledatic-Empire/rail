@@ -103,17 +103,19 @@ name from another file (`decl_origin`) is kept as a `DCopy` for the resolver. `m
 reads the program as parsed at every entry point before any other pass (`pprog_at` and
 `mod_decls` for the callers that run no duplicate check) and makes a file a module for its
 function names (2026-12-13, `docs/NAMESPACES_DESIGN.md`). `mod_go` walks the list once,
-consuming the markers and the copies and judging each function and foreign declaration against
-the first of its name, as the guard did: a different one from the same file is the guard's
-error, handed to `dup_defs` as a flag (position, message, kind). A program in which no name has
-two different definitions from two files leaves it unchanged, with no shell call and the same
-bytes as before. Otherwise `mod_slow` takes over: each file gets its identity (`file_identity`,
+consuming the markers and the copies and asking of each function and foreign declaration only
+whether it differs from the first of its name, from the same file or another; it judges
+nothing. A program in which no name has two different definitions leaves it unchanged, with no
+shell call and the same bytes as before. Otherwise `mod_slow` takes over, and it alone says
+what a file defines twice (one judge): each file gets its identity (`file_identity`,
 so one file under two spellings is one module) and its place in order (`mod_order`), the import
 lines give each module the modules it reaches (`mod_edges`, `mod_reach`, cycle-safe),
 `mod_infos` judges each name defined more than once (`mod_defs` judges a module's later
-definitions against its first, as `mod_go` does, and reads a module once: a second reading
-of its file under another spelling is passed over; foreign declarations that differ are
-judged against each other only),
+definitions against its first, the merge's copies included, and reads a module once: a second
+reading of its file under another spelling is passed over; foreign declarations that differ
+are judged against the program's first foreign declaration wherever they sit, and one that
+differs from its own file's function, which that judgement never reads, is its file's error as
+well),
 `mod_fix` finds the names that need a module's view (two different definitions, then one text
 whose body uses such a name, to a fixed point), `mod_classes` gives each definition of those
 its spelling (`<name>.mod<K>`; a foreign name and the compiled file's `main` keep theirs),
@@ -124,9 +126,11 @@ traversal's included) where that code is generated, asking the generators' own g
 (`auth_gen_on`, `grad_gen_on`, which `inject_auth_fns` and `inject_grad_fns` call too), and
 `mod_out` writes the list with every body rewritten by `mod_rw` (one arm per `Node`
 constructor, cg2's scope: a local is never rewritten; each node's parts in the order the text
-has them). There is one walk: `mod_body_uses` asks it whether a body uses a name, in a view
-where each such name is a use it records and leaves as it is, and `mod_rw_body` says each name
-it cannot resolve once per function, at its first place in the text. `dup_defs` says each flag
+has them, but for a pipe, which the parser builds as `f x`). There is one walk: `mod_body_uses`
+asks it whether a body uses a name, in a view where each such name is a use it records and
+leaves as it is, and `mod_rw_body` says each name it cannot resolve once per function, at its
+first place in the walk (a name on both sides of a pipe at its later place, a known defect).
+`dup_defs` says each flag
 in its place and refuses the rest of the conflicts
 itself: a constructor or type that two declarations define differently is an error naming both
 files (`dup_msg`; an imported body carries its file in `NSrc`, a type, a foreign declaration or
