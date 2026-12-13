@@ -1667,12 +1667,11 @@ mod_twice nm d d0 fname =
 -- (name, kind, the first entry of each module in order, flags) for each name with two entries
 -- or more. kind: "flat" for a builtin's name (builtin_redefined refuses it), judged as the guard
 -- judged it, each definition against the first; and "flat" for a name whose foreign
--- declarations differ, wherever each sits in its file (one C symbol): each foreign declaration
--- against the first foreign declaration of the program, and beside that each file's own rule
--- (S3, mod_defs). Where both judge one foreign declaration against a foreign one, the flat
--- judgement alone is said; a foreign declaration its file's rule judges against its file's
--- function (a function of that name is its file's own, and the flat judgement never reads one)
--- keeps that message beside the flat judgement's.
+-- declarations differ, wherever each sits in its file (one C symbol). A declaration is said
+-- once, and a file's own rule (S3, mod_defs) speaks first: what it says of a file is what it
+-- says of that file alone, whatever the other files hold. The flat judgement adds the foreign
+-- declarations their own files accept, each against the first foreign declaration of the
+-- program (a function of that name is its file's own, and the flat judgement never reads one).
 -- "one" when one module defines it (a second different definition there is the guard's error,
 -- S3); "same" for one text in two or more modules; "diff" for two texts or more in two modules
 -- or more
@@ -1690,13 +1689,12 @@ mod_info nm es fname =
     let fs = mod_foreigns es
     if tail (mod_keys fs []) != [] then
       let ff = mod_flat nm (head fs) (tail fs) fname
-      (nm, "flat", [], append ff (mod_flags_but ff flags es defs))
+      (nm, "flat", [], append flags (mod_flags_but flags ff))
     else
       let kind = if tail (mod_keys defs []) != [] then "diff" else if tail defs != [] then "same" else "one"
       (nm, kind, defs, flags)
--- the flags of the files' own rule but each one ff says better: at a position ff has too, a
--- declaration its file's rule judged against a foreign declaration (its module's first)
-mod_flags_but ff flags es defs = if flags == [] then [] else let (j, m) = head flags in if mod_flag_has j ff && mod_vs_foreign j es defs then mod_flags_but ff (tail flags) es defs else cons (head flags) (mod_flags_but ff (tail flags) es defs)
+-- the flags of ff at a position no flag of flags has
+mod_flags_but flags ff = if ff == [] then [] else let (j, m) = head ff in if mod_flag_has j flags then mod_flags_but flags (tail ff) else cons (head ff) (mod_flags_but flags (tail ff))
 mod_flag_has j ff = if ff == [] then false else let (k, m) = head ff in if k == j then true else mod_flag_has j (tail ff)
 mod_flat nm e0 es fname =
   if es == [] then []
@@ -1707,13 +1705,6 @@ mod_flat nm e0 es fname =
     if c then rest
     else if decl_key d == decl_key d0 then rest
     else cons (j, mod_twice nm d d0 fname) rest
--- whether the entry at position j belongs to a module whose first entry is a foreign
--- declaration
-mod_vs_foreign j es defs =
-  if es == [] then false
-  else
-    let (m, k, d, c) = head es
-    if k == j then mod_foreigns (mod_def_in m defs) != [] else mod_vs_foreign j (tail es) defs
 -- the first entry of each module, and the guard's error for a later one of the same module that
 -- differs from it: the one judge of a file's own duplicates (mod_go judges nothing, and any
 -- difference brings the program here). Each declaration against the first; one identical to
@@ -8769,7 +8760,9 @@ mr_wk_bwant rows = if rows == [] then "" else let (l, e, v) = head rows in cat [
 -- be equal once the directories are, and end as the row says (its count line, or what it
 -- prints). The c rows are the second reviewer's 23 cases; f122 and gff are foreign
 -- declarations said twice (a foreign declaration carries no line, so only its not being the
--- merge's copy tells the third from the second). A second table holds a file whose text is
+-- merge's copy tells the third from the second); gfF is a function and two foreign lines that
+-- differ: two errors, each line against the function, as the guard says it of one file (the
+-- foreign lines' own disagreement adds nothing). A second table holds a file whose text is
 -- also another file's, so that its troubles arrive as the merge's copies: two imported files
 -- of one text (each has its own trouble, so each is said), and the program's own text after
 -- an import of that text (the third reviewer's twins)
@@ -8779,7 +8772,7 @@ mr_tp_rows _ =
   let lm = "main =\n  let _ = print (show (length 0))\n  0\n"
   let xm = "main =\n  let _ = print \"x\"\n  0\n"
   let cm = "main =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n"
-  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], "\nab\nrc=0;"), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3), ("f122", cat ["foreign g x -> int\nforeign g x y -> int\nforeign g x y -> int\n", m], mr_tp_d 2), ("gff", cat ["g x = 2\nforeign g x -> int\nforeign g x -> int\n", m], mr_tp_d 2)]
+  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], "\nab\nrc=0;"), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3), ("f122", cat ["foreign g x -> int\nforeign g x y -> int\nforeign g x y -> int\n", m], mr_tp_d 2), ("gff", cat ["g x = 2\nforeign g x -> int\nforeign g x -> int\n", m], mr_tp_d 2), ("gfF", cat ["g x = 1\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 2)]
 mr_tp_d n = cat ["\n", show n, " duplicate definition(s) -- a name is defined once\nrc=1;"]
 mr_tp_e n = cat ["\n", show n, " error(s) found\nrc=1;"]
 driver_mod_two_paths sd =
@@ -8900,14 +8893,19 @@ driver_mod_chains sd =
 -- with `foreign abs x -> int` in one import, `foreign abs x y -> int` in another and the
 -- program's own abs, one error, the second foreign declaration's; with the first import alone
 -- the program runs. A function of that name is its file's own: a second one in the program is
--- the guard's error, said too. Foreign declarations that disagree are found wherever they sit
--- in their files: (a) a file whose function comes before its foreign line, beside a file whose
--- foreign line differs: two errors at that line, the two files' foreign lines and the line
--- against its file's function; (b) a file with two differing foreign lines beside a file with a
--- third: each said once, the count 2; (c) a file's two foreign lines, each against the first
+-- the guard's error, said too. A declaration is said once: a file's own rule (S3) speaks first,
+-- exactly as of that file alone, and the judgement of foreign declarations against each other
+-- adds only the ones their own files accept, wherever they sit in their files: (a) a file whose
+-- function comes before its foreign line, beside a file whose foreign line differs: one error,
+-- the file's own (the line against its function); (b) a file with two differing foreign lines
+-- beside a file with a third: each said once, the count 2; (c) a file's two differing foreign
+-- lines after another file's: the first against that file's, the second against its own
+-- file's first; (c2) a file's foreign line written twice the same way, each against the first
 -- file's; (d) the program's own function above its import lines is never what a foreign line
 -- clashes with; (e) one file with a function and two differing foreign lines, alone and beside
--- an unrelated clash: the same three lines
+-- an unrelated clash: the guard's two lines; (f) the files of (a) imported in the other order:
+-- two errors, the file's own and the other file's line against the program's first foreign
+-- declaration
 driver_mod_foreign_flat sd =
   let _ = print "  --- mod_foreigns_judged_alone ---"
   let f1 = cat [sd, "/mfx_f1.rail"]
@@ -8928,20 +8926,23 @@ driver_mod_foreign_flat sd =
   let ok1 = str_contains (cat [fx, "1 duplicate definition(s) -- a name is defined once\nrc=1;"]) o1 && length (str_split "error:" o1) == 2
   let ok3 = str_contains (cat [fx, q3, ":4: error: 'abs' is defined twice, differently: here and at ", q3, ":3; rename one of them\n2 duplicate definition(s) -- a name is defined once\nrc=1;"]) o3
   let oc = mr_fx_cases sd f1 f3 mn
-  mr_say "one error for the two foreign declarations; one import alone runs; the program's second abs said; (a) to (e)" (ok1 && str_contains "\n5 7\nrc=0;" o2 && ok3 && oc == "") (cat [o1, "\n---\n", o2, "\n---\n", o3, oc])
--- (a) to (e) of t518: "" when each is as wanted, else what each printed
+  mr_say "one error for the two foreign declarations; one import alone runs; the program's second abs said; (a) to (f)" (ok1 && str_contains "\n5 7\nrc=0;" o2 && ok3 && oc == "") (cat [o1, "\n---\n", o2, "\n---\n", o3, oc])
+-- (a) to (f) of t518: "" when each is as wanted, else what each printed
 mr_fx_cases sd f1 f3 mn =
   let a = cat [sd, "/mfx_a.rail"]
   let bfn = cat [sd, "/mfx_bfn.rail"]
   let fa = cat [sd, "/mfx_fa.rail"]
   let fb = cat [sd, "/mfx_fb.rail"]
   let fb2 = cat [sd, "/mfx_fb2.rail"]
+  let fb3 = cat [sd, "/mfx_fb3.rail"]
   let l0 = cat [sd, "/mfx_l0.rail"]
   let l1 = cat [sd, "/mfx_l1.rail"]
   let qa = cat [sd, "/mfxa.rail"]
   let qb = cat [sd, "/mfxb.rail"]
   let qc = cat [sd, "/mfxc.rail"]
+  let qc2 = cat [sd, "/mfxc2.rail"]
   let qd = cat [sd, "/mfxd.rail"]
+  let qf = cat [sd, "/mfxf.rail"]
   let qe0 = cat [sd, "/mfxe0.rail"]
   let qe1 = cat [sd, "/mfxe1.rail"]
   let xm = "main =\n  let _ = print \"x\"\n  0\n"
@@ -8950,11 +8951,14 @@ mr_fx_cases sd f1 f3 mn =
   let _ = write_file fa "foreign g x -> int\nforeign g x y -> int\n"
   let _ = write_file fb "foreign g x z w -> int\n"
   let _ = write_file fb2 "foreign g x y -> int\nforeign g x y z -> int\n"
+  let _ = write_file fb3 "foreign g x y -> int\nforeign g x y -> int\n"
   let _ = write_file l0 "helperz x = x + 100\n"
   let _ = write_file l1 "helper x = x + 100\n"
   let _ = write_file qa (cat ["import \"", a, "\"\nimport \"", bfn, "\"\n", xm])
   let _ = write_file qb (cat ["import \"", fa, "\"\nimport \"", fb, "\"\n", xm])
   let _ = write_file qc (cat ["import \"", a, "\"\nimport \"", fb2, "\"\n", xm])
+  let _ = write_file qc2 (cat ["import \"", a, "\"\nimport \"", fb3, "\"\n", xm])
+  let _ = write_file qf (cat ["import \"", bfn, "\"\nimport \"", a, "\"\n", xm])
   let _ = write_file qd (cat ["abs x = 7\nimport \"", f1, "\"\nimport \"", f3, "\"\n", mn])
   let ge = "g x = 1\nforeign g x -> int\nforeign g x y -> int\nhelper x = x - 1\n"
   let _ = write_file qe0 (cat ["import \"", l0, "\"\n", ge, xm])
@@ -8962,18 +8966,22 @@ mr_fx_cases sd f1 f3 mn =
   let tw = "' is defined twice, differently: as a foreign function here and "
   let why = "; rename one of them (a program that wants its own version of an imported name must not import the other)\n"
   let own = "; rename one of them\n"
-  let wa = cat ["\n", bfn, ": error: 'g", tw, "as a foreign function at ", a, why, bfn, ": error: 'g", tw, "at ", bfn, ":1", own, mr_fx_n 2]
+  let wa = cat ["\n", bfn, ": error: 'g", tw, "at ", bfn, ":1", own, mr_fx_n 1]
   let wb = cat ["\n", fa, ": error: 'g", tw, "as a foreign function at ", fa, own, fb, ": error: 'g", tw, "as a foreign function at ", fa, why, mr_fx_n 2]
-  let wc = cat ["\n", fb2, ": error: 'g", tw, "as a foreign function at ", a, why, fb2, ": error: 'g", tw, "as a foreign function at ", a, why, mr_fx_n 2]
+  let wc = cat ["\n", fb2, ": error: 'g", tw, "as a foreign function at ", a, why, fb2, ": error: 'g", tw, "as a foreign function at ", fb2, own, mr_fx_n 2]
+  let wc2 = cat ["\n", fb3, ": error: 'g", tw, "as a foreign function at ", a, why, fb3, ": error: 'g", tw, "as a foreign function at ", a, why, mr_fx_n 2]
+  let wf = cat ["\n", bfn, ": error: 'g", tw, "at ", bfn, ":1", own, a, ": error: 'g", tw, "as a foreign function at ", bfn, why, mr_fx_n 2]
   let wd = cat ["\n", f3, ": error: 'abs", tw, "as a foreign function at ", f1, why, mr_fx_n 1]
   let ca = mr_fx_one sd "mfxa" qa wa
   let cb = mr_fx_one sd "mfxb" qb wb
   let cc = mr_fx_one sd "mfxc" qc wc
+  let cc2 = mr_fx_one sd "mfxc2" qc2 wc2
   let cd = mr_fx_one sd "mfxd" qd wd
+  let cf = mr_fx_one sd "mfxf" qf wf
   let ce0 = mr_fx_one sd "mfxe0" qe0 (mr_fx_e qe0 tw own)
   let ce1 = mr_fx_one sd "mfxe1" qe1 (mr_fx_e qe1 tw own)
-  cat [ca, cb, cc, cd, ce0, ce1]
-mr_fx_e q tw own = cat ["\n", q, ": error: 'g", tw, "at ", q, ":2", own, q, ": error: 'g", tw, "as a foreign function at ", q, own, q, ": error: 'g", tw, "at ", q, ":2", own, mr_fx_n 3]
+  cat [ca, cb, cc, cc2, cd, ce0, ce1, cf]
+mr_fx_e q tw own = cat ["\n", q, ": error: 'g", tw, "at ", q, ":2", own, q, ": error: 'g", tw, "at ", q, ":2", own, mr_fx_n 2]
 mr_fx_n n = cat [show n, " duplicate definition(s) -- a name is defined once\nrc=1;"]
 mr_fx_one sd out p want =
   let o = mr_run sd out "run" p

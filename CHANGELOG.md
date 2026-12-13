@@ -245,15 +245,13 @@ All notable changes to Rail are documented here.
     - Foreign declarations that disagree were compared only when each file's first definition
       of the name was a foreign line: with `foreign g x -> int` in one file and `g x = 1` then
       `foreign g x y -> int` in another, the second file's foreign line was said against its
-      function only. The flat judgement is now chosen from every foreign declaration of the
-      name (the reviewer's mutant mH as the rule), and a file's own message is dropped only
-      where both judge a foreign line against a foreign one: a foreign line that differs from
-      its own file's function keeps that message beside the flat judgement's (the review's case
-      is two errors at that line). t518, five cases: that one; a file with two differing foreign
-      lines beside a file with a third, each said once (2); a file's two foreign lines, each
-      against the first file's; the program's function above its import lines, never what a
-      foreign line clashes with; one file with a function and two differing foreign lines, the
-      same three errors alone and beside a clash.
+      function only, and with the files imported in the other order the first file's line was
+      not said at all. The flat judgement is now chosen from every foreign declaration of the
+      name (the reviewer's mutant mH as the rule). As the round first built it, to the lead's
+      ruling, a foreign line that differs from its own file's function kept that message beside
+      the flat judgement's: two errors at one line, and for one file with `g x = 1` and two
+      differing foreign lines three errors where the guard says two. The follow-up below takes
+      that back: a declaration is said once.
     - The refusal of a generated-code name said "(for #grad and for authenticated types)",
       though each list has its own gate: it names its generator, `code the compiler generates
       for authenticated types refers to '<n>'` for `sha256_hex`, `unauth` and `auth_make`, and
@@ -266,15 +264,33 @@ All notable changes to Rail are documented here.
       when both gates are open (t502, with a `#grad` mark too), an identical later definition
       that is a merge's copy refused (t508: a file with `g x = 1` twice beside another file's
       `g x = 1` and an unrelated clash prints 1), and three in the flat judgement (t518 above).
+    - A follow-up to the round (the lead's, on its own ruling): a declaration is said once,
+      and a file's own rule speaks first. What `mod_defs` says of a file is what it says of that
+      file alone, whatever the other files hold (so one file's refusal is the guard's, line for
+      line); the flat judgement adds only the foreign declarations their own files accept, each
+      against the program's first foreign declaration. Tests first, on the round's compiler
+      (499 of 501): a row of t515 (`g x = 1` and two differing foreign lines: two errors, alone,
+      beside a clash, in the program and in an import; it said three) and t518, whose cases are
+      now: (a) the review's case, one error, the file's own; (b) a file with two differing
+      foreign lines beside a file with a third, each said once (2); (c) a file's two differing
+      foreign lines after another file's, the first against that file's and the second against
+      its own file's first; (c2) a file's foreign line written twice the same way, each against
+      the first file's; (d) the program's function above its import lines, never what a foreign
+      line clashes with; (e) one file with a function and two differing foreign lines, the
+      guard's two errors alone and beside a clash; (f) the files of (a) in the other order, two
+      errors: the file's own and the other file's line.
     - Not built: the place rule. A name on both sides of a pipe is said at its later place
       (`(helper z) |> (helper)` at 3:22, not 3:8: the parser builds `x |> f` as `f x`, walked `f`
       first). The rule asked for (each name at its smallest position, the names in order of
       position) moves t504's scrutinee case back to the `match` keyword (3:7 for 3:13): the
       parser's copy of the scrutinee in each variable arm has no position of its own and takes
-      the match's. A further line (a match's arms inherit the scrutinee's position) gives every
-      t504 row and both pipe rows as wanted; it is not in the ruling and waits for one. The walk
-      and t504 are as before; the sentences that said the walk takes every node in text order
-      now name the pipe.
+      the match's. A further line (a match's arms inherit the scrutinee's position) gave every
+      t504 row and both pipe rows as wanted on the round's probes, without a suite run. It is
+      not built, by decision: a place taken from positions holds only while every node carries
+      its own, which the parser does not promise (the scrutinee's copies are the case found),
+      and the walk is wrong for the pipe alone. The walk and t504 are as before; the sentences
+      that said the walk takes every node in text order now name the pipe, and so does
+      `docs/language-reference.md`.
     - Documents: the sentences that said the two paths judge alike, that `mod_defs` judges
       "as `mod_go` does", that the walk is in text order and that the flat judgement covers
       foreign lines wherever they sit now say what is built; `docs/NAMESPACES_DESIGN.md`
@@ -296,8 +312,15 @@ All notable changes to Rail are documented here.
       proved for every import graph). Per fix: the fast path judging a file's own duplicates
       again (`d4f754d`'s `mod_go` and `mod_enter` put back: 499, t515's twins and t518), the two
       generator sentences swapped (499, t498 and t509), a foreign line's message against its
-      file's function dropped where the flat judgement says the line too (500, t518). The
-      follow-up's two that still apply: a second reading judged again (500, t503), and no test
+      file's function dropped where the flat judgement says the line too (500, t518; that
+      line is gone with this round's follow-up). This round's follow-up, five on its own
+      commit: the flat judgement's flags kept and the file's own dropped where both speak (the
+      second round's rule: 500, t518 (a), (c) and (e)); both said (the round's first version,
+      and the reviewer's mA on the new code: 499, t518 and t515's new row and a twin); the
+      flat judgement chosen from each file's first entry (the inverse of mH: 500, t518 (f));
+      the judgement over each file's first entry only (mB: 500, t518 (c2) and (f)); a
+      declaration of any kind as the one judged against (mC: 500, t518 (d) and (f)). The second
+      round's follow-up's two that still apply: a second reading judged again (500, t503), and no test
       of identity with the first (499, t508 and t515). The second round's six walk-order
       mutants stand as they were (t504 is unchanged, the place rule not built).
   - **Measured.** At the first round of fixes: a program with no clash still compiled to the

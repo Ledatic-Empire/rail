@@ -112,10 +112,9 @@ so one file under two spellings is one module) and its place in order (`mod_orde
 lines give each module the modules it reaches (`mod_edges`, `mod_reach`, cycle-safe),
 `mod_infos` judges each name defined more than once (`mod_defs` judges a module's later
 definitions against its first, the merge's copies included, and reads a module once: a second
-reading of its file under another spelling is passed over; foreign declarations that differ
-are judged against the program's first foreign declaration wherever they sit, and one that
-differs from its own file's function, which that judgement never reads, is its file's error as
-well),
+reading of its file under another spelling is passed over; a declaration is said once, by its
+own file's rule first, and the foreign declarations of a name that differ and that their own
+files accept are judged against the program's first foreign declaration, wherever they sit),
 `mod_fix` finds the names that need a module's view (two different definitions, then one text
 whose body uses such a name, to a fixed point), `mod_classes` gives each definition of those
 its spelling (`<name>.mod<K>`; a foreign name and the compiled file's `main` keep theirs),

@@ -578,6 +578,8 @@ Each file is a module, and a function belongs to the file that defines it (since
   expression the use sits in: its line and column are where the innermost expression that
   carries a position starts (as for a type error), so `map helper [1, 2]` is reported at `map`,
   `1 + helper x` at the `1`, and a use on a continuation line at the line its expression starts.
+  It is the first such use in the function, but for a pipe: with the name on both sides of a
+  `|>`, the place said is the one on the right (a known defect).
 - A name defined once in the whole program is seen from every file, as before, the files that
   do not import the one defining it included.
 
