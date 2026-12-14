@@ -91,6 +91,18 @@ lookup's own shell call, after a miss); one found nowhere is a compile error, an
 ahead of the program's own by `import_merge`, which drops a declaration imported twice along
 two paths (a diamond) and keeps a genuinely different one so a real conflict still fails.
 
+Every file an import or a `link` line names is read through `pin_read` and nowhere else
+(2026-12-11). `pprog_pin` threads a `Pin` to it through every import, nested ones included:
+`PinOff`, which `pprog_at` passes, is `read_file` behind one tag test; `PinCheck` holds the
+`[checksums]` of `./rail.toml` and refuses bytes whose `sha256_hex` is not the entry for the name
+as the line spells it; `PinRecord` collects them for `rail_native pin`. `pin_gate` reads
+`./rail.toml` once for each command that compiles a program (`self`, `test` and `quick`
+included), checks `[toolchain]` against the sha256 of `compiler_exe` (the file the kernel runs, asked of
+/proc or lsof, not argv[0]), and is `PinOff` with no hash when neither table is there. A table
+is a header line as TOML spells it (`toml_header`: spaces, quotes, a comment after it; a comment
+that mentions one opens none), read by `toml_table`; `toml_section` is the stricter reader
+`rail pkg` keeps.
+
 The parser has two products. `pprog_at` is the program with positions: `pe` wraps every
 expression it parses in `NAt` (the position of its first token), and an imported function's
 body carries `NSrc` (the file it came from). Only the type gate reads that tree.
@@ -98,7 +110,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
 
 ## 3. Codegen support: names, literals, float classification
 
@@ -273,17 +285,19 @@ Defined here: `build_ctor_siblings`, `check_match_exhaustive`, `check_exhaustive
 
 ## 13. Program drivers: compile_checked and build
 
-Two entry points, one pipeline. `compile_program_with_file` (the file driver, with
-positions for error messages) and `compile_program` (the test runner and the self-compile)
-both tokenize, parse, run `inject_grad_fns`, report parse errors, run `inject_auth_fns`,
-and hand the declarations to `compile_checked`, so a check added to one cannot be missing
-from the other. `compile_checked` runs `inject_parse_float` (the text of
+Two entry points, one pipeline. `compile_program_with_file` serves every command that
+compiles a file, the self-compile included: it keeps positions for error messages, reports
+parse errors and stops. `compile_program` serves only the suite's in-process cases, which read
+no file: it reports no parse error, and a refused case has no assembly and fails. Both
+tokenize, parse, run `inject_grad_fns` and `inject_auth_fns`, and hand the declarations to
+`compile_checked`, so a check added there cannot be missing from either. `compile_checked` runs `inject_parse_float` (the text of
 `tools/decimal64.rail` is added, as an import would be, to a program that names
 `parse_float`), then `ctor_values`, `opt_decls`, `get_arities`, the three error checks
 and `check_arities` (a direct call must pass exactly the declared count; Rail has no
-currying), then `type_gate`, then `compile_funcs`, and concatenates the header, the
-functions, `runtime_asm`, `rt_data`, the constructor tables and the GC descriptor table
-into one assembly string.
+currying), then `type_gate`, then the text of each `link` line's file (`linked_asm`, through `pin_read`),
+then `compile_funcs`, and concatenates the header, the functions, the linked text,
+`runtime_asm`, `rt_data`, the constructor tables and the GC descriptor table into one assembly
+string.
 
 `type_gate` is the type checker's door (2026-12-05). It hands the program as parsed, with
 positions, to `hm_type_errors` (`tools/types.rail`): one round of inference over what the
@@ -336,7 +350,7 @@ Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_o
 ## 15. Self-compile
 
 `self_compile` reads `tools/compile.rail` from the current directory and `self_compile_src`
-compiles it through `compile_program` and links it from a private copy of its assembly to
+compiles it through `compile_program_with_file` (so the pin and the parse-error check apply) and links it from a private copy of its assembly to
 `/tmp/rail_self`, or to the `--out-prefix` (the assembly beside it, `.s`). Where there is no
 such file, `self_beside` runs the self-compile again from the compiler's own directory
 (`compiler_dir`, or the target of the link the compiler was started by), so the source and every
@@ -362,10 +376,11 @@ command), with `tools/linux_libc.s` found by `tools_file` (`tools/` here, beside
 an output that cannot be written. `generate_code` asks a local model for a program and
 compiles what comes back.
 `dispatch_get`, `dispatch_pkg` and `dispatch_packages` are the package manager over
-a project's rail.toml. `guards_unsupported` refuses a program with match guards for the x86 back end,
+a project's rail.toml; `dispatch_version` prints the compiler's sha256 and `dispatch_pin` writes
+it and the sha256 of every file the programs read into rail.toml. `guards_unsupported` refuses a program with match guards for the x86 back end,
 which compiles an arm without its guard.
 
-Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_packages`.
+Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_version`, `dispatch_pin`, `dispatch_packages`.
 
 ## 17. x86_64 backend: Linux, System V AMD64 ABI, glibc-linked
 
@@ -390,8 +405,8 @@ read); `extra_words_refused` refuses a word after the source of a command that t
 strips the `--out-prefix <path>` (a path that starts with `-` is handed on with ./ in front, so
 no tool reads it as an option), which every command that writes a product honors (without it the
 products keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
-`self`, `run`, `x86`, `linux`, `parse-check`, `get`, `pkg`, `packages`, `asm`, `types`,
-`infer`, `generate`, `deploy`, or a file name to compile; `test` runs only at the repository
+`self`, `run`, `x86`, `linux`, `parse-check`, `get`, `pkg`, `packages`, `version` (and
+`--version`), `pin`, `asm`, `types`, `infer`, `generate`, `deploy`, or a file name to compile; `test` runs only at the repository
 root (`suite_at_root`). With no arguments it runs the suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;
 `dispatch_deploy` cross-compiles for Linux and copies the binary over ssh.
 

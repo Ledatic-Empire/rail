@@ -788,7 +788,7 @@ pdcl ts =
     if cv ts2 == "type" then ptype (ad ts2)
     else if cv ts2 == "link" then
       let (lib, r) = xp "str" (ad ts2)
-      (DLink lib, r)
+      (DLink lib lib, r)
     else if cv ts2 == "foreign" then
       let (name, r) = xp "id" (ad ts2)
       let (arity, r2) = pfp_count r
@@ -877,6 +877,174 @@ link_target_try rel =
   if str_contains "/" a == false then ""
   else cat ["p=", shell_quote_arg a, "; if [ -L \"$p\" ]; then ", link_follow_sh, "f=\"$(dirname \"$p\")/", rel, "\"; test -f \"$f\" && echo \"$f\" && exit 0; fi; "]
 
+-- What a compile does with the bytes of each file an import or a link line names (2026-12-11).
+-- PinOff reads them: no rail.toml here, or one without [checksums]. PinCheck holds rail.toml's
+-- [checksums] and refuses bytes that do not hash to the entry for the name as the source spells
+-- it. PinRecord collects (name, sha256, path) for `rail_native pin`.
+type Pin =
+  | PinOff
+  | PinCheck [(str, str)]
+  | PinRecord (arr [(str, str, str)])
+
+-- The one door through which those bytes enter a compile: the import branches of pprog_pin and
+-- linked_asm read here and nowhere else. Unpinned it is read_file and one tag test. Pinned, the
+-- bytes read are hashed (sha256 of exactly what was read) and compared, or recorded. Returns
+-- (text, "") or ("", the error); `kind` says which line named the file ("q" a quoted import, "b"
+-- a bare one, "l" a link), `name` is the [checksums] key, the name as that line spells it.
+pin_read pin kind name path = match pin
+  | PinOff -> (read_file path, "")
+  | PinCheck sums -> pin_verify sums kind (pin_what kind name) name path (read_file path)
+  | PinRecord cell -> pin_record cell (pin_what kind name) name path (read_file path)
+
+pin_what kind name = if kind == "b" then cat ["import ", name] else if kind == "l" then cat ["link \"", name, "\""] else cat ["import \"", name, "\""]
+
+-- a file with no entry is said to be linked or imported, as the line that named it does
+-- (2026-12-11; a link file was said to be imported)
+pin_verify sums kind what name path text =
+  let want = pin_lookup sums name
+  let got = sha256_hex text
+  let verb = if kind == "l" then "linked" else "imported"
+  if length want == 0 then ("", cat [what, " (read from ", path, ") is ", verb, " but not pinned in rail.toml [checksums]; if it is meant to be read: ", pin_fix])
+  else if want == got then (text, "")
+  else ("", cat [what, " (read from ", path, ") has sha256 ", pin_short got, " where rail.toml [checksums] pins ", pin_short want, "; if the change is intended: ", pin_fix])
+
+pin_record cell what name path text =
+  let h = sha256_hex text
+  let seen = pin_seen (arr_get cell 0) name
+  if length seen == 0 then
+    let _ = arr_set cell 0 (cons (name, h, path) (arr_get cell 0))
+    (text, "")
+  else if seen == h then (text, "")
+  else ("", cat [what, " (read from ", path, ") has sha256 ", pin_short h, ", and the same name was read before as ", pin_short seen, ": one name, two files"])
+
+pin_fix = "rail_native pin <file.rail> ..."
+pin_short h = if length h == 0 then "(none)" else if length h > 12 then cat [str_sub h 0 12, "..."] else h
+
+pin_lookup pairs name =
+  if pairs == [] then ""
+  else
+    let (k, v) = head pairs
+    if k == name then v else pin_lookup (tail pairs) name
+
+pin_seen es name =
+  if es == [] then ""
+  else
+    let (k, h, p) = head es
+    if k == name then h else pin_seen (tail es) name
+
+-- The file the kernel runs as this process, "" when it cannot be told: the identity `version`,
+-- `pin` and [toolchain] hash (2026-12-11). Not compiler_bin: argv[0], and what PATH finds for it,
+-- can name another file than the one running (a shell's remembered path after a newer
+-- rail_native lands earlier on PATH, `exec -a`, a launcher's argv[0]). The shell's parent is this
+-- process: Linux names its executable in /proc, macOS through lsof (its first text file, as
+-- proc_pidpath gives it). Not a foreign proc_pidpath: the Linux build of the compiler links
+-- against tools/linux_libc.s, which has none, and adding one there moves every Linux program.
+compiler_exe _ = trim (shell "readlink /proc/$PPID/exe 2>/dev/null || lsof -a -p $PPID -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1")
+
+-- The sha256 of this compiler's own binary (compiler_exe), "" when it cannot be read: an
+-- unreadable path hashes as the empty input, and a compiler binary is never empty.
+pin_self_hash _ =
+  let me = compiler_exe 0
+  let h = if length me == 0 then "" else sha256_hex_file me
+  if h == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" then "" else h
+
+-- rail.toml in the current directory, read once by every command that compiles a program
+-- (2026-12-11). With neither table (or no file) it is PinOff and nothing more: one open, no hash.
+-- A table is a header line as TOML reads it (toml_header: `[toolchain]`, `[ toolchain ]`,
+-- `["toolchain"]`, a CRLF line, a comment after it), so a hand-edited spelling cannot switch the
+-- pin off, and a comment that mentions one opens none. [toolchain]: this compiler's sha256 must
+-- be its `rail`, or the build is refused here. [checksums]: PinCheck. A line that starts with `[`
+-- and names either table but is not a header rail_native reads is refused. (true, pin), or
+-- (false, PinOff) when the build is refused.
+pin_gate _ =
+  let t = read_file "rail.toml"
+  if str_contains "toolchain" t == false && str_contains "checksums" t == false && str_contains "\\" t == false then (true, PinOff)
+  else
+    let (tc, cs, bad) = toml_pin_scan (split "\n" t) false false
+    if length bad > 0 then
+      let _ = toml_bad_said bad
+      (false, PinOff)
+    else if tc && pin_toolchain_ok (pin_lookup (toml_table t "toolchain") "rail") == false then (false, PinOff)
+    else if cs then (true, PinCheck (toml_table t "checksums"))
+    else (true, PinOff)
+
+toml_bad_said bad = print (cat ["error: rail.toml: ", bad, " is not a table header rail_native reads; the pin's tables are [toolchain] and [checksums]"])
+
+-- (has [toolchain], has [checksums], the first line that names either table in a way not read:
+-- a dotted name under one, or a line that starts with `[`, is no header and names one)
+toml_pin_scan lines tc cs =
+  if lines == [] then (tc, cs, "")
+  else
+    let s = toml_strip (head lines)
+    let h = toml_header s
+    let top = if length h == 0 then "" else toml_unquote (toml_strip (head (split "." h)))
+    if h == "toolchain" then toml_pin_scan (tail lines) true cs
+    else if h == "checksums" then toml_pin_scan (tail lines) tc true
+    else if top == "toolchain" || top == "checksums" then (tc, cs, s)
+    else if length h == 0 && str_starts_with "[" s && (str_contains "toolchain" s || str_contains "checksums" s || str_contains "\\" s) then (tc, cs, s)
+    else toml_pin_scan (tail lines) tc cs
+
+-- The table a rail.toml line opens, as TOML spells a header: `[name]`, spaces and tabs inside the
+-- brackets, the name in "" or '' quotes, spaces and a `# comment` after it; "" for any other line
+-- (a comment, a key, an array of tables `[[name]]`, a quoted name with an escape in it).
+toml_header line =
+  let s = toml_strip line
+  if str_starts_with "[" s == false || str_starts_with "[[" s then ""
+  else
+    let body = str_sub s 1 (length s - 1)
+    let e = str_find "]" body
+    if e < 0 then ""
+    else
+      let rest = toml_strip (str_sub body (e + 1) (length body - e - 1))
+      let name = toml_unquote (toml_strip (str_sub body 0 e))
+      if (length rest == 0 || str_starts_with "#" rest) && str_contains "\\" name == false then name else ""
+toml_unquote s =
+  let n = length s
+  if n >= 2 && ((str_starts_with "\"" s && str_sub s (n - 1) 1 == "\"") || (str_starts_with "'" s && str_sub s (n - 1) 1 == "'")) then str_sub s 1 (n - 2) else s
+-- a line without the spaces, tabs and carriage return around it
+toml_strip s = join "" (reverse (toml_lead (reverse (toml_lead (chars s)))))
+toml_lead cs = if cs == [] then [] else if head cs == " " || head cs == "\t" || head cs == "\r" then toml_lead (tail cs) else cs
+
+-- The (key, value) pairs of table [name] of a rail.toml text, for the pin: from its header in any
+-- spelling toml_header reads to the next line that starts with `[`; each line stripped first, a
+-- blank one and one that starts with `#` or `--` skipped, the rest read as toml_lines reads them.
+toml_table text name = toml_tlines (split "\n" text) name false
+toml_tlines lines name inside =
+  if lines == [] then []
+  else
+    let s = toml_strip (head lines)
+    if str_starts_with "[" s then toml_tlines (tail lines) name (toml_header s == name)
+    else if inside == false || length s == 0 || str_starts_with "--" s || str_starts_with "#" s then toml_tlines (tail lines) name inside
+    else
+      let parts = split "=" s
+      if length parts >= 2 then cons (pkg_trim_str (head parts), pkg_trim_str (head (tail parts))) (toml_tlines (tail lines) name inside)
+      else toml_tlines (tail lines) name inside
+
+pin_toolchain_ok want =
+  let got = pin_self_hash 0
+  if length got > 0 && got == want then true
+  else
+    let _ = print (cat ["error: rail.toml [toolchain] pins the compiler with sha256 ", pin_short want, ", and this one (", compiler_exe 0, ") is ", pin_short got])
+    let _ = print (cat ["  run the pinned compiler, or move the pin on purpose: ", pin_fix])
+    false
+
+-- The (key, value) pairs of section [name] of a rail.toml text, in order: from a line that is
+-- exactly `[name]` to the next line that starts with `[`; a blank line and one that starts with
+-- `--` or `#` skipped; a line is `key = value` (neither holds a `=`), each trimmed of spaces, tabs
+-- and surrounding quotes. `rail pkg` reads [dependencies] through it, as it always has.
+toml_section text name = toml_lines (split "\n" text) (cat ["[", name, "]"]) false
+toml_lines lines hdr inside =
+  if lines == [] then []
+  else
+    let line = head lines
+    if line == hdr then toml_lines (tail lines) hdr true
+    else if str_starts_with "[" line then toml_lines (tail lines) hdr false
+    else if inside == false || length line == 0 || str_starts_with "--" line || str_starts_with "#" line then toml_lines (tail lines) hdr inside
+    else
+      let parts = split "=" line
+      if length parts >= 2 then cons (pkg_trim_str (head parts), pkg_trim_str (head (tail parts))) (toml_lines (tail lines) hdr inside)
+      else toml_lines (tail lines) hdr inside
+
 -- A quoted import path ("stdlib/x.rail", "../lib/y.rail", "/abs/z.rail"): the current directory,
 -- then the compiler's own directory (its stdlib travels with it, so `rail_native run x.rail` works
 -- from anywhere), then beside a link's target; "_NOT_FOUND" otherwise. Only path characters reach
@@ -918,20 +1086,22 @@ import_after_as r2 =
   else r2
 
 -- pprog_at: the program with positions (NAt, NSrc), for the type gate. pprog_ast: the same
--- program with them stripped, which is what every other pass reads.
+-- program with them stripped, which is what every other pass reads. pprog_pin: pprog_at with
+-- the pin every imported file's bytes go through (pin_read); pprog_at reads them unpinned.
 pprog_ast ts = at_strip_decls (pprog_at ts)
-pprog_at ts =
+pprog_at ts = pprog_pin ts PinOff
+pprog_pin ts pin =
   let ts2 = sn ts
   if ct ts2 == "eof" then []
   else if ct ts2 == "dir" then
     if cv ts2 == "generate" then
       let (desc, r) = xp "str" (ad ts2)
       let gen_decls = gen_compile_time desc
-      append gen_decls (pprog_at r)
+      append gen_decls (pprog_pin r pin)
     else if cv ts2 == "grad" then
       let (gnm, r) = xp "id" (ad ts2)
-      cons (DGradMark gnm) (pprog_at r)
-    else pprog_at (ad ts2)
+      cons (DGradMark gnm) (pprog_pin r pin)
+    else pprog_pin (ad ts2) pin
   else if ct ts2 == "kw" then
     if cv ts2 == "import" then
       let r = ad ts2
@@ -942,60 +1112,66 @@ pprog_at ts =
         -- import would have defined, and the program died at load with the names unbound).
         let (path0, r2) = xp "str" r
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_at (import_after_as r2))
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
         else
-          let imp_src = read_file path
+          let (imp_src, perr) = pin_read pin "q" path0 path
+          if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
+          else
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
-          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_at imp_toks)) path imp_pos (length imp_toks) (show (length r2)))
+          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_pin imp_toks pin)) path imp_pos (length imp_toks) (show (length r2)))
           -- Check for "as Name" qualifier
           let r3 = sn r2
           if ct r3 == "id" then
             if cv r3 == "as" then
               let (qname, r4) = xp "id" (ad r3)
               let prefixed = prefix_decls_ast (append qname "_") imp_decls
-              import_merge prefixed (pprog_at r4)
-            else import_merge imp_decls (pprog_at r2)
-          else import_merge imp_decls (pprog_at r2)
+              import_merge prefixed (pprog_pin r4 pin)
+            else import_merge imp_decls (pprog_pin r2 pin)
+          else import_merge imp_decls (pprog_pin r2 pin)
       else if ct (sn r) == "id" then
         -- Bare: import math | import math as M. A module found nowhere is a compile error, as a
         -- quoted import is (until 2026-12-11 a line was printed and the program compiled without it).
         let (name, r2) = xp "id" r
         let path = resolve_bare_import name
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_at (import_after_as r2))
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
         else
-          let imp_src = read_file path
+          let (imp_src, perr) = pin_read pin "b" name path
+          if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
+          else
           let imp_toks = tokenize imp_src
-          let imp_decls = at_src_decls path (filter_exports_ast (pprog_at imp_toks))
+          let imp_decls = at_src_decls path (filter_exports_ast (pprog_pin imp_toks pin))
           -- Check for "as Name" qualifier
           let r3 = sn r2
           if ct r3 == "id" then
             if cv r3 == "as" then
               let (qname, r4) = xp "id" (ad r3)
               let prefixed = prefix_decls_ast (append qname "_") imp_decls
-              import_merge prefixed (pprog_at r4)
-            else import_merge imp_decls (pprog_at r2)
-          else import_merge imp_decls (pprog_at r2)
-      else pprog_at r
+              import_merge prefixed (pprog_pin r4 pin)
+            else import_merge imp_decls (pprog_pin r2 pin)
+          else import_merge imp_decls (pprog_pin r2 pin)
+      else pprog_pin r pin
     else if cv ts2 == "link" then
       -- link "path.s": the program carries that assembly (2026-11-04). The file is read like a
       -- quoted import (the current directory, then beside the compiler), assembled by Rail's own
       -- assembler with the program, and its labels are callable through `foreign`. A string
-      -- starting with "-" (link "-lsqlite3") stays what it was: parsed, not acted on.
+      -- starting with "-" (link "-lsqlite3") stays what it was: parsed, not acted on. The file is
+      -- read where the assembly is put together (linked_asm), through pin_read; DLink carries the
+      -- path read and the name as written.
       let r = ad ts2
       let (path0, r2) = xp "str" r
-      if str_starts_with "-" path0 then pprog_at r2
+      if str_starts_with "-" path0 then pprog_pin r2 pin
       else
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_at r2)
-        else cons (DLink path) (pprog_at r2)
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin r2 pin)
+        else cons (DLink path path0) (pprog_pin r2 pin)
     else
       let (d, r) = pdcl ts2
-      if ast_is_err d then cons d (pprog_at (sks ts2))
-      else cons d (pprog_at r)
+      if ast_is_err d then cons d (pprog_pin (sks ts2) pin)
+      else cons d (pprog_pin r pin)
   else
     let (d, r) = pdcl ts2
-    if ast_is_err d then cons d (pprog_at (sks ts2))
-    else cons d (pprog_at r)
+    if ast_is_err d then cons d (pprog_pin (sks ts2) pin)
+    else cons d (pprog_pin r pin)
 
 -- An import's declarations go ahead of the rest of the program, minus any later declaration
 -- identical to one of them: a library imported along two paths (a diamond) is defined once.
@@ -1067,7 +1243,7 @@ decl_nm d = match d
   | DFn n ps b -> n
   | DType n vs -> n
   | DForeign n a r -> n
-  | DLink l -> cat ["#link:", l]
+  | DLink l s -> cat ["#link:", l]
   | DGradMark g -> cat ["#grad:", g]
   | DErr m p -> ""
 -- a string two declarations share only when they are the same declaration
@@ -1075,7 +1251,7 @@ decl_key d = match d
   | DFn n ps b -> cat ["F", n, "(", join " " ps, ")", ast_key b]
   | DType n vs -> cat ["T", n, variants_key vs]
   | DForeign n a r -> cat ["X", n, "/", show a, "/", r]
-  | DLink l -> cat ["L", l]
+  | DLink l s -> cat ["L", l]
   | DGradMark g -> cat ["G", g]
   | DErr m p -> cat ["E", m, p]
 variants_key vs = if vs == [] then "" else cat [variant_key (head vs), ";", variants_key (tail vs)]
@@ -3280,7 +3456,7 @@ get_arities_decl d base rest = match d
   -- 1000=int, 2000=str (strdup-wrapped), 3000=float, 4000=raw ptr
   | DForeign nm arity ret -> cons (nm, (if ret == "str" then 2000 else if ret == "float" then 3000 else if ret == "ptr" then 4000 else 1000) + arity) rest
   | DFn nm ps b -> cons (nm, length ps) rest
-  | DLink l -> cons (l, 0) rest
+  | DLink l s -> cons (l, 0) rest
   | DGradMark g -> cons (g, 0) rest
   | DErr m p -> cons (m, length p) rest
 
@@ -5436,10 +5612,10 @@ int_literals_out_of_range toks positions fname acc =
 -- because declaration order fixes the seed and this is where its constant was written.
 import "tools/runtime_arm64_data.rail"
 
-compile_program_with_file src fname =
+compile_program_with_file src fname pin =
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let wdecls = pprog_at toks
+  let wdecls = pprog_pin toks pin
   let decls = inject_grad_fns (at_strip_decls wdecls)
   let _ = warn_shadowed src fname decls
   let errs = ce_decls decls
@@ -5447,7 +5623,7 @@ compile_program_with_file src fname =
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
     ""
-  else compile_checked (inject_auth_fns decls) wdecls fname
+  else compile_checked (inject_auth_fns decls) wdecls fname pin
 
 -- parse_float is tools/decimal64.rail compiled into the program that calls it (Tier 3, step 8,
 -- the run-time half, 2026-10-22). The compiler carries that file's text in the generated
@@ -5507,7 +5683,7 @@ dyn_erase_decl d = match d
   | DFn n ps b -> if is_in "dyn" (arity_binders b ps) then d else if uses_var b "dyn" then DFn n ps (dyn_erase b) else d
   | _ -> d
 
-compile_checked decls0 wdecls fname =
+compile_checked decls0 wdecls fname pin =
   let decls = inject_parse_float decls0
   let td = opt_decls (ctor_values decls)
   let ar = get_arities td
@@ -5530,21 +5706,36 @@ compile_checked decls0 wdecls fname =
     let _ = print (cat [show ty_errs, " type error(s)"])
     ""
   else
+  let (linked, lerrs) = linked_asm td pin
+  if lerrs != [] then
+    let _ = print_errs fname lerrs
+    let _ = print (cat [show (length lerrs), " error(s) found"])
+    ""
+  else
   let hdr = ".section __TEXT,__text\n.global _main\n.p2align 2\n\n"
   let (funcs, gc_descs, _) = compile_funcs (dyn_erase_decls td) ar 0
   let rt = runtime_asm
-  let linked = linked_asm td
   let gc_desc_block = cat ["\n.section __DATA,__data\n.p2align 3\n.global _gc_desc_table_start\n_gc_desc_table_start:\n", gc_descs, ".global _gc_desc_table_end\n_gc_desc_table_end:\n"]
   cat [hdr, funcs, linked, rt, rt_data, ctor_tables_asm td, gc_desc_block]
 
--- The text of every `link "path.s"` the program names, in order, each on its own lines.
--- Appended after the program's functions and before the runtime (arm64 only; the x86-64
--- backend ignores link declarations).
-linked_asm decls =
-  if decls == [] then ""
+-- The text of every `link "path.s"` the program names, in order, each on its own lines, read
+-- through pin_read, and the errors the pin found. Appended after the program's functions and
+-- before the runtime (arm64 only; the x86-64 backend ignores link declarations).
+linked_asm decls pin =
+  if decls == [] then ("", [])
   else match head decls
-    | DLink p -> cat ["\n; link ", p, "\n", read_file p, "\n", linked_asm (tail decls)]
-    | _ -> linked_asm (tail decls)
+    | DLink p s ->
+      let (text, err) = pin_read pin "l" s p
+      let (rest, errs) = linked_asm (tail decls) pin
+      if length err > 0 then (rest, cons err errs)
+      else (cat ["\n; link ", p, "\n", text, "\n", rest], errs)
+    | _ -> linked_asm (tail decls) pin
+
+print_errs fname errs =
+  if errs == [] then 0
+  else
+    let _ = print (cat [fname, ": error: ", head errs])
+    print_errs fname (tail errs)
 
 -- ── Arity check (2026-09-07) ─────────────────────────────────────────────
 -- Rail has no currying and no arity error at runtime: a call with too few
@@ -5678,7 +5869,7 @@ compile_program src =
   let toks = tokenize src
   let wdecls = pprog_at toks
   let decls = inject_grad_fns (at_strip_decls wdecls)
-  compile_checked (inject_auth_fns decls) wdecls "input"
+  compile_checked (inject_auth_fns decls) wdecls "input" PinOff
 
 -- BUILD: assemble, link and sign, in process.
 --
@@ -6245,15 +6436,15 @@ probe_dir sd name =
   d
 
 -- t402: an unknown option is refused with the usage (`--version` compiled a file of that name and
--- exited 0); --help, -h and help print the usage and exit 0
+-- exited 0; it is a command since 2026-12-11, t430); --help, -h and help print the usage and exit 0
 driver_unknown_option sd =
   let _ = print "  --- unknown_option_refused ---"
   let d = probe_dir sd "uo"
-  let v = shell (cat ["cd ", d, " && ./rn --out-prefix uo_bin --version 2>&1; echo \"rc=$?;\"; ls -A | grep -vx rn | tr '\\n' ' '"])
+  let v = shell (cat ["cd ", d, " && ./rn --out-prefix uo_bin --verbose 2>&1; echo \"rc=$?;\"; ls -A | grep -vx rn | tr '\\n' ' '"])
   let h = trim (shell (cat ["cd ", d, " && for o in --help -h help; do ./rn $o > h.out 2>&1; rc=$?; echo \"$o:$rc:$(grep -c '^  run <file.rail> ' h.out)\"; done | tr '\\n' ' '; rm -f h.out"]))
-  let okv = str_contains "error: unknown option --version\nusage: rail_native " v && str_contains "\n  run <file.rail> " v && str_contains "rc=1;\n" v && str_contains "uo_bin" v == false
+  let okv = str_contains "error: unknown option --verbose\nusage: rail_native " v && str_contains "\n  run <file.rail> " v && str_contains "rc=1;\n" v && str_contains "uo_bin" v == false
   let okh = h == "--help:0:1 -h:0:1 help:0:1 "
-  let _ = print (if okv then "  PASS: --version refused with the usage, nothing written" else cat ["  FAIL: --version: ", v])
+  let _ = print (if okv then "  PASS: --verbose refused with the usage, nothing written" else cat ["  FAIL: --verbose: ", v])
   let _ = print (if okh then "  PASS: --help, -h and help print the usage, exit 0" else cat ["  FAIL: help: [", h, "]"])
   okv && okh
 
@@ -6480,16 +6671,18 @@ driver_link_only_on_miss sd =
 -- t419: --out-prefix=P is refused with the form wherever --out-prefix is read (before the command
 -- it was an unknown option by accident; after it, ignored or taken for asm's output); nothing is
 -- written. After `run <file>` it is the program's word. Each form that can carry a valid
--- --out-prefix first does, so a driver that lets one through writes inside the probe.
+-- --out-prefix first does, so a driver that lets one through writes inside the probe. A value of
+-- --out-prefix that itself begins with --out-prefix is refused the same way (2026-12-11; a run
+-- wrote a binary named --out-prefix=oe_i).
 driver_out_prefix_equals sd =
   let _ = print "  --- out_prefix_equals_refused ---"
   let d = probe_dir sd "oe"
   let _ = write_file (cat [d, "/oe.rail"]) "main =\n  let _ = print (join \"|\" (tail args))\n  0\n"
-  let got = trim (shell (cat ["cd ", d, " && for f in '--out-prefix=oe_a oe.rail' '--out-prefix oe_b0 oe.rail --out-prefix=oe_b' '--out-prefix oe_c0 run --out-prefix=oe_c oe.rail' '--out-prefix oe_d0 asm oe.rail --out-prefix=oe_d' '--out-prefix oe_e0 x86 oe.rail --out-prefix=oe_e' '--out-prefix oe_f0 self --out-prefix=oe_f' '--out-prefix oe_g0 --out-prefix=oe_g oe.rail' '--out-prefix oe_h0 linux oe.rail --out-prefix=oe_h'; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn $f > oe.out 2>&1; rc=$?; echo \"$rc$(grep -c '^error: --out-prefix=P is not read; .*: rail_native --out-prefix P <command> \\.\\.\\.$' oe.out)\"; done | tr '\\n' ' '; rm -f oe.out; echo \"left=$(ls -A | grep -vx -e rn -e oe.rail | tr '\\n' ' ')\""]))
+  let got = trim (shell (cat ["cd ", d, " && for f in '--out-prefix=oe_a oe.rail' '--out-prefix oe_b0 oe.rail --out-prefix=oe_b' '--out-prefix oe_c0 run --out-prefix=oe_c oe.rail' '--out-prefix oe_d0 asm oe.rail --out-prefix=oe_d' '--out-prefix oe_e0 x86 oe.rail --out-prefix=oe_e' '--out-prefix oe_f0 self --out-prefix=oe_f' '--out-prefix oe_g0 --out-prefix=oe_g oe.rail' '--out-prefix oe_h0 linux oe.rail --out-prefix=oe_h' '--out-prefix --out-prefix=oe_i run oe.rail'; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn $f > oe.out 2>&1; rc=$?; echo \"$rc$(grep -c '^error: --out-prefix=P is not read; .*: rail_native --out-prefix P <command> \\.\\.\\.$' oe.out)\"; done | tr '\\n' ' '; rm -f oe.out; echo \"left=$(ls -A | grep -vx -e rn -e oe.rail | tr '\\n' ' ')\""]))
   let prog = shell (cat ["cd ", d, " && ./rn --out-prefix oe_r run oe.rail --out-prefix=x 2>&1; echo \"rc=$?;\"; rm -f oe_r"])
-  let ok = got == "11 11 11 11 11 11 11 11 left="
+  let ok = got == "11 11 11 11 11 11 11 11 11 left="
   let okp = str_contains "\n--out-prefix=x\nrc=0;" prog
-  let _ = print (if ok then "  PASS: eight forms refused with the form shown, nothing written" else cat ["  FAIL: [", got, "]"])
+  let _ = print (if ok then "  PASS: nine forms refused with the form shown, nothing written" else cat ["  FAIL: [", got, "]"])
   let _ = print (if okp then "  PASS: after run <file> it reached the program" else cat ["  FAIL: run: ", prog])
   ok && okp
 
@@ -6530,6 +6723,247 @@ driver_run_no_main sd =
   let ok = got == "nm_empty:1:1:2 nm_lib:1:1:2 compile=0\nasm=0\nleft=\n"
   let _ = print (if ok then "  PASS: refused with the cause named, exit 1, nothing run or written; compile and asm accept it" else cat ["  FAIL: [", got, "]"])
   ok
+
+-- t430 to t438: the toolchain and every file a build reads, pinned in rail.toml (2026-12-11). Each
+-- project is built in a directory of its own under sd, by the checkout's compiler named by its
+-- path, with HOME there too.
+
+-- A project: main.rail imports a local file, a stdlib module by quoted path and one by bare name
+-- (json, which imports stdlib/list.rail), and the local file imports a second one.
+pin_project sd name =
+  let d = cat [sd, "/", name]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/main.rail"]) "import \"lib.rail\"\nimport \"stdlib/float_hex.rail\"\nimport json\nmain =\n  let _ = print (pj_lib 2)\n  let _ = print (show_float_hex 1.0)\n  let _ = print (json_kind (parse_json \"[1]\"))\n  0\n"
+  let _ = write_file (cat [d, "/lib.rail"]) "import \"lib2.rail\"\npj_lib x = show (pj_lib2 x + 1)\n"
+  let _ = write_file (cat [d, "/lib2.rail"]) "pj_lib2 x = x * 10\n"
+  d
+
+-- the shell line that runs the checkout's compiler in d with HOME=d: prefix it, then the words
+pin_in d = cat ["r=$(pwd); cd ", d, " && h() { shasum -a 256 \"$1\" | cut -d' ' -f1; }; RN() { HOME=", d, " \"$r/rail_native\" \"$@\"; }; "]
+
+-- t430: `version` and `--version` print one line, the sha256 shasum gives for the binary
+driver_version _ =
+  let _ = print "  --- version_is_the_seed_hash ---"
+  let got = shell "a=$(./rail_native version); b=$(./rail_native --version); c=$(shasum -a 256 rail_native | cut -d' ' -f1); n=$(./rail_native version | wc -l | tr -d ' '); if [ \"$a\" = \"$c\" ] && [ \"$b\" = \"$c\" ] && [ ${#c} = 64 ]; then echo \"same:$n\"; else echo \"[$a] [$b] [$c]\"; fi"
+  let ok = got == "same:1\n"
+  let _ = print (if ok then "  PASS: one line, equal to shasum -a 256 rail_native" else cat ["  FAIL: ", got])
+  ok
+
+-- t431: `pin main.rail` writes [toolchain] (this compiler) and [checksums] (every file the compile
+-- reads, transitively, sorted, each the sha256 of its bytes) after the lines of the rail.toml that
+-- was there, kept byte for byte; the pinned compile's binary is the unpinned one's. A comment and
+-- the blank line before it, between a table pin rewrites and the next header, are kept with the
+-- table that follows (2026-12-11; they were dropped).
+driver_pin_writes sd =
+  let _ = print "  --- pin_writes_rail_toml ---"
+  let d = pin_project sd "pw"
+  let pre = "[package]\nname = \"pw\"\n\n[dependencies]\njson = \"stdlib\"\n"
+  let _ = write_file (cat [d, "/rail.toml"]) pre
+  let _ = write_file (cat [d, "/pre.toml"]) pre
+  let got = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; echo \"pin=$?;$(grep -c '^pinned in rail.toml: compiler [0-9a-f]* and 5 file(s)$' pin.out)\"; { printf '[toolchain]\\nrail = \"%s\"\\n\\n[checksums]\\n' \"$(h \"$r/rail_native\")\"; printf 'json = \"%s\"\\n' \"$(h \"$r/stdlib/json.rail\")\"; printf '\"lib.rail\" = \"%s\"\\n' \"$(h lib.rail)\"; printf '\"lib2.rail\" = \"%s\"\\n' \"$(h lib2.rail)\"; printf '\"stdlib/float_hex.rail\" = \"%s\"\\n' \"$(h \"$r/stdlib/float_hex.rail\")\"; printf '\"stdlib/list.rail\" = \"%s\"\\n' \"$(h \"$r/stdlib/list.rail\")\"; } > want.toml; n=$(wc -c < pre.toml | tr -d ' '); head -c $n rail.toml | cmp -s - pre.toml; echo \"kept=$?;\"; sed -n '/^\\[toolchain\\]$/,$p' rail.toml | cmp -s - want.toml; echo \"pinned=$?;\"; RN --out-prefix with main.rail > b.out 2>&1; a=$?; mv rail.toml away.toml; RN --out-prefix without main.rail > b.out 2>&1; echo \"built=$a$?;\"; cmp -s with without; echo \"same=$?;\""])
+  let _ = write_file (cat [d, "/rail.toml"]) "[toolchain]\nrail = \"old\"\n\n# deps for prod, do not remove\n[dependencies]\njson = \"stdlib\"\n"
+  let kc = shell (cat [pin_in d, "RN pin main.rail > pin2.out 2>&1; echo \"pin=$?\"; { printf '\\n# deps for prod, do not remove\\n[dependencies]\\njson = \"stdlib\"\\n\\n'; cat want.toml; } | cmp -s - rail.toml; echo \"comment=$?\""])
+  let okk = str_contains "kept=0;" got
+  let okp = str_contains "pin=0;1\n" got && str_contains "pinned=0;" got
+  let okb = str_contains "built=00;\nsame=0;" got
+  let okc = kc == "pin=0\ncomment=0\n"
+  let _ = print (if okk then "  PASS: the lines that were there kept byte for byte" else cat ["  FAIL: kept: ", got])
+  let _ = print (if okp then "  PASS: [toolchain] and five [checksums] lines, sorted, each the file's sha256" else cat ["  FAIL: pinned: ", got])
+  let _ = print (if okb then "  PASS: compiled pinned, and to the same bytes as unpinned" else cat ["  FAIL: build: ", got])
+  let _ = print (if okc then "  PASS: a comment before the next table kept with it, byte for byte" else cat ["  FAIL: comment: [", kc, "]"])
+  okk && okp && okb && okc
+
+-- t432: one byte changed in the second-level file is refused by every command that compiles (the
+-- file named as written and where it was read, the fix named, exit 1, nothing written); pinned
+-- again, the project compiles
+driver_pin_changed_file sd =
+  let _ = print "  --- pin_changed_file_refused ---"
+  let d = pin_project sd "pc"
+  let got = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; echo \"pin=$?\"; printf 'pj_lib2 x = x * 11\\n' > lib2.rail; for c in compile run asm x86 linux; do k=$c; [ $c = compile ] && k=; RN --out-prefix o_$c $k main.rail > o.out 2>&1; echo \"$c:$?:$(grep -c 'import \"lib2.rail\" (read from lib2.rail) has sha256 [0-9a-f]\\{12\\}\\.\\.\\. where rail.toml \\[checksums\\] pins [0-9a-f]\\{12\\}\\.\\.\\.; if the change is intended: rail_native pin <file.rail> \\.\\.\\.$' o.out)\"; done | tr '\\n' ' '; echo \"left=$(ls -A | grep -vx -e main.rail -e lib.rail -e lib2.rail -e rail.toml -e pin.out -e o.out | tr '\\n' ' ')\"; RN pin main.rail > pin.out 2>&1; RN --out-prefix again main.rail > o.out 2>&1; echo \"again=$?\""])
+  let ok = got == "pin=0\ncompile:1:1 run:1:1 asm:1:1 x86:1:1 linux:1:1 left=\nagain=0\n"
+  let _ = print (if ok then "  PASS: five commands refused it, nothing written; pinned again, compiled" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t433: a [toolchain] that names another compiler refuses every command that compiles, both hashes
+-- and the running compiler's path (as the kernel names it) shown and both ways out named, exit 1,
+-- nothing written
+driver_pin_toolchain sd =
+  let _ = print "  --- pin_toolchain_refused ---"
+  let d = pin_project sd "pt"
+  let got = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; z=0000000000000000000000000000000000000000000000000000000000000000; sed \"s/^rail = .*/rail = \\\"$z\\\"/\" rail.toml > t.toml && mv t.toml rail.toml; m=$(h \"$r/rail_native\" | cut -c1-12); rp=$(cd \"$r\" && pwd -P); for c in compile run asm x86 linux; do k=$c; [ $c = compile ] && k=; RN --out-prefix o_$c $k main.rail > o.out 2>&1; echo \"$c:$?:$(grep -c \"^error: rail.toml \\[toolchain\\] pins the compiler with sha256 000000000000\\.\\.\\., and this one ($rp/rail_native) is $m\\.\\.\\.$\" o.out)$(grep -c '^  run the pinned compiler, or move the pin on purpose: rail_native pin <file.rail> \\.\\.\\.$' o.out)\"; done | tr '\\n' ' '; echo \"left=$(ls -A | grep -vx -e main.rail -e lib.rail -e lib2.rail -e rail.toml -e pin.out -e o.out | tr '\\n' ' ')\""])
+  let ok = got == "compile:1:11 run:1:11 asm:1:11 x86:1:11 linux:1:11 left=\n"
+  let _ = print (if ok then "  PASS: five commands refused, both hashes and the way out shown, nothing written" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t434: a new import that has no entry is refused as not pinned
+driver_pin_unpinned_import sd =
+  let _ = print "  --- pin_unpinned_import_refused ---"
+  let d = pin_project sd "pu"
+  let got = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; printf 'pj_lib3 = 3\\n' > lib3.rail; { printf 'import \"lib3.rail\"\\n'; cat main.rail; } > m2.rail; mv m2.rail main.rail; RN --out-prefix o main.rail > o.out 2>&1; echo \"rc=$?:$(grep -c '^main.rail:1:[0-9]*: error: import \"lib3.rail\" (read from lib3.rail) is imported but not pinned in rail.toml \\[checksums\\]; if it is meant to be read: rail_native pin <file.rail> \\.\\.\\.$' o.out):$(ls o 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = got == "rc=1:1:0\n"
+  let _ = print (if ok then "  PASS: refused as not pinned, nothing written" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t435: a linked assembly file is pinned and checked as an import is; one with no entry is said to
+-- be linked, not imported (2026-12-11)
+driver_pin_link sd =
+  let _ = print "  --- pin_link ---"
+  let d = cat [sd, "/pl"]
+  let _ = shell (cat ["mkdir -p ", d, " && cp tools/test/link_add3.s ", d, "/add3.s"])
+  let _ = write_file (cat [d, "/main.rail"]) "link \"add3.s\"\nforeign add3 a b c\nmain =\n  let _ = print (show (add3 1 2 3))\n  0\n"
+  let a = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; echo \"pin=$?:$(grep -cx \"\\\"add3.s\\\" = \\\"$(h add3.s)\\\"\" rail.toml)\"; RN --out-prefix o1 run main.rail 2>&1 | tail -1"])
+  let b = shell (cat [pin_in d, "printf '; changed\\n' >> add3.s; RN --out-prefix o2 main.rail > o.out 2>&1; echo \"rc=$?:$(grep -c '^main.rail: error: link \"add3.s\" (read from add3.s) has sha256 [0-9a-f]\\{12\\}\\.\\.\\. where rail.toml \\[checksums\\] pins ' o.out):$(ls o2 2>/dev/null | wc -l | tr -d ' ')\""])
+  let _ = write_file (cat [d, "/m3.rail"]) "link \"sub3.s\"\nforeign add3 a b c\nmain =\n  let _ = print (show (add3 1 2 3))\n  0\n"
+  let c = shell (cat [pin_in d, "cp \"$r/tools/test/link_add3.s\" sub3.s; RN --out-prefix o3 m3.rail > o.out 2>&1; echo \"rc=$?:$(grep -c '^m3.rail: error: link \"sub3.s\" (read from sub3.s) is linked but not pinned in rail.toml \\[checksums\\]; if it is meant to be read: rail_native pin <file.rail> \\.\\.\\.$' o.out):$(ls o3 2>/dev/null | wc -l | tr -d ' ')\""])
+  let oka = a == "pin=0:1\n6\n"
+  let okb = b == "rc=1:1:0\n"
+  let okc = c == "rc=1:1:0\n"
+  let _ = print (if oka then "  PASS: the linked file pinned, and the program ran" else cat ["  FAIL: pinned: [", a, "]"])
+  let _ = print (if okb then "  PASS: the linked file changed: refused, nothing written" else cat ["  FAIL: changed: [", b, "]"])
+  let _ = print (if okc then "  PASS: a linked file with no entry: refused as linked and not pinned, nothing written" else cat ["  FAIL: unpinned link: [", c, "]"])
+  oka && okb && okc
+
+-- t436: controls: with no rail.toml, and with one that has only [package] and [dependencies], the
+-- project compiles (nothing is checked: it has no entries) to the same bytes
+driver_pin_controls sd =
+  let _ = print "  --- pin_controls ---"
+  let d = pin_project sd "pk"
+  let got = shell (cat [pin_in d, "RN --out-prefix none main.rail > o.out 2>&1; a=$?; printf '[package]\\nname = \"pk\"\\n\\n[dependencies]\\njson = \"stdlib\"\\n' > rail.toml; RN --out-prefix deps main.rail > o.out 2>&1; echo \"rc=$a$?;\"; cmp -s none deps; echo \"same=$?\""])
+  let ok = got == "rc=00;\nsame=0\n"
+  let _ = print (if ok then "  PASS: compiled with no rail.toml and with [dependencies] only, the same bytes" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t437: `rail pkg` takes no line of [toolchain] or [checksums] for a dependency: with only those it
+-- installs nothing and exits 0, as for an empty list; with [dependencies] beside them it installs
+-- what that names and nothing else
+driver_pkg_pin_sections sd =
+  let _ = print "  --- pkg_ignores_pin_sections ---"
+  let d = pin_project sd "pp"
+  let got = shell (cat [pin_in d, "RN pin main.rail > pin.out 2>&1; RN pkg > o.out 2>&1; echo \"only=$?:$(wc -l < o.out | tr -d ' '):$(grep -c '^=== rail pkg: installing dependencies from rail.toml ===$' o.out):$(ls -A .rail 2>/dev/null | wc -l | tr -d ' ')\"; printf '\\n[dependencies]\\njson = \"stdlib\"\\n' >> rail.toml; RN pkg > o.out 2>&1; echo \"deps=$?:$(grep -c '^  Installing ' o.out):$(grep -c '^  Installing json (stdlib)$' o.out):$(ls .rail/packages | tr '\\n' ' ')\""])
+  let ok = got == "only=0:1:1:0\ndeps=0:1:1:json \n"
+  let _ = print (if ok then "  PASS: nothing taken from the pin's sections; [dependencies] still installed" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t438: one name read as two files in one closure (a quoted "json" here and the bare json module)
+-- is refused by pin, and nothing is written
+driver_pin_one_name_two_files sd =
+  let _ = print "  --- pin_one_name_two_files ---"
+  let d = cat [sd, "/p2"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/json"]) "p2_x = 1\n"
+  let _ = write_file (cat [d, "/main.rail"]) "import \"json\"\nimport json\nmain = p2_x\n"
+  let got = shell (cat [pin_in d, "RN pin main.rail > o.out 2>&1; echo \"rc=$?:$(grep -c ': one name, two files$' o.out):$(grep -c '^pin: nothing written$' o.out):$(ls rail.toml 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = got == "rc=1:1:1:0\n"
+  let _ = print (if ok then "  PASS: refused, nothing written" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t439: pin refuses a rail.toml that is here and cannot be read, and leaves it as it was (it wrote
+-- the pin's two tables over it and exited 0, and [package] and [dependencies] were gone)
+driver_pin_unreadable_toml sd =
+  let _ = print "  --- pin_unreadable_rail_toml_refused ---"
+  let d = pin_project sd "pr"
+  let pre = "[package]\nname = \"pr\"\n\n[dependencies]\njson = \"stdlib\"\n"
+  let _ = write_file (cat [d, "/rail.toml"]) pre
+  let _ = write_file (cat [d, "/pre.toml"]) pre
+  let got = shell (cat [pin_in d, "chmod 000 rail.toml; RN pin main.rail > o.out 2>&1; rc=$?; m=$(ls -l rail.toml | cut -c1-10); chmod 644 rail.toml; cmp -s rail.toml pre.toml; s=$?; echo \"rc=$rc:$(grep -c '^error: rail.toml is here and cannot be read; pin keeps its other lines, so it writes nothing until it can$' o.out):$(grep -c '^pin: nothing written$' o.out):$m:same=$s\""])
+  let ok = got == "rc=1:1:1:----------:same=0\n"
+  let _ = print (if ok then "  PASS: refused, rail.toml left as it was" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t440: self, quick and test go through the pin as a compile does. A [toolchain] that names
+-- another compiler refuses each, exit 1, nothing compiled or written (self linked the tree and
+-- quick ran its programs). In a tree pinned by `pin tools/compile.rail` self compiles, and once an
+-- import changes it is refused and writes nothing; quick under [checksums] refuses.
+driver_pin_self_suite sd =
+  let _ = print "  --- pin_self_and_suite ---"
+  let d = cat [sd, "/ps"]
+  let _ = shell (cat ["mkdir -p ", d, "/tools"])
+  let _ = write_file (cat [d, "/tools/compile.rail"]) "import \"tools/ps_m2.rail\"\nmain =\n  let _ = print ps_m2v\n  0\n"
+  let _ = write_file (cat [d, "/tools/ps_m2.rail"]) "ps_m2v = \"from-m2\"\n"
+  let _ = write_file (cat [d, "/rail.toml"]) "[toolchain]\nrail = \"0000000000000000000000000000000000000000000000000000000000000000\"\n\n[checksums]\n"
+  let a = shell (cat [pin_in d, "for c in self quick test; do p=; [ $c = self ] && p='--out-prefix o_self'; HOME=$PWD perl -e 'alarm 60; exec @ARGV' -- \"$r/rail_native\" $p $c > o.out 2>&1; echo \"$c:$?:$(grep -c '^error: rail.toml \\[toolchain\\] pins the compiler with sha256 000000000000' o.out):$(grep -c -e 'Self-compilation' -e 'Quick Smoke' -e 'repository root' o.out)\"; done | tr '\\n' ' '; echo \"left=$(ls -A | grep -vx -e tools -e rail.toml -e o.out | tr '\\n' ' ')\""])
+  let b = shell (cat [pin_in d, "rm -f rail.toml; RN pin tools/compile.rail > p.out 2>&1; echo \"pin=$?:$(grep -c '^\"tools/ps_m2.rail\" = ' rail.toml)\"; RN --out-prefix o_ok self > o.out 2>&1; echo \"self=$?:$(./o_ok)\"; printf 'ps_m2v = \"changed\"\\n' > tools/ps_m2.rail; RN --out-prefix o_ch self > o.out 2>&1; echo \"changed=$?:$(grep -c 'import \"tools/ps_m2.rail\" (read from tools/ps_m2.rail) has sha256' o.out):$(ls o_ch o_ch.s 2>/dev/null | wc -l | tr -d ' ')\"; RN quick > o.out 2>&1; echo \"quick=$?:$(grep -c '^error: rail.toml here has \\[checksums\\]' o.out):$(grep -c 'Quick Smoke' o.out)\""])
+  let oka = a == "self:1:1:0 quick:1:1:0 test:1:1:0 left=\n"
+  let okb = b == "pin=0:1\nself=0:from-m2\nchanged=1:1:0\nquick=1:1:0\n"
+  let _ = print (if oka then "  PASS: another compiler pinned: self, quick and test refused, nothing written" else cat ["  FAIL: toolchain: [", a, "]"])
+  let _ = print (if okb then "  PASS: a pinned tree self-compiles, a changed import is refused, quick refuses [checksums]" else cat ["  FAIL: checksums: [", b, "]"])
+  oka && okb
+
+-- t441: rail.toml's tables are read as TOML spells a header. `[ toolchain ]` and `["toolchain"]`
+-- naming another compiler refuse the build, an empty `[ checksums ]` refuses an import it does not
+-- list, and `[toolchain.x]` is refused by name (the first, second and fourth compiled unpinned); a
+-- comment that mentions both tables opens neither, and the build is the one with no rail.toml (it
+-- was refused); a CRLF file whose header has spaces, quotes and a comment and pins this compiler
+-- compiles.
+driver_pin_toml_spellings sd =
+  let _ = print "  --- pin_toml_spellings ---"
+  let d = pin_project sd "pk2"
+  let z = "0000000000000000000000000000000000000000000000000000000000000000"
+  let _ = write_file (cat [d, "/t1.toml"]) (cat ["[ toolchain ]\nrail = \"", z, "\"\n"])
+  let _ = write_file (cat [d, "/t2.toml"]) (cat ["[\"toolchain\"]\nrail = \"", z, "\"\n"])
+  let _ = write_file (cat [d, "/t3.toml"]) "[package]\nname = \"pk2\"\n# run rail_native pin to add [toolchain] and [checksums]\n\n[dependencies]\n"
+  let _ = write_file (cat [d, "/t5.toml"]) (cat ["[toolchain.x]\nrail = \"", z, "\"\n"])
+  let _ = write_file (cat [d, "/t6.toml"]) "[ checksums ]\n"
+  let got = shell (cat [pin_in d, "RN --out-prefix none main.rail > o.out 2>&1; echo \"none=$?\"; printf '  [ \"toolchain\" ]  # pinned here\\r\\nrail = \"%s\"\\r\\n' \"$(h \"$r/rail_native\")\" > t4.toml; for i in 1 2 3 4 5 6; do cp t$i.toml rail.toml; RN --out-prefix o$i main.rail > o.out 2>&1; c=$?; s=; [ $i = 3 ] && { cmp -s o3 none; s=\":same=$?\"; }; f() { grep -q \"$1\" o.out && printf 1 || printf 0; }; echo \"$i:$c:$(f 'pins the compiler with sha256 000000000000')$(f 'is imported but not pinned in rail.toml')$(f 'is not a table header rail_native reads')$s\"; done | tr '\\n' ' '"])
+  let ok = got == "none=0\n1:1:100 2:1:100 3:0:000:same=0 4:0:000 5:1:001 6:1:010 "
+  let _ = print (if ok then "  PASS: each spelling read as TOML reads it, a comment opens no table" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t442: the compiler's identity is the file the kernel runs, not argv[0]. Started as `rail_native`
+-- while PATH finds another file of that name, `version` prints the running binary's sha256 (it
+-- printed the other file's), and a [toolchain] that pins the other file refuses the build (it
+-- compiled).
+driver_pin_running_binary sd =
+  let _ = print "  --- pin_identity_is_the_running_binary ---"
+  let d = cat [sd, "/vr"]
+  let _ = shell (cat ["mkdir -p ", d, "/bin"])
+  let _ = write_file (cat [d, "/bin/rail_native"]) "#!/bin/sh\necho not-the-compiler\n"
+  let _ = write_file (cat [d, "/m.rail"]) "main = 0\n"
+  let got = shell (cat ["r=$(pwd); cd ", d, " && chmod +x bin/rail_native && h() { shasum -a 256 \"$1\" | cut -d' ' -f1; }; me=$(h \"$r/rail_native\"); fake=$(h bin/rail_native); v=$(PATH=\"$PWD/bin:$PATH\" HOME=$PWD bash -c 'exec -a rail_native \"$0\" version' \"$r/rail_native\"); [ \"$v\" = \"$me\" ] && echo version=same || echo \"version=[$v]\"; printf '[toolchain]\\nrail = \"%s\"\\n' \"$fake\" > rail.toml; PATH=\"$PWD/bin:$PATH\" HOME=$PWD bash -c 'exec -a rail_native \"$0\" --out-prefix o m.rail' \"$r/rail_native\" > o.out 2>&1; echo \"rc=$?:$(grep -c '^error: rail.toml \\[toolchain\\] pins the compiler with sha256 ' o.out):$(ls o 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = got == "version=same\nrc=1:1:0\n"
+  let _ = print (if ok then "  PASS: version and [toolchain] read the running binary, not argv[0]" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t443: self refuses, after the errors, a source that imports a file found nowhere, one with a
+-- parse error and one that calls a name nothing defines: exit 1, neither P nor P.s written (the
+-- first two were linked, exit 0, and the third kept P.s)
+driver_self_refused_more sd =
+  let _ = print "  --- self_refused_import_parse_undefined ---"
+  let a = self_refused_case sd "sq1" "import \"sq_nope.rail\"\nmain = 0\n" "cannot open import \"sq_nope.rail\""
+  let b = self_refused_case sd "sq2" "sq_f x = x +\nmain = 0\n" "error"
+  let c = self_refused_case sd "sq3" "main = sq_undefined 1\n" "'sq_undefined' is not defined"
+  a && b && c
+self_refused_case sd name src want =
+  let x = probe_dir sd name
+  let _ = shell (cat ["mkdir -p ", x, "/tools"])
+  let _ = write_file (cat [x, "/tools/compile.rail"]) src
+  let got = shell (cat ["cd ", x, " && perl -e 'alarm 30; exec @ARGV' -- ./rn --out-prefix sq_bin self > sq.out 2>&1; echo \"rc=$?:$(grep -q -F -- ", shell_quote_arg want, " sq.out && echo y):$(grep -c '^  self: the source was refused; nothing written$' sq.out)\"; rm -f sq.out; echo \"left=$(ls -A | grep -vx -e rn -e tools | tr '\\n' ' ')\""])
+  let ok = got == "rc=1:y:1\nleft=\n"
+  let _ = print (if ok then cat ["  PASS: ", name, ": refused after the errors, exit 1, nothing written"] else cat ["  FAIL: ", name, ": [", got, "]"])
+  ok
+
+-- t444: `linux` refuses what a compile refuses, pinned or not (2026-12-11): a source that imports
+-- a file found nowhere and one with a parse error exit 1 with the error at its file:line:col, and
+-- nothing is written, in the probe or in /tmp (unpinned, linux compiled through compile_program,
+-- which reads past both: the first was an ELF, exit 0, and the second failed in the assembler,
+-- which kept its text in /tmp). A good source is still an ELF where aarch64-elf-binutils is
+-- installed; where it is not (a CI runner) the build says so and writes nothing.
+driver_linux_refused sd =
+  let _ = print "  --- linux_refuses_what_compile_refuses ---"
+  let tag = last_of (split "/" sd)
+  let d = cat [sd, "/lr"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/lri_", tag, ".rail"]) "import \"lr_nope.rail\"\nmain =\n  let _ = print 5\n  0\n"
+  let _ = write_file (cat [d, "/lrp_", tag, ".rail"]) "lr_f x = x +\nmain =\n  let _ = print 5\n  0\n"
+  let _ = write_file (cat [d, "/lro_", tag, ".rail"]) "main =\n  let _ = print 5\n  0\n"
+  let bad = shell (cat ["r=$(pwd); cd ", d, " && for f in lri lrp; do HOME=", d, " perl -e 'alarm 60; exec @ARGV' -- \"$r/rail_native\" --out-prefix o_$f linux ${f}_", tag, ".rail > o.out 2>&1; echo \"$f:$?:$(grep -c '^lr[ip]_[A-Za-z0-9_]*\\.rail:[0-9]*:[0-9]*: error: ' o.out)\"; done | tr '\\n' ' '; rm -f o.out; echo \"left=$(ls -A | grep -v '\\.rail$' | tr '\\n' ' ')$(ls -d /tmp/rail_lri_", tag, "_* /tmp/rail_lrp_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\"; rm -rf /tmp/rail_lri_", tag, "_* /tmp/rail_lrp_", tag, "_*"])
+  let good = shell (cat ["r=$(pwd); cd ", d, " && HOME=", d, " perl -e 'alarm 60; exec @ARGV' -- \"$r/rail_native\" --out-prefix o_lro linux lro_", tag, ".rail 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; head -c 4 o_lro 2>/dev/null | tail -c 3; echo; rm -f o_lro"])
+  let okb = bad == "lri:1:1 lrp:1:1 left=0\n"
+  let built = str_contains "rc=0;\nTOOLS\nELF\n" good
+  let notools = str_contains "rc=1;" good && str_contains "is not installed" good && str_contains "TOOLS" good == false
+  let _ = print (if okb then "  PASS: an import found nowhere and a parse error refused, exit 1, the error shown, nothing written" else cat ["  FAIL: [", bad, "]"])
+  let _ = print (if built then "  PASS: a good source is an ELF" else if notools then "  PASS: no aarch64 assembler here; refused, nothing written" else cat ["  FAIL: good: ", good])
+  okb && (built || notools)
 
 -- each check walks every subtree: a match inside a list literal, the head of an application
 -- that is an expression, a guard (all skipped before 2026-09-23); and x86 refuses guards
@@ -6855,10 +7289,11 @@ compile_file prefix path =
 -- The assembly of the file at path, "" when the program was refused or cannot be read.
 compile_source path =
   let (src, ok) = read_source path
-  if ok == false then ""
+  let (pass, pin) = if ok then pin_gate 0 else (false, PinOff)
+  if pass == false then ""
   else
     let _ = print (cat ["Compiling ", path, " (", show (length src), " chars)..."])
-    compile_program_with_file src path
+    compile_program_with_file src path pin
 
 -- `rail infer`: the kind of every fn's result, per file, and the share codegen knows. A file
 -- that cannot be read ends it with exit 1.
@@ -7847,14 +8282,30 @@ run_tests _ =
   -- 2026-12-11, when _rail_spawn began writing 0 there before anything else can allocate.
   let t429 = run_env "gc_fiber_stack_after_reset" "RAIL_GC_STRESS=50" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons (i, i) acc)\nchurn i n acc = if i >= n then acc else churn (i + 1) n (cons [i] acc)\ndeep d = if d == 0 then length (churn 0 300 []) else 1 + deep (d - 1)\nwork x = deep 200\nmain =\n  let m = arena_mark 0\n  let k = length (mk 0 10000 [])\n  let _ = arena_reset m\n  let f = spawn (\\x -> work 1)\n  let r = fiber_await f\n  let _ = print (show (r + k))\n  0\n" "10500\nrc=0"
   let s_gcs = (if t423 then 1 else 0) + (if t424 then 1 else 0) + (if t425 then 1 else 0) + (if t426 then 1 else 0) + (if t427 then 1 else 0) + (if t428 then 1 else 0) + (if t429 then 1 else 0)
+  let t430 = driver_version 0
+  let t431 = driver_pin_writes sd
+  let t432 = driver_pin_changed_file sd
+  let t433 = driver_pin_toolchain sd
+  let t434 = driver_pin_unpinned_import sd
+  let t435 = driver_pin_link sd
+  let t436 = driver_pin_controls sd
+  let t437 = driver_pkg_pin_sections sd
+  let t438 = driver_pin_one_name_two_files sd
+  let t439 = driver_pin_unreadable_toml sd
+  let t440 = driver_pin_self_suite sd
+  let t441 = driver_pin_toml_spellings sd
+  let t442 = driver_pin_running_binary sd
+  let t443 = driver_self_refused_more sd
+  let t444 = driver_linux_refused sd
+  let s_pin = (if t430 then 1 else 0) + (if t431 then 1 else 0) + (if t432 then 1 else 0) + (if t433 then 1 else 0) + (if t434 then 1 else 0) + (if t435 then 1 else 0) + (if t436 then 1 else 0) + (if t437 then 1 else 0) + (if t438 then 1 else 0) + (if t439 then 1 else 0) + (if t440 then 1 else 0) + (if t441 then 1 else 0) + (if t442 then 1 else 0) + (if t443 then 1 else 0) + (if t444 then 1 else 0)
   let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/412 tests passed"]
+  let summary = cat [show total, "/427 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -7876,12 +8327,22 @@ run_tests _ =
 -- (self_beside). The binary goes to `prefix` and its assembly to prefix.s, /tmp/rail_self and
 -- /tmp/rail_self.s when no --out-prefix is given (2026-12-11; both names were fixed). The
 -- linker reads a private copy of the assembly, so a second self-compile that replaces prefix.s
--- meanwhile cannot hand it another compiler's text.
+-- meanwhile cannot hand it another compiler's text. Under a rail.toml here `self` is a compile
+-- like any other (2026-12-11; until then it read no pin): [toolchain] refuses another compiler,
+-- and [checksums] the files tools/compile.rail imports that do not hash to their entries. A
+-- [checksums] here pins this tree, so with no tools/compile.rail here there is nothing it pins.
 self_compile prefix =
   let out = if length prefix > 0 then prefix else "/tmp/rail_self"
+  let (pass, pin) = pin_gate 0
+  if pass == false then 1
+  else
   let here = read_file "tools/compile.rail"
-  if length here == 0 then self_beside out
-  else self_compile_src out here
+  if length here > 0 then self_compile_src out here pin
+  else match pin
+    | PinOff -> self_beside out
+    | _ ->
+      let _ = print "self: rail.toml here has [checksums] and there is no tools/compile.rail here for it to pin; run self in the tree it pins"
+      1
 
 -- No tools/compile.rail here: the self-compile runs again from the compiler's own directory, so
 -- the source and every file it imports come from that one tree (2026-12-11; until then the
@@ -7905,7 +8366,7 @@ self_beside out =
     let _ = print (cat ["self: no tools/compile.rail here; compiling ", dir, "/tools/compile.rail from ", dir])
     run_report (split "\n" (shell (cat ["o=", shell_quote_arg out, "; case \"$o\" in /*) ;; *) o=\"$PWD/$o\";; esac; cd ", shell_quote_arg dir, " && ", shell_quote_arg me, " --out-prefix \"$o\" self 2>&1; printf '\\n__rail_rc:%d\\n' $?"])))
 
-self_compile_src out self_src =
+self_compile_src out self_src pin =
   let s_out = cat [out, ".s"]
   let _ = print "\n=== Self-compilation ==="
   let _ = print (cat ["  Source: tools/compile.rail, ", show (length self_src), " chars"])
@@ -7921,10 +8382,12 @@ self_compile_src out self_src =
   else
   let s_priv = cat [sd, "/self.s"]
   let mk = arena_mark 0
-  let self_asm = compile_program self_src
-  -- a refused source stops here (until 2026-12-11 an empty assembly was written and linked, and
-  -- the linker died of a segmentation fault)
-  let w = if length self_asm == 0 then 2 else if write_file s_priv self_asm != 0 then 1 else write_named s_out self_asm
+  -- The front end a compile of tools/compile.rail goes through (compile_program_with_file, the
+  -- same assembly to the byte): a parse error, an import found nowhere and a file the pin refuses
+  -- stop here. Until 2026-12-11 self went through compile_program, which reads past the first two,
+  -- and linked what was left; before that day an empty assembly was linked and the linker died.
+  let self_asm = compile_program_with_file self_src "tools/compile.rail" pin
+  let w = if length self_asm == 0 then 2 else write_file s_priv self_asm
   let _ = arena_reset mk
   if w == 2 then
     let _ = print "  self: the source was refused; nothing written"
@@ -7933,11 +8396,19 @@ self_compile_src out self_src =
   else
   let _ = print "  Compiled to assembly"
   let sz = lk_link_file_via (cat [sd, "/self.hex"]) s_priv out
+  -- prefix.s is written once the link took the assembly, or kept when the assembler could not
+  -- encode it; a name nothing defines (-1) refuses the source, and nothing is written (until
+  -- 2026-12-11 prefix.s was written before the link and kept)
+  let ws = if sz >= 0 || sz == 0 - 2 then write_named s_out (read_file s_priv) else 1
   let _ = scratch_done sd 0
-  if sz == 0 - 3 then 1
-  else if sz < 0 then
-    let _ = print (cat ["  link: FAILED (assembly kept at ", s_out, ")"])
+  if sz == 0 - 1 then
+    let _ = print "  self: the source was refused; nothing written"
     1
+  else if sz == 0 - 3 then 1
+  else if sz < 0 then
+    let _ = print (if ws == 0 then cat ["  link: FAILED (assembly kept at ", s_out, ")"] else "  link: FAILED")
+    1
+  else if ws != 0 then 1
   else
     let _ = print "  link: OK"
     let _ = print (cat ["  Binary: ", out])
@@ -8302,14 +8773,18 @@ esc_json_acc cs acc =
     esc_json_acc (tail cs) (append acc e)
 
 -- The binary goes to `prefix`, /tmp/rail_linux when no --out-prefix is given; the exit status
--- follows the build (2026-12-11; it was 0 and "Binary:" was printed whatever happened).
+-- follows the build (2026-12-11; it was 0 and "Binary:" was printed whatever happened). The source
+-- goes through the file driver, as a compile's does, so a parse error, an import found nowhere
+-- and a file the pin refuses stop it with nothing written (2026-12-11; unpinned, linux and deploy
+-- went through compile_program, which reads past the first two, and an ELF was written).
 compile_linux prefix path =
   let out = if length prefix > 0 then prefix else "/tmp/rail_linux"
   let (src, ok) = read_source path
-  if ok == false then 1
+  let (pass, pin) = if ok then pin_gate 0 else (false, PinOff)
+  if pass == false then 1
   else
   let _ = print (cat ["Cross-compiling ", path, " for Linux ARM64..."])
-  let asm = compile_program src
+  let asm = compile_program_with_file src path pin
   if length asm == 0 then 1
   else
     let stem = src_stem path
@@ -8445,36 +8920,20 @@ dispatch_pkg _ =
     1
   else
     let _ = print "=== rail pkg: installing dependencies from rail.toml ==="
-    let lines = split "\n" toml
-    let _ = pkg_process_lines lines false
+    let _ = pkg_install (toml_section toml "dependencies")
     0
 
-pkg_process_lines lines in_deps =
-  if length lines == 0 then 0
+pkg_install deps =
+  if deps == [] then 0
   else
-    let line = head lines
-    let rest = tail lines
-    if line == "[dependencies]" then pkg_process_lines rest true
-    else if str_starts_with "[" line then pkg_process_lines rest false
-    else if in_deps then
-      if length line == 0 then pkg_process_lines rest in_deps
-      else if str_starts_with "--" line then pkg_process_lines rest in_deps
-      else if str_starts_with "#" line then pkg_process_lines rest in_deps
-      else
-        -- Parse: name = "source"
-        let parts = split "=" line
-        if length parts >= 2 then
-          let dep_name = pkg_trim_str (head parts)
-          let dep_src = pkg_trim_str (head (tail parts))
-          let _ = if dep_src == "stdlib" then
-            let _ = print (cat ["  Installing ", dep_name, " (stdlib)"])
-            dispatch_get dep_name
-          else
-            let _ = print (cat ["  Installing ", dep_name, " from ", dep_src])
-            dispatch_get dep_src
-          pkg_process_lines rest in_deps
-        else pkg_process_lines rest in_deps
-    else pkg_process_lines rest in_deps
+    let (dep_name, dep_src) = head deps
+    let _ = if dep_src == "stdlib" then
+      let _ = print (cat ["  Installing ", dep_name, " (stdlib)"])
+      dispatch_get dep_name
+    else
+      let _ = print (cat ["  Installing ", dep_name, " from ", dep_src])
+      dispatch_get dep_src
+    pkg_install (tail deps)
 
 pkg_trim_str s =
   let cs = chars s
@@ -8502,6 +8961,133 @@ pkg_strip_end_quote cs =
     let r = reverse cs
     if head r == "\"" then reverse (tail r)
     else cs
+
+-- `rail_native version`: the sha256 of this compiler's binary, one line, the value
+-- `shasum -a 256` gives for the file and docs/STATUS.md prints for the committed seed.
+dispatch_version _ =
+  let h = pin_self_hash 0
+  if length h == 0 then
+    let _ = print (cat ["error: cannot read this compiler's own binary (", compiler_exe 0, ")"])
+    1
+  else
+    let _ = print h
+    0
+
+-- `rail_native pin <file.rail> ...` (2026-12-11): the files the compile of those programs reads
+-- through import and link lines, transitively (the front end, run without verifying and without
+-- output), each hashed as read, and this compiler's sha256, written to ./rail.toml as
+-- [checksums] (sorted by name) and [toolchain]. Every other line of a rail.toml already there is
+-- kept byte for byte (a blank line is put after them unless they end in one); the two sections
+-- are replaced whole, and the file is written whole or not at all. A program the parse refuses,
+-- one name read as two different files, or a rail.toml that is here and cannot be read (its lines
+-- could not be kept), pins nothing.
+dispatch_pin files =
+  let (old, readable) = pin_old_toml 0
+  let (_, _, bad) = toml_pin_scan (split "\n" old) false false
+  let _ = if length bad > 0 then toml_bad_said bad else 0
+  let cell = arr_new 1 []
+  let nerr = if readable && length bad == 0 then pin_walk files (PinRecord cell) else 1
+  let h = if nerr > 0 then "" else pin_self_hash 0
+  if nerr > 0 then
+    let _ = print "pin: nothing written"
+    1
+  else if length h == 0 then
+    let _ = print (cat ["error: cannot read this compiler's own binary (", compiler_exe 0, "); nothing written"])
+    1
+  else
+    let es = pin_sort (arr_get cell 0)
+    let kept = pin_keep (split "\n" old) false
+    let n = length kept
+    let sep = if n == 0 || (n >= 2 && str_sub kept (n - 2) 2 == "\n\n") then "" else "\n"
+    let text = cat [kept, sep, "[toolchain]\nrail = \"", h, "\"\n\n[checksums]\n", pin_lines es]
+    if write_named "rail.toml" text != 0 then 1
+    else
+      let _ = print (cat ["pinned in rail.toml: compiler ", h, " and ", show (length es), " file(s)"])
+      0
+
+-- The rail.toml here, (text, true); ("", true) when there is none or it is empty; ("", false)
+-- with the cause said when it is here and cannot be read (read_file gives "" for that as for a
+-- missing file, and pin would have replaced its lines; 2026-12-11). Only an empty read costs the
+-- shell call that tells them apart.
+pin_old_toml _ =
+  let t = read_file "rail.toml"
+  if length t > 0 then (t, true)
+  else if trim (shell "if [ -e rail.toml ] || [ -L rail.toml ]; then [ -f rail.toml ] && [ -r rail.toml ] && echo ok; else echo ok; fi") == "ok" then ("", true)
+  else
+    let _ = print "error: rail.toml is here and cannot be read; pin keeps its other lines, so it writes nothing until it can"
+    ("", false)
+
+-- Each program parsed as a compile parses it (its imports read through pin_read), and its link
+-- lines' files read the same way; the count of programs refused.
+pin_walk files pin =
+  if files == [] then 0
+  else
+    let (src, ok) = read_source (head files)
+    let n = if ok then pin_program src (head files) pin else 1
+    n + pin_walk (tail files) pin
+
+pin_program src path pin =
+  let (toks, positions) = tokenize_with_pos src
+  let decls = at_strip_decls (pprog_pin toks pin)
+  let nerrs = report_errors (ce_decls decls) positions (length toks) path
+  if nerrs > 0 then 1
+  else
+    let (_, lerrs) = linked_asm decls pin
+    let _ = print_errs path lerrs
+    if lerrs == [] then 0 else 1
+
+-- The lines of a rail.toml outside [toolchain] and [checksums] (each from its header, in any
+-- spelling toml_header reads, to the next line that starts with `[`), each ending in a newline.
+-- The comment and blank lines just before the next header belong to the table it opens, and are
+-- kept unless that table is one of the two (2026-12-11; a comment there was dropped).
+pin_keep lines skip =
+  if lines == [] then ""
+  else
+    let l = head lines
+    let s = toml_strip l
+    let h = if str_starts_with "[" s then toml_header s else ""
+    let skip2 = if h == "toolchain" || h == "checksums" then true else if str_starts_with "[" s then false else skip
+    if skip2 && pin_leads_to_kept lines == false then pin_keep (tail lines) skip2
+    else if tail lines == [] then (if length l == 0 then "" else cat [l, "\n"])
+    else cat [l, "\n", pin_keep (tail lines) skip2]
+
+-- true when the lines begin with comment (`#` or `--`) and blank lines, none or more, and then a
+-- line that starts with `[` and opens neither of the pin's tables
+pin_leads_to_kept lines =
+  if lines == [] then false
+  else
+    let s = toml_strip (head lines)
+    if str_starts_with "[" s then
+      let h = toml_header s
+      if h == "toolchain" || h == "checksums" then false else true
+    else if length s == 0 || str_starts_with "#" s || str_starts_with "--" s then pin_leads_to_kept (tail lines)
+    else false
+
+-- [checksums] lines: a name that is a path quoted, a module name bare
+pin_lines es =
+  if es == [] then ""
+  else
+    let (k, h, p) = head es
+    let key = if str_contains "/" k || str_contains "." k then cat ["\"", k, "\""] else k
+    cat [key, " = \"", h, "\"\n", pin_lines (tail es)]
+
+pin_sort es = if es == [] then [] else pin_insert (head es) (pin_sort (tail es))
+pin_insert e es =
+  if es == [] then [e]
+  else if pin_before (pin_key e) (pin_key (head es)) then cons e es
+  else cons (head es) (pin_insert e (tail es))
+pin_key e =
+  let (k, h, p) = e
+  k
+-- byte order
+pin_before a b = pin_bytes_before (chars a) (chars b)
+pin_bytes_before xs ys =
+  if xs == [] then ys != []
+  else if ys == [] then false
+  else
+    let x = char_to_int (head xs)
+    let y = char_to_int (head ys)
+    if x != y then x < y else pin_bytes_before (tail xs) (tail ys)
 
 dispatch_packages _ =
   let _ = shell "mkdir -p ~/.rail/packages"
@@ -9421,12 +10007,13 @@ compile_x86 prefix path =
   let out = if length prefix > 0 then prefix else "/tmp/rail_x86"
   let s_out = cat [out, ".s"]
   let (src, ok) = read_source path
-  if ok == false then 1
+  let (pass, pin) = if ok then pin_gate 0 else (false, PinOff)
+  if pass == false then 1
   else
   let _ = print (cat ["Compiling ", path, " → x86_64 (", show (length src), " chars)..."])
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let wdecls = pprog_at toks
+  let wdecls = pprog_pin toks pin
   let decls = at_strip_decls wdecls
   let _ = warn_shadowed src path decls
   let errs = ce_decls decls
@@ -9509,7 +10096,7 @@ parse_out_prefix a =
 
 -- Every command main dispatches, once; `--help`, `-h` and `help` print it, and an unknown option
 -- prints it after the error.
-rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>               compile to /tmp/rail_out, or to P\n  run <file.rail> [args]    compile and run; the words after the file are the program's\n  self                      compile the compiler (tools/compile.rail) to /tmp/rail_self, or to P\n  test                      run the suite, from the repository root\n  quick                     run a fifteen-case smoke suite\n  asm <file.rail> [out.s]   write the ARM64 assembly to out.s, P.s or /tmp/rail_out.s\n  x86 <file.rail>           write x86-64 Linux assembly to P.s or /tmp/rail_x86.s\n  linux <file.rail>         cross-compile for Linux ARM64 to P or /tmp/rail_linux\n  types <file.rail>         print every function's type and the type errors\n  infer <file.rail> ...     print the representation of every function's result\n  parse-check <file.rail>   parse only\n  deploy <file.rail> <host> cross-compile for Linux ARM64, copy to host and run there\n  get <package>             install a package (a stdlib name or github.com/user/repo)\n  pkg                       install the dependencies rail.toml names\n  packages                  list the installed packages\n  generate \"description\"    ask a local model for a program\n  help, --help, -h          print this\nWith no command: run the suite, then self-compile. --out-prefix P comes before the command."
+rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>               compile to /tmp/rail_out, or to P\n  run <file.rail> [args]    compile and run; the words after the file are the program's\n  self                      compile the compiler (tools/compile.rail) to /tmp/rail_self, or to P\n  test                      run the suite, from the repository root\n  quick                     run a fifteen-case smoke suite\n  asm <file.rail> [out.s]   write the ARM64 assembly to out.s, P.s or /tmp/rail_out.s\n  x86 <file.rail>           write x86-64 Linux assembly to P.s or /tmp/rail_x86.s\n  linux <file.rail>         cross-compile for Linux ARM64 to P or /tmp/rail_linux\n  types <file.rail>         print every function's type and the type errors\n  infer <file.rail> ...     print the representation of every function's result\n  parse-check <file.rail>   parse only\n  deploy <file.rail> <host> cross-compile for Linux ARM64, copy to host and run there\n  get <package>             install a package (a stdlib name or github.com/user/repo)\n  pkg                       install the dependencies rail.toml names\n  pin <file.rail> ...       record this compiler and every file the programs import or link in rail.toml\n  version, --version        print the sha256 of this compiler's binary\n  packages                  list the installed packages\n  generate \"description\"    ask a local model for a program\n  help, --help, -h          print this\nWith no command: run the suite, then self-compile. --out-prefix P comes before the command."
 
 -- The invocation main does not understand, refused before anything runs (2026-12-11; until then
 -- an unknown --flag was compiled as a source file that does not exist and the compile exited 0,
@@ -9518,7 +10105,9 @@ rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>  
 -- exit status, the message said. The words after `run <file>` are the program's and are not
 -- read, nor are `generate`'s. `--out-prefix=P` is refused wherever `--out-prefix` is read or
 -- refused (it was an unknown option before the command by accident, and after it was ignored or
--- taken for asm's output); a command that takes one file refuses a word after it (it was ignored).
+-- taken for asm's output), and so is a path given to --out-prefix that begins with --out-prefix
+-- (`--out-prefix --out-prefix=b run f.rail` wrote a file named --out-prefix=b); a command that
+-- takes one file refuses a word after it (it was ignored).
 argv_refused a0 =
   let w = tail a0
   if w == [] then 0 - 1
@@ -9526,6 +10115,7 @@ argv_refused a0 =
   else if head w == "--out-prefix" then
     if length w < 3 then out_prefix_form "--out-prefix needs a path and then a command"
     else if length (head (tail w)) == 0 then out_prefix_form "--out-prefix needs a path, and it was given an empty word"
+    else if str_starts_with "--out-prefix" (head (tail w)) then out_prefix_eq_form 0
     else argv_refused_cmd (tail (tail w))
   else argv_refused_cmd w
 
@@ -9536,6 +10126,7 @@ argv_refused_cmd w =
     0
   else if cmd == "--out-prefix" then out_prefix_form "--out-prefix comes once, before the command"
   else if out_prefix_eq cmd then out_prefix_eq_form 0
+  else if cmd == "--version" then extra_words_refused cmd w
   else if str_starts_with "-" cmd then
     let _ = print (cat ["error: unknown option ", cmd])
     let _ = print rail_usage
@@ -9562,17 +10153,32 @@ out_prefix_eq_form _ = out_prefix_form "--out-prefix=P is not read; the path is 
 -- compiled a.rail and said nothing of b.rail). -1 when the count is right or the command takes
 -- any number (run, infer, generate, get, pkg, deploy and the commands that take no file).
 extra_words_refused cmd w =
+  let version = cmd == "version" || cmd == "--version"
   let most = if str_in cmd ["x86", "linux", "types", "parse-check"] then 2
              else if cmd == "asm" then 3
-             else if str_in cmd ["test", "quick", "self", "run", "infer", "get", "pkg", "packages", "deploy"] then 0
+             else if version then 1
+             else if str_in cmd ["test", "quick", "self", "run", "infer", "get", "pkg", "packages", "deploy", "pin"] then 0
              else 1
   if most == 0 || length w <= most then 0 - 1
   else
-    let what = if most == 1 then "a compile takes one source file" else if most == 3 then "asm takes one source file and at most an output" else cat [cmd, " takes one source file"]
+    let what = if version then "version takes no word" else if most == 1 then "a compile takes one source file" else if most == 3 then "asm takes one source file and at most an output" else cat [cmd, " takes one source file"]
     let _ = print (cat ["error: ", what, "; not read: ", join " " (argv_drop w most)])
     let _ = print rail_usage
     1
 argv_drop xs n = if n <= 0 || xs == [] then xs else argv_drop (tail xs) (n - 1)
+
+-- `test`, `quick` and the bare invocation compile programs, so they go through the pin too
+-- (2026-12-11; until then they read none): [toolchain] refuses another compiler, and under
+-- [checksums] they refuse outright, since the suite's programs import files a rail.toml there
+-- does not list and the in-process compiles they run read no pin.
+suite_pin_ok _ =
+  let (pass, pin) = pin_gate 0
+  if pass == false then false
+  else match pin
+    | PinOff -> true
+    | _ ->
+      let _ = print "error: rail.toml here has [checksums]; the suite compiles programs whose imports it does not list. Run the suite where rail.toml has no [checksums]."
+      false
 
 -- The suite runs ./rail_native and reads tools/ and stdlib/ under the current directory; started
 -- anywhere else it says so instead of failing test by test (2026-12-11).
@@ -9590,8 +10196,8 @@ main =
   let (prefix, a) = parse_out_prefix a0
   if length a >= 2 then
     let cmd = head (tail a)
-    if cmd == "test" then suite_at_root 0
-    else if cmd == "quick" then run_tests_quick 0
+    if cmd == "test" then (if suite_pin_ok 0 then suite_at_root 0 else 1)
+    else if cmd == "quick" then (if suite_pin_ok 0 then run_tests_quick 0 else 1)
     else if cmd == "self" then self_compile prefix
     else if cmd == "generate" then
       if length a >= 3 then generate_code (join_args a 2)
@@ -9622,6 +10228,11 @@ main =
       1
     else if cmd == "packages" then dispatch_packages 0
     else if cmd == "pkg" then dispatch_pkg 0
+    else if cmd == "version" || cmd == "--version" then dispatch_version 0
+    else if cmd == "pin" then
+      if length a >= 3 then dispatch_pin (tail (tail a))
+      else let _ = print "Usage: rail pin <file.rail> [<file2.rail> ...]"
+      1
     else if cmd == "deploy" then dispatch_deploy prefix a
     else if cmd == "asm" then
       if length a >= 3 then dispatch_asm prefix (tail (tail a))
@@ -9639,6 +10250,7 @@ main =
       else let _ = print "Usage: rail infer <file.rail> [<file2.rail> ...]"
       1
     else compile_file (if length prefix > 0 then prefix else "/tmp/rail_out") cmd
+  else if suite_pin_ok 0 == false then 1
   else
     let _ = run_tests 0
     self_compile ""
@@ -9649,21 +10261,23 @@ dispatch_asm prefix rest =
   let path = head rest
   let out = if length rest >= 2 then head (tail rest) else if length prefix > 0 then cat [prefix, ".s"] else "/tmp/rail_out.s"
   let (src, ok) = read_source path
-  let asm = if ok then compile_program_with_file src path else ""
+  let (pass, pin) = if ok then pin_gate 0 else (false, PinOff)
+  let asm = if pass then compile_program_with_file src path pin else ""
   if length asm == 0 then 1
   else if write_named out asm != 0 then 1
   else let _ = print (cat ["  asm: ", out]) in 0
 
 -- The binary is built at the prefix, or in the invocation's private directory when none is given,
--- and copied to the host's /tmp/rail_prog.
+-- and copied to the host's /tmp/rail_prog. The source goes through the file driver, as linux's does.
 dispatch_deploy prefix a =
   if length a >= 4 then
     let path = head (tail (tail a))
     let host = head (tail (tail (tail a)))
     let _ = print (cat ["=== Deploy ", path, " → ", host, " ==="])
     let (src, ok) = read_source path
-    let _ = if ok then print "  Cross-compiling for Linux ARM64..." else 0
-    let asm = if ok then compile_program src else ""
+    let (pass, pin) = if ok then pin_gate 0 else (false, PinOff)
+    let _ = if pass then print "  Cross-compiling for Linux ARM64..." else 0
+    let asm = if pass then compile_program_with_file src path pin else ""
     let stem = src_stem path
     let sd = if length asm == 0 then "" else scratch_dir stem
     if length sd == 0 then 1
