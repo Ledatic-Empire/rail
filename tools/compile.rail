@@ -1,6 +1,6 @@
 -- compile.rail, Rail to native ARM64 compiler, written in Rail
 -- Self-hosting: Rust is dead. Rail compiles itself.
--- Usage: ./rail_native test | RAIL_ARENA_MB=6000 ./rail_native self | ./rail_native <file.rail>
+-- Usage: ./rail_native test | ./rail_native self | ./rail_native <file.rail> | ./rail_native --help
 -- Produces: /tmp/rail_out (native ARM64 binary on Apple Silicon)
 
 -- The pure-Rail assembler, Mach-O linker and ad-hoc signer (lk_link_file):
@@ -15,7 +15,6 @@ import "tools/ast.rail"
 import "tools/decimal64.rail"
 -- The same file as text, compiled into any program that calls parse_float (inject_parse_float).
 import "tools/decimal64_src.rail"
-foreign getenv name -> str
 
 -- ===========================================================================
 -- LEXER: characters to tokens
@@ -842,15 +841,52 @@ is_safe_name name =
   let check = trim (shell (cat ["printf '%s' '", name, "' | grep -qE '^[a-zA-Z0-9_-]+$' && echo yes || echo no"]))
   check == "yes"
 
+-- The compiler's own binary: argv[0] when it names a directory (no shell call), else the file
+-- `command -v` finds argv[0] as (started through PATH), its symbolic links followed in that same
+-- shell call; "" when not found. The one place the compiler's path is derived.
+compiler_bin _ =
+  let a = head args
+  if str_contains "/" a then a
+  else trim (shell (cat ["p=$(command -v ", shell_quote_arg a, ") && { ", link_follow_sh, "echo \"$p\"; }"]))
+
+-- The compiler's own directory, which its stdlib, tools/ and runtime files travel with: the
+-- directory of compiler_bin, "." when it names none. Through PATH it is the link's target's
+-- (2026-12-11; until then the link's, and before that day the current directory, so from any
+-- other directory no stdlib import was found). For an argv[0] that names a directory it is the
+-- apparent one, and a lookup that misses there tries beside the link's target (link_target_try).
+compiler_dir _ = path_dir (compiler_bin 0)
+
+-- The directory part of a path: "/" for a file at the root, "." when it names no directory.
+path_dir p =
+  if str_contains "/" p then
+    let d = join "/" (drop_last (split "/" p))
+    if length d == 0 then "/" else d
+  else "."
+
+-- A shell fragment that follows the symbolic links of the path in $p, at most 40, a relative
+-- target read against its link's directory.
+link_follow_sh = "n=0; while [ -L \"$p\" ] && [ $n -lt 40 ]; do n=$((n+1)); t=$(readlink \"$p\"); case \"$t\" in /*) p=\"$t\";; *) p=\"$(dirname \"$p\")/$t\";; esac; done; "
+
+-- A shell fragment for a lookup that missed beside the compiler's apparent directory: when
+-- argv[0] names a directory and is a symbolic link, rel beside the link's target is echoed and
+-- the shell exits. It runs inside the lookup's own shell call, after the apparent directory
+-- missed, so a compiler that is not a link, or whose files are beside the link, costs nothing
+-- more. "" when argv[0] names no directory (compiler_dir has followed the link already).
+link_target_try rel =
+  let a = head args
+  if str_contains "/" a == false then ""
+  else cat ["p=", shell_quote_arg a, "; if [ -L \"$p\" ]; then ", link_follow_sh, "f=\"$(dirname \"$p\")/", rel, "\"; test -f \"$f\" && echo \"$f\" && exit 0; fi; "]
+
 -- A quoted import path ("stdlib/x.rail", "../lib/y.rail", "/abs/z.rail"): the current directory,
 -- then the compiler's own directory (its stdlib travels with it, so `rail_native run x.rail` works
--- from anywhere); "_NOT_FOUND" otherwise. Only path characters reach the shell.
+-- from anywhere), then beside a link's target; "_NOT_FOUND" otherwise. Only path characters reach
+-- the shell unquoted.
 resolve_quoted_import path =
   if safe_path_chars (chars path) == false then "_NOT_FOUND"
   else if path == "" then "_NOT_FOUND"
   else
-    let bindir = trim (shell (cat ["dirname '", head args, "'"]))
-    trim (shell (cat ["f='", path, "'; test -f \"$f\" && echo \"$f\" && exit 0; f='", bindir, "/", path, "'; test -f \"$f\" && echo \"$f\" && exit 0; echo _NOT_FOUND"]))
+    let beside = shell_quote_arg (cat [compiler_dir 0, "/", path])
+    trim (shell (cat ["f='", path, "'; test -f \"$f\" && echo \"$f\" && exit 0; f=", beside, "; test -f \"$f\" && echo \"$f\" && exit 0; ", link_target_try path, "echo _NOT_FOUND"]))
 
 safe_path_chars cs =
   if cs == [] then true
@@ -859,12 +895,27 @@ safe_path_chars cs =
     let ok = (k >= 97 && k <= 122) || (k >= 65 && k <= 90) || (k >= 48 && k <= 57) || k == 95 || k == 46 || k == 47 || k == 45
     if ok then safe_path_chars (tail cs) else false
 
+-- A bare import (`import json`): name.rail here, stdlib/ beside the compiler (or beside a link's
+-- target), stdlib/ here, then ~/.rail/packages/name/; "_NOT_FOUND" otherwise (bare_import_places
+-- says the same in words).
 resolve_bare_import name =
   if is_safe_name name == false then "_NOT_FOUND"
   else
-    let bindir = trim (shell (cat ["dirname '", head args, "'"]))
-    let cmd = cat ["f='", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f='", bindir, "/stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f='stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=\"$HOME/.rail/packages/", name, "/", name, ".rail\"; test -f \"$f\" && echo \"$f\" && exit 0; echo _NOT_FOUND"]
+    let beside = shell_quote_arg (cat [compiler_dir 0, "/stdlib/", name, ".rail"])
+    let cmd = cat ["f='", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=", beside, "; test -f \"$f\" && echo \"$f\" && exit 0; ", link_target_try (cat ["stdlib/", name, ".rail"]), "f='stdlib/", name, ".rail'; test -f \"$f\" && echo \"$f\" && exit 0; f=\"$HOME/.rail/packages/", name, "/", name, ".rail\"; test -f \"$f\" && echo \"$f\" && exit 0; echo _NOT_FOUND"]
     trim (shell cmd)
+
+bare_import_places name = cat ["looked for ", name, ".rail in the current directory, in stdlib/ beside the compiler and here, and in ~/.rail/packages/", name, "/"]
+
+-- The tokens after an import's `as Name`, if it has one. An import found nowhere skips it as a
+-- found one does (until 2026-12-11 `as M` was left to be parsed as a declaration: a second,
+-- false error, and `rail types` listed a function named `as`).
+import_after_as r2 =
+  let r3 = sn r2
+  if ct r3 == "id" && cv r3 == "as" then
+    let (qname, r4) = xp "id" (ad r3)
+    r4
+  else r2
 
 -- pprog_at: the program with positions (NAt, NSrc), for the type gate. pprog_ast: the same
 -- program with them stripped, which is what every other pass reads.
@@ -891,7 +942,7 @@ pprog_at ts =
         -- import would have defined, and the program died at load with the names unbound).
         let (path0, r2) = xp "str" r
         let path = resolve_quoted_import path0
-        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_at r2)
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_at (import_after_as r2))
         else
           let imp_src = read_file path
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
@@ -906,22 +957,24 @@ pprog_at ts =
             else import_merge imp_decls (pprog_at r2)
           else import_merge imp_decls (pprog_at r2)
       else if ct (sn r) == "id" then
-        -- Bare: import math | import math as M
+        -- Bare: import math | import math as M. A module found nowhere is a compile error, as a
+        -- quoted import is (until 2026-12-11 a line was printed and the program compiled without it).
         let (name, r2) = xp "id" r
         let path = resolve_bare_import name
-        let _ = if str_starts_with "_NOT_FOUND" path then print (cat ["Error: cannot resolve import '", name, "' (searched ./, stdlib/, ~/.rail/packages/)"]) else 0
-        let imp_src = read_file path
-        let imp_toks = tokenize imp_src
-        let imp_decls = at_src_decls path (filter_exports_ast (pprog_at imp_toks))
-        -- Check for "as Name" qualifier
-        let r3 = sn r2
-        if ct r3 == "id" then
-          if cv r3 == "as" then
-            let (qname, r4) = xp "id" (ad r3)
-            let prefixed = prefix_decls_ast (append qname "_") imp_decls
-            import_merge prefixed (pprog_at r4)
+        if str_starts_with "_NOT_FOUND" path then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_at (import_after_as r2))
+        else
+          let imp_src = read_file path
+          let imp_toks = tokenize imp_src
+          let imp_decls = at_src_decls path (filter_exports_ast (pprog_at imp_toks))
+          -- Check for "as Name" qualifier
+          let r3 = sn r2
+          if ct r3 == "id" then
+            if cv r3 == "as" then
+              let (qname, r4) = xp "id" (ad r3)
+              let prefixed = prefix_decls_ast (append qname "_") imp_decls
+              import_merge prefixed (pprog_at r4)
+            else import_merge imp_decls (pprog_at r2)
           else import_merge imp_decls (pprog_at r2)
-        else import_merge imp_decls (pprog_at r2)
       else pprog_at r
     else if cv ts2 == "link" then
       -- link "path.s": the program carries that assembly (2026-11-04). The file is read like a
@@ -5709,6 +5762,23 @@ src_stem path =
 stem_char c = str_contains c "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-"
 not_dot c = c != "."
 
+-- A source file a command was given, as (text, true), or ("", false) with "error: cannot read
+-- <path>" said when it is missing, a directory or not readable: every command that takes a
+-- source reads it here, before anything is written (until 2026-12-11 such a file compiled as an
+-- empty program, and a compile said it wrote a binary). An empty file is read as empty; only an
+-- empty read costs the shell call that tells the two apart. A source on a pipe arrives cut short
+-- (read_file; measured 2026-12-11: 29 of 54,830 bytes through `cat f | rail_native run
+-- /dev/stdin`); a redirect (`< f`) is read whole.
+read_source path =
+  let src = read_file path
+  if length src > 0 then (src, true)
+  else
+    let q = shell_quote_arg path
+    if trim (shell (cat ["[ -r ", q, " ] && [ ! -d ", q, " ] && echo ok"])) == "ok" then (src, true)
+    else
+      let _ = print (cat ["error: cannot read ", path])
+      ("", false)
+
 -- Text at a path the caller named, whole or not at all: written to a name mktemp makes beside
 -- it and renamed over it, so two writers of one path each leave a complete file. The mode is
 -- the one write_file gives a new file. Written in place instead, as every path was before
@@ -5772,9 +5842,6 @@ driver_run_returns_exit_code sd =
   let _ = shell (cat ["rm -f ", src, " ", sd, "/rc_probe*"])
   got == "7"
 
--- t205. A bare `self` on the default arena must refuse at once with the fix
--- in its message, not spin. Driver-level like t185: the refusal happens before
--- any compile, so this costs milliseconds and never touches /tmp/rail_self.
 -- t217/t218. `rail types` (tools/types.rail): Hindley-Milner inference, observe only. A
 -- polymorphic program gets its principal types; a program that passes an int where a
 -- string is expected is reported at the call, with exit status 1.
@@ -6163,6 +6230,307 @@ driver_linux_unwritable sd =
   let _ = print (if ok then "  PASS: named the path, exited 1, left nothing" else cat ["  FAIL: ", out])
   ok
 
+-- t402 to t416: defaults that just work (2026-12-11). The driver refuses what it does not
+-- understand and names the fix, and the compiler finds its own files from any directory. A probe
+-- that a broken driver would turn into a suite run or a self-compile runs a link to the compiler
+-- in a directory with no tools/ under a short alarm, so it fails instead.
+
+-- A fresh directory under sd, holding `rn`, a second name (a hard link; a copy where the
+-- filesystem refuses one) of this checkout's compiler, and nothing else. Not a symbolic link: a
+-- compiler reached through one finds its files beside the target (t417), and these probes need a
+-- compiler whose directory has none.
+probe_dir sd name =
+  let d = cat [sd, "/", name]
+  let _ = shell (cat ["mkdir -p ", d, " && { ln \"$(pwd)/rail_native\" ", d, "/rn 2>/dev/null || cp \"$(pwd)/rail_native\" ", d, "/rn; }"])
+  d
+
+-- t402: an unknown option is refused with the usage (`--version` compiled a file of that name and
+-- exited 0); --help, -h and help print the usage and exit 0
+driver_unknown_option sd =
+  let _ = print "  --- unknown_option_refused ---"
+  let d = probe_dir sd "uo"
+  let v = shell (cat ["cd ", d, " && ./rn --out-prefix uo_bin --version 2>&1; echo \"rc=$?;\"; ls -A | grep -vx rn | tr '\\n' ' '"])
+  let h = trim (shell (cat ["cd ", d, " && for o in --help -h help; do ./rn $o > h.out 2>&1; rc=$?; echo \"$o:$rc:$(grep -c '^  run <file.rail> ' h.out)\"; done | tr '\\n' ' '; rm -f h.out"]))
+  let okv = str_contains "error: unknown option --version\nusage: rail_native " v && str_contains "\n  run <file.rail> " v && str_contains "rc=1;\n" v && str_contains "uo_bin" v == false
+  let okh = h == "--help:0:1 -h:0:1 help:0:1 "
+  let _ = print (if okv then "  PASS: --version refused with the usage, nothing written" else cat ["  FAIL: --version: ", v])
+  let _ = print (if okh then "  PASS: --help, -h and help print the usage, exit 0" else cat ["  FAIL: help: [", h, "]"])
+  okv && okh
+
+-- t403: --out-prefix with no path, with no command after it, after `run`, after a source file,
+-- and after asm, x86, linux and self is refused with the form (it was read as a file name or
+-- dropped); nothing is written
+driver_out_prefix_misplaced sd =
+  let _ = print "  --- out_prefix_misplaced_refused ---"
+  let d = probe_dir sd "mp"
+  let _ = write_file (cat [d, "/mp.rail"]) "main = 0\n"
+  let got = trim (shell (cat ["cd ", d, " && for f in '--out-prefix' '--out-prefix mp_a' 'run --out-prefix mp_b mp.rail' '--out-prefix mp_c0 mp.rail --out-prefix mp_c' '--out-prefix mp_d0 asm mp.rail --out-prefix mp_d' '--out-prefix mp_e0 x86 mp.rail --out-prefix mp_e' '--out-prefix mp_f0 linux mp.rail --out-prefix mp_f' '--out-prefix mp_g0 self --out-prefix mp_g'; do perl -e 'alarm 10; exec @ARGV' -- ./rn $f > mp.out 2>&1; rc=$?; echo \"$rc$(grep -c '^error: .*: rail_native --out-prefix P <command> \\.\\.\\.$' mp.out)\"; done | tr '\\n' ' '; rm -f mp.out; echo \"left=$(ls -A | grep -vx -e rn -e mp.rail | tr '\\n' ' ')\""]))
+  let ok = got == "11 11 11 11 11 11 11 11 left="
+  let _ = print (if ok then "  PASS: eight forms refused with the form shown, nothing written" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t404: the words after `run <file>` are the program's, options included
+driver_run_words_untouched sd =
+  let _ = print "  --- run_words_are_the_programs ---"
+  let p = cat [sd, "/words.rail"]
+  let _ = write_file p "main =\n  let _ = print (join \"|\" (tail args))\n  0\n"
+  let out = shell (cat ["./rail_native --out-prefix ", sd, "/words_bin run ", p, " --out-prefix x --help -h 2>&1; echo \"rc=$?;\""])
+  let ok = str_contains "\n--out-prefix|x|--help|-h\nrc=0;" out
+  let _ = print (if ok then "  PASS: the program got --out-prefix x --help -h" else cat ["  FAIL: ", out])
+  ok
+
+-- t405: a source that cannot be read (missing, or a directory) is an error for every command that
+-- takes one, and nothing is written (it compiled as an empty program and the compile wrote a
+-- binary)
+driver_source_unreadable sd =
+  let _ = print "  --- source_unreadable_refused ---"
+  let tag = last_of (split "/" sd)
+  let d = probe_dir sd "ur"
+  let m = cat ["missing_", tag, ".rail"]
+  let got = trim (shell (cat ["cd ", d, " && mkdir dir_", tag, " && for c in compile run asm x86 linux types parse-check infer; do k=$c; [ $c = compile ] && k=; for s in ", m, " dir_", tag, "; do ./rn --out-prefix ur_$c $k $s > ur.out 2>&1; rc=$?; echo \"$c:$rc:$(grep -cx \"error: cannot read $s\" ur.out)\"; done; done | tr '\\n' ' '; rm -f ur.out; echo \"left=$(ls -A | grep -vx -e rn -e dir_", tag, " | tr '\\n' ' ')$(ls -d /tmp/rail_missing_", tag, "_* /tmp/rail_dir_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\""]))
+  let ok = got == "compile:1:1 compile:1:1 run:1:1 run:1:1 asm:1:1 asm:1:1 x86:1:1 x86:1:1 linux:1:1 linux:1:1 types:1:1 types:1:1 parse-check:1:1 parse-check:1:1 infer:1:1 infer:1:1 left=0"
+  let _ = print (if ok then "  PASS: eight commands refused a missing file and a directory, nothing written" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t406: a bare import of a module found nowhere is a compile error naming it and the places
+-- searched (a line was printed and the program compiled and linked without it)
+driver_bare_import_missing sd =
+  let _ = print "  --- bare_import_missing_refused ---"
+  let p = cat [sd, "/bim.rail"]
+  let _ = write_file p "import no_such_module_t406\nmain = 0\n"
+  let out = shell (cat ["./rail_native --out-prefix ", sd, "/bim_bin ", p, " 2>&1; echo \"rc=$?;\"; test -e ", sd, "/bim_bin && echo WRITTEN"])
+  let ok = str_contains (cat [p, ":1:27: error: cannot open import 'no_such_module_t406' (looked for no_such_module_t406.rail in the current directory, in stdlib/ beside the compiler and here, and in ~/.rail/packages/no_such_module_t406/)"]) out && str_contains "rc=1;" out && str_contains "WRITTEN" out == false
+  let _ = print (if ok then "  PASS: refused, the module and the places named" else cat ["  FAIL: ", out])
+  ok
+
+-- t407: started through PATH from another directory (argv[0] has no directory), the compiler finds
+-- the stdlib beside itself for a quoted and a bare import, and its x86 runtime (both read as the
+-- current directory, where neither is)
+driver_through_path sd =
+  let _ = print "  --- compiler_through_path ---"
+  let d = probe_dir sd "tp"
+  let _ = write_file (cat [d, "/tp.rail"]) "import \"stdlib/float_hex.rail\"\nimport json\nmain =\n  let _ = print (show_float_hex 1.0)\n  let _ = print (json_kind (parse_json \"[1]\"))\n  5\n"
+  let _ = write_file (cat [d, "/tx.rail"]) "main =\n  let _ = print 5\n  0\n"
+  let out = shell (cat ["r=$(pwd); cd ", d, " && PATH=\"$r:$PATH\" rail_native run tp.rail 2>&1; echo \"rc=$?;\"; PATH=\"$r:$PATH\" rail_native --out-prefix tx x86 tx.rail > tx.out 2>&1; echo \"x86=$?;$(grep -c '^_rail_nil:' tx.s)\""])
+  let ok = str_contains "\n3ff0000000000000\narr\nrc=5;\nx86=0;1" out
+  let _ = print (if ok then "  PASS: both imports and the x86 runtime found beside the compiler" else cat ["  FAIL: ", out])
+  ok
+
+-- t408: `run --out-prefix P` runs the binary whatever P holds: a space and a quote, and a name with
+-- no directory (127, a shell syntax error with exit 0, and 127 again)
+driver_run_prefix_any sd =
+  let _ = print "  --- run_prefix_any_path ---"
+  let d = probe_dir sd "rq"
+  let _ = write_file (cat [d, "/rq.rail"]) "main =\n  let _ = print \"ran\"\n  6\n"
+  let odd = cat [d, "/a b'c"]
+  let out = shell (cat ["r=$(pwd); cd ", d, " && for p in ", shell_quote_arg odd, " rqbare; do \"$r/rail_native\" --out-prefix \"$p\" run rq.rail > rq.out 2>&1; rc=$?; echo \"rc=$rc;$(tail -1 rq.out)\"; done"])
+  let ok = out == "rc=6;ran\nrc=6;ran\n"
+  let _ = print (if ok then "  PASS: ran at a P with a space and a quote, and at a bare name, exit 6" else cat ["  FAIL: [", out, "]"])
+  ok
+
+-- t409: linux_libc.s is found beside the compiler when the current directory has no tools/ (it
+-- was looked for in a path naming one home layout), and when no place has it the build says
+-- where it looked and writes nothing (the word MISSING went to cat as a file name). The
+-- compiler is named by its path here; t407 is the test of a compiler found through PATH.
+driver_linux_libc_lookup sd =
+  let _ = print "  --- linux_libc_lookup ---"
+  let tag = last_of (split "/" sd)
+  let d = probe_dir sd "ll"
+  let src = cat ["ll_", tag, ".rail"]
+  let _ = write_file (cat [d, "/", src]) "main = 0\n"
+  let a = shell (cat ["cd ", d, " && HOME=", d, " ./rn --out-prefix lla linux ", src, " 2>&1; echo \"rc=$?;\"; echo \"left=$(ls -A | grep -vx -e rn -e ", src, " | tr '\\n' ' ')$(ls -d /tmp/rail_ll_", tag, "_* 2>/dev/null | wc -l | tr -d ' ')\""])
+  let b = shell (cat ["r=$(pwd); cd ", d, " && HOME=", d, " \"$r/rail_native\" --out-prefix llb linux ", src, " 2>&1; echo \"rc=$?;\"; head -c 4 llb 2>/dev/null | tail -c 3; echo; rm -f llb"])
+  let oka = str_contains "  linux: cannot find linux_libc.s (looked in tools/ here, in ./tools/ and in ~/tools/); nothing written\nrc=1;\nleft=0" a
+  let okb = str_contains "linux_libc.s" b == false && (str_contains "rc=0;\nELF" b || (str_contains "rc=1;" b && str_contains "is not installed" b))
+  let _ = print (if oka then "  PASS: none found: said where it looked, nothing written" else cat ["  FAIL: none found: ", a])
+  let _ = print (if okb then "  PASS: found beside the compiler" else cat ["  FAIL: beside the compiler: ", b])
+  oka && okb
+
+-- t410: `test` started outside the repository root says where to run it and exits 1 (it ran
+-- every test against files that were not there)
+driver_test_outside_root sd =
+  let _ = print "  --- test_outside_root ---"
+  let d = probe_dir sd "tr"
+  let out = shell (cat ["r=$(pwd); cd ", d, " && perl -e 'alarm 20; exec @ARGV' -- \"$r/rail_native\" test > tr.out 2>&1; echo \"rc=$?;\"; head -2 tr.out"])
+  let ok = out == "rc=1;\nerror: run the suite from the repository root (it runs ./rail_native and reads tools/compile.rail there)\n"
+  let _ = print (if ok then "  PASS: said where to run it, exit 1" else cat ["  FAIL: [", out, "]"])
+  ok
+
+-- t411: x86 with no x86_rt.s in tools/ here or beside the compiler says where it looked, exits 1
+-- and writes nothing (it said as: OK, exited 0 and left an assembly with no runtime in it)
+driver_x86_runtime_missing sd =
+  let _ = print "  --- x86_runtime_missing ---"
+  let d = probe_dir sd "xr"
+  let _ = write_file (cat [d, "/xr.rail"]) "main =\n  let _ = print 5\n  0\n"
+  let out = shell (cat ["cd ", d, " && ./rn --out-prefix xr x86 xr.rail 2>&1; echo \"rc=$?;\"; echo \"left=$(ls -A | grep -vx -e rn -e xr.rail | tr '\\n' ' ')\""])
+  let ok = str_contains "\n  x86: cannot find x86_rt.s (looked in tools/ here and in ./tools/); nothing written\nrc=1;\nleft=\n" out
+  let _ = print (if ok then "  PASS: said where it looked, exit 1, nothing written" else cat ["  FAIL: ", out])
+  ok
+
+-- t412: an import found nowhere that names a qualifier (`import m as M`, bare or quoted) is one
+-- error, and `rail types` still sees the program (the `as M` was parsed as a declaration: a
+-- second, false error, and types listed a function named `as` and lost main)
+driver_import_as_missing sd =
+  let _ = print "  --- import_as_missing ---"
+  let p = cat [sd, "/ias.rail"]
+  let q = cat [sd, "/iasq.rail"]
+  let _ = write_file p "import nosuch_t412 as M\nmain = 0\n"
+  let _ = write_file q "import \"nosuch_t412.rail\" as M\nmain = 0\n"
+  let got = trim (shell (cat ["for f in ", p, " ", q, "; do ./rail_native --out-prefix ", sd, "/ias_bin $f > ", sd, "/ias.out 2>&1; rc=$?; echo \"$rc:$(grep -c 'error: cannot open import' ", sd, "/ias.out):$(grep -c 'expected decl' ", sd, "/ias.out):$(grep -cx '1 error(s) found' ", sd, "/ias.out)\"; ./rail_native types $f > ", sd, "/ias.out 2>&1; echo \"$(grep -cx '  main : () -> int' ", sd, "/ias.out):$(grep -c '^  as :' ", sd, "/ias.out)\"; done | tr '\\n' ' '; test -e ", sd, "/ias_bin && echo WRITTEN"]))
+  let ok = got == "1:1:0:1 1:0 1:1:0:1 1:0 "
+  let _ = print (if ok then "  PASS: one error each, types still lists main" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t413: `rail types` says what the parse refused at its line and column, a module or file found
+-- nowhere and a declaration it could not read, and exits 1 (a bare import found nowhere passed
+-- with no word and exit 0, as a parse error did)
+driver_types_import_missing sd =
+  let _ = print "  --- types_import_missing ---"
+  let p = cat [sd, "/tim.rail"]
+  let q = cat [sd, "/timq.rail"]
+  let e = cat [sd, "/time.rail"]
+  let _ = write_file p "import nosuch_t413\nmain =\n  let _ = print (t413_f 1)\n  0\n"
+  let _ = write_file q "import \"nosuch_t413.rail\"\nmain = 0\n"
+  let _ = write_file e "f x = x +\nmain = 0\n"
+  let a = shell (cat ["./rail_native types ", p, " 2>&1; echo \"rc=$?;\""])
+  let b = shell (cat ["./rail_native types ", q, " 2>&1; echo \"rc=$?;\""])
+  let c = shell (cat ["./rail_native types ", e, " 2>&1; echo \"rc=$?;\""])
+  let ok = str_contains (cat ["\n", p, ":1:19: error: cannot open import 'nosuch_t413' (looked for nosuch_t413.rail"]) a && str_contains "\nrc=1;" a && str_contains (cat ["\n", q, ":1:26: error: cannot open import \"nosuch_t413.rail\""]) b && str_contains "\nrc=1;" b && str_contains (cat ["\n", e, ":1:10: error: unexpected "]) c && str_contains "\nrc=1;" c
+  let _ = print (if ok then "  PASS: the import and the parse error named at their places, exit 1" else cat ["  FAIL: ", a, b, c])
+  ok
+
+-- t414: `self` started where there is no tools/compile.rail compiles the one beside the compiler
+-- and takes that file's imports from beside the compiler too (it read compile.rail there and its
+-- imports here first: a mix of two trees). The compiler's directory here is a probe whose
+-- tools/compile.rail is a three-line program, so the self-compile is a small one.
+driver_self_beside_whole sd =
+  let _ = print "  --- self_beside_whole ---"
+  let x = probe_dir sd "sx"
+  let y = cat [sd, "/sy"]
+  let _ = shell (cat ["mkdir -p ", x, "/tools ", y, "/tools"])
+  let _ = write_file (cat [x, "/tools/compile.rail"]) "import \"tools/sx_mark.rail\"\nmain =\n  let _ = print sx_mark\n  0\n"
+  let _ = write_file (cat [x, "/tools/sx_mark.rail"]) "sx_mark = \"beside\"\n"
+  let _ = write_file (cat [y, "/tools/sx_mark.rail"]) "sx_mark = \"here\"\n"
+  let out = shell (cat ["cd ", y, " && PATH=", x, ":$PATH perl -e 'alarm 30; exec @ARGV' -- rn --out-prefix sb1 self > s1.out 2>&1; echo \"rc=$?;$(./sb1 2>&1)\"; perl -e 'alarm 30; exec @ARGV' -- ../sx/rn --out-prefix sb2 self > s2.out 2>&1; echo \"rc=$?;$(./sb2 2>&1)\""])
+  let ok = out == "rc=0;beside\nrc=0;beside\n"
+  let _ = print (if ok then "  PASS: source and imports from beside the compiler, through PATH and by path" else cat ["  FAIL: [", out, "]"])
+  ok
+
+-- t415: an --out-prefix that starts with '-' names a file like any other: `run` builds and runs it,
+-- and a compile writes it (mktemp read it as an option and the write failed)
+driver_prefix_dash sd =
+  let _ = print "  --- out_prefix_dash ---"
+  let d = probe_dir sd "pd"
+  let _ = write_file (cat [d, "/pd.rail"]) "main =\n  let _ = print \"ran\"\n  6\n"
+  let out = shell (cat ["cd ", d, " && ./rn --out-prefix -pdrun run pd.rail > pd.out 2>&1; echo \"rc=$?;$(tail -1 pd.out)\"; ./rn --out-prefix -pdc pd.rail > pd.out 2>&1; echo \"rc=$?;\"; ./-pdc 2>&1; echo \"bin=$?\""])
+  let ok = out == "rc=6;ran\nrc=0;\nran\nbin=6\n"
+  let _ = print (if ok then "  PASS: ran and wrote at a P that starts with -" else cat ["  FAIL: [", out, "]"])
+  ok
+
+-- t416: an empty --out-prefix is refused with the form (it read as no prefix, so the build went to
+-- the shared default name). The probes are ones that write no shared name when the check is
+-- missing: run (private), self and linux (nothing to read in the probe directory).
+driver_prefix_empty sd =
+  let _ = print "  --- out_prefix_empty ---"
+  let d = probe_dir sd "pe"
+  let _ = write_file (cat [d, "/pe.rail"]) "main = 0\n"
+  let got = trim (shell (cat ["cd ", d, " && for c in run self linux; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn --out-prefix '' $c pe.rail > pe.out 2>&1; rc=$?; echo \"$c:$rc$(grep -c '^error: .*: rail_native --out-prefix P <command> \\.\\.\\.$' pe.out)\"; done | tr '\\n' ' '"]))
+  let ok = got == "run:11 self:11 linux:11 "
+  let _ = print (if ok then "  PASS: refused with the form for run, self and linux" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t417 to t422: the review of t402 to t416 (2026-12-11).
+
+-- t417: a compiler reached through a symbolic link, on PATH and by its path, finds a quoted and a
+-- bare stdlib import beside the link's target, from a directory with no stdlib (both were "cannot
+-- open import": the files were looked for beside the link)
+driver_through_symlink sd =
+  let _ = print "  --- compiler_through_symlink ---"
+  let l = cat [sd, "/sl"]
+  let w = cat [sd, "/slw"]
+  let _ = shell (cat ["mkdir -p ", l, " ", w, " && ln -s \"$(pwd)/rail_native\" ", l, "/rn"])
+  let _ = write_file (cat [w, "/sl.rail"]) "import \"stdlib/float_hex.rail\"\nimport json\nmain =\n  let _ = print (show_float_hex 1.0)\n  let _ = print (json_kind (parse_json \"[1]\"))\n  5\n"
+  let a = shell (cat ["cd ", w, " && HOME=", w, " PATH=", l, ":$PATH rn --out-prefix slp run sl.rail 2>&1; echo \"rc=$?;\""])
+  let b = shell (cat ["cd ", w, " && HOME=", w, " ../sl/rn --out-prefix sld run sl.rail 2>&1; echo \"rc=$?;\""])
+  let oka = str_contains "\n3ff0000000000000\narr\nrc=5;\n" a
+  let okb = str_contains "\n3ff0000000000000\narr\nrc=5;\n" b
+  let _ = print (if oka then "  PASS: through PATH, both imports found beside the target" else cat ["  FAIL: through PATH: ", a])
+  let _ = print (if okb then "  PASS: by its path, both imports found beside the target" else cat ["  FAIL: by its path: ", b])
+  oka && okb
+
+-- t418: a compiler started by a path follows its link only when a lookup missed beside the link:
+-- with the imported module beside the link, the compile makes no readlink call (a stand-in
+-- readlink, first on PATH, logs each call; following the link first would call it), and with a
+-- module only beside the target it does, so the stand-in is seen
+driver_link_only_on_miss sd =
+  let _ = print "  --- link_followed_only_on_miss ---"
+  let d = cat [sd, "/rl"]
+  let _ = shell (cat ["mkdir -p ", d, "/L/stdlib ", d, "/W && ln -s \"$(pwd)/rail_native\" ", d, "/L/rn"])
+  let _ = write_file (cat [d, "/readlink"]) (cat ["#!/bin/sh\necho call >> ", d, "/rl.log\nexec /usr/bin/readlink \"$@\"\n"])
+  let _ = write_file (cat [d, "/L/stdlib/rl_mod.rail"]) "rl_mod_v = 4\n"
+  let _ = write_file (cat [d, "/W/rla.rail"]) "import \"stdlib/rl_mod.rail\"\nimport rl_mod\nmain = rl_mod_v\n"
+  let _ = write_file (cat [d, "/W/rlb.rail"]) "import \"stdlib/float_hex.rail\"\nmain = 0\n"
+  let got = shell (cat ["chmod +x ", d, "/readlink && cd ", d, "/W && for f in rla rlb; do HOME=", d, " PATH=", d, ":$PATH ../L/rn --out-prefix $f $f.rail > rl.out 2>&1; echo \"$f=$?:$(cat ../rl.log 2>/dev/null | wc -l | tr -d ' ')\"; done | tr '\\n' ' '"])
+  let oka = str_starts_with "rla=0:0 " got
+  let okb = str_contains "rlb=0:" got && str_contains "rlb=0:0 " got == false
+  let _ = print (if oka then "  PASS: found beside the link, no readlink" else cat ["  FAIL: beside the link: [", got, "]"])
+  let _ = print (if okb then "  PASS: found beside the target, through readlink" else cat ["  FAIL: beside the target: [", got, "]"])
+  oka && okb
+
+-- t419: --out-prefix=P is refused with the form wherever --out-prefix is read (before the command
+-- it was an unknown option by accident; after it, ignored or taken for asm's output); nothing is
+-- written. After `run <file>` it is the program's word. Each form that can carry a valid
+-- --out-prefix first does, so a driver that lets one through writes inside the probe.
+driver_out_prefix_equals sd =
+  let _ = print "  --- out_prefix_equals_refused ---"
+  let d = probe_dir sd "oe"
+  let _ = write_file (cat [d, "/oe.rail"]) "main =\n  let _ = print (join \"|\" (tail args))\n  0\n"
+  let got = trim (shell (cat ["cd ", d, " && for f in '--out-prefix=oe_a oe.rail' '--out-prefix oe_b0 oe.rail --out-prefix=oe_b' '--out-prefix oe_c0 run --out-prefix=oe_c oe.rail' '--out-prefix oe_d0 asm oe.rail --out-prefix=oe_d' '--out-prefix oe_e0 x86 oe.rail --out-prefix=oe_e' '--out-prefix oe_f0 self --out-prefix=oe_f' '--out-prefix oe_g0 --out-prefix=oe_g oe.rail' '--out-prefix oe_h0 linux oe.rail --out-prefix=oe_h'; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn $f > oe.out 2>&1; rc=$?; echo \"$rc$(grep -c '^error: --out-prefix=P is not read; .*: rail_native --out-prefix P <command> \\.\\.\\.$' oe.out)\"; done | tr '\\n' ' '; rm -f oe.out; echo \"left=$(ls -A | grep -vx -e rn -e oe.rail | tr '\\n' ' ')\""]))
+  let prog = shell (cat ["cd ", d, " && ./rn --out-prefix oe_r run oe.rail --out-prefix=x 2>&1; echo \"rc=$?;\"; rm -f oe_r"])
+  let ok = got == "11 11 11 11 11 11 11 11 left="
+  let okp = str_contains "\n--out-prefix=x\nrc=0;" prog
+  let _ = print (if ok then "  PASS: eight forms refused with the form shown, nothing written" else cat ["  FAIL: [", got, "]"])
+  let _ = print (if okp then "  PASS: after run <file> it reached the program" else cat ["  FAIL: run: ", prog])
+  ok && okp
+
+-- t420: a command that takes one file refuses a word after it with the usage (`a.rail b.rail`
+-- compiled a.rail and said nothing of b.rail); asm takes one more, its output; nothing is written.
+-- `run` and `infer` take more words, as before.
+driver_extra_words_refused sd =
+  let _ = print "  --- extra_words_refused ---"
+  let d = probe_dir sd "xw"
+  let _ = write_file (cat [d, "/xw.rail"]) "main = 0\n"
+  let got = shell (cat ["cd ", d, " && for f in 'xw.rail xtra' 'x86 xw.rail xtra' 'linux xw.rail xtra' 'types xw.rail xtra' 'parse-check xw.rail xtra' 'asm xw.rail xw_o.s xtra'; do HOME=", d, " perl -e 'alarm 10; exec @ARGV' -- ./rn --out-prefix xw_c $f > xw.out 2>&1; rc=$?; echo \"$rc$(grep -c '; not read: xtra$' xw.out)$(grep -c '^usage: rail_native ' xw.out)\"; done | tr '\\n' ' '; ./rn asm xw.rail xw_ok.s > xw.out 2>&1; echo \"asm2=$?\"; ./rn infer xw.rail xw.rail > xw.out 2>&1; echo \"infer=$?:$(grep -c '^=== TOTAL' xw.out)\"; rm -f xw.out xw_ok.s; echo \"left=$(ls -A | grep -vx -e rn -e xw.rail | tr '\\n' ' ')\""])
+  let ok = got == "111 111 111 111 111 111 asm2=0\ninfer=0:1\nleft=\n"
+  let _ = print (if ok then "  PASS: six forms refused with the usage, nothing written; asm with its output and infer of two files accepted" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t421: `self` on a compiler source that is refused exits 1 after the errors and writes nothing (an
+-- empty assembly was linked: "Compiled to assembly", then a segmentation fault, exit 139)
+driver_self_refused_source sd =
+  let _ = print "  --- self_refused_source ---"
+  let x = probe_dir sd "sr"
+  let _ = shell (cat ["mkdir -p ", x, "/tools"])
+  let _ = write_file (cat [x, "/tools/compile.rail"]) "sr_f a b = a\nmain = sr_f 1\n"
+  let got = shell (cat ["cd ", x, " && perl -e 'alarm 30; exec @ARGV' -- ./rn --out-prefix sr_bin self > sr.out 2>&1; echo \"rc=$?:$(grep -c 'arity error' sr.out):$(grep -c 'Compiled to assembly' sr.out)\"; rm -f sr.out; echo \"left=$(ls -A | grep -vx -e rn -e tools | tr '\\n' ' ')$(ls -A tools | grep -vx compile.rail | tr '\\n' ' ')\""])
+  let ok = got == "rc=1:1:0\nleft=\n"
+  let _ = print (if ok then "  PASS: refused after the errors, exit 1, nothing written" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t422: `run` of a program with no main (an empty file, a library) is refused, exit 1, with or
+-- without --out-prefix, nothing run or written (a binary with no entry was linked and died of a bus
+-- error); a compile and asm of the same file still succeed
+driver_run_no_main sd =
+  let _ = print "  --- run_no_main_refused ---"
+  let d = cat [sd, "/nm"]
+  let _ = shell (cat ["mkdir -p ", d])
+  let _ = write_file (cat [d, "/nm_empty.rail"]) ""
+  let _ = write_file (cat [d, "/nm_lib.rail"]) "nm_f x = x + 1\n"
+  let got = shell (cat ["r=$(pwd); cd ", d, " && for f in nm_empty nm_lib; do perl -e 'alarm 20; exec @ARGV' -- \"$r/rail_native\" --out-prefix run_$f run $f.rail > nm.out 2>&1; a=$?; perl -e 'alarm 20; exec @ARGV' -- \"$r/rail_native\" run $f.rail >> nm.out 2>&1; echo \"$f:$a:$?:$(grep -c \"^error: $f.rail defines no main, so there is nothing to run\" nm.out)\"; done | tr '\\n' ' '; \"$r/rail_native\" --out-prefix nm_c nm_lib.rail > nm.out 2>&1; echo \"compile=$?\"; \"$r/rail_native\" asm nm_lib.rail nm_c.s > nm.out 2>&1; echo \"asm=$?\"; rm -f nm.out nm_c nm_c.s; echo \"left=$(ls -A | grep -vx -e nm_empty.rail -e nm_lib.rail | tr '\\n' ' ')\""])
+  let ok = got == "nm_empty:1:1:2 nm_lib:1:1:2 compile=0\nasm=0\nleft=\n"
+  let _ = print (if ok then "  PASS: refused with the cause named, exit 1, nothing run or written; compile and asm accept it" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- each check walks every subtree: a match inside a list literal, the head of an application
 -- that is an expression, a guard (all skipped before 2026-09-23); and x86 refuses guards
 driver_checks_subtrees _ =
@@ -6363,13 +6731,6 @@ run_env name env src expected =
   let _ = print (if ok then "  PASS: same output" else cat ["  FAIL: ", out])
   ok
 
-driver_self_refuses_small_arena _ =
-  let _ = print "  --- driver_self_refuses_small_arena ---"
-  let line = trim (shell "RAIL_ARENA_MB=1000 ./rail_native self 2>&1 | head -1")
-  let rc_small = trim (shell "RAIL_ARENA_MB=1000 ./rail_native self >/dev/null 2>&1; echo $?")
-  let rc_bare = trim (shell "env -u RAIL_ARENA_MB ./rail_native self >/dev/null 2>&1; echo $?")
-  (str_sub line 0 20 == "self-compile refused") && rc_small == "2" && rc_bare == "2"
-
 run_test name src expected =
   let _ = print (cat ["  --- ", name, " ---"])
   -- Mark/reset per test: each compile_program allocates ~MBs that nothing
@@ -6491,16 +6852,21 @@ compile_file prefix path =
   if length asm == 0 then 1
   else build (src_stem path) prefix asm
 
--- The assembly of the file at path, "" when the program was refused.
+-- The assembly of the file at path, "" when the program was refused or cannot be read.
 compile_source path =
-  let src = read_file path
-  let _ = print (cat ["Compiling ", path, " (", show (length src), " chars)..."])
-  compile_program_with_file src path
+  let (src, ok) = read_source path
+  if ok == false then ""
+  else
+    let _ = print (cat ["Compiling ", path, " (", show (length src), " chars)..."])
+    compile_program_with_file src path
 
--- `rail infer`: the kind of every fn's result, per file, and the share codegen knows.
+-- `rail infer`: the kind of every fn's result, per file, and the share codegen knows. A file
+-- that cannot be read ends it with exit 1.
 infer_dump_files paths =
   let totals = infer_dump_walk paths 0 0
   let (n, k) = totals
+  if n < 0 then 1
+  else
   let pct = if n == 0 then 0 else (k * 100) / n
   let _ = print (cat ["=== TOTAL: ", show k, "/", show n, " (", show pct, "%) non-UNKNOWN ==="])
   if pct >= 80 then 0 else 1
@@ -6509,11 +6875,13 @@ infer_dump_walk paths n_acc k_acc =
   if length paths == 0 then (n_acc, k_acc)
   else
     let p = head paths
-    let (n, k) = infer_dump_one p
-    infer_dump_walk (tail paths) (n_acc + n) (k_acc + k)
+    let (src, ok) = read_source p
+    if ok == false then (0 - 1, 0)
+    else
+      let (n, k) = infer_dump_one p src
+      infer_dump_walk (tail paths) (n_acc + n) (k_acc + k)
 
-infer_dump_one path =
-  let src = read_file path
+infer_dump_one path src =
   let _ = print (cat ["--- ", path, " ---"])
   let decls = opt_decls (pprog_ast (tokenize src))
   let stats = infer_dump_kinds (hm_result_kinds decls) 0 0
@@ -6979,7 +7347,6 @@ run_tests _ =
   let s_flt = (if t183 then 1 else 0) + (if t184 then 1 else 0) + (if t257 then 1 else 0) + (if t258 then 1 else 0) + (if t259 then 1 else 0) + (if t260 then 1 else 0) + (if t261 then 1 else 0) + (if t262 then 1 else 0) + (if t263 then 1 else 0) + (if t264 then 1 else 0) + (if t265 then 1 else 0) + (if t266 then 1 else 0) + (if t267 then 1 else 0) + (if t268 then 1 else 0)
   let t185 = driver_run_returns_exit_code sd
   let t191 = runner_judges_evidence 0
-  let t205 = driver_self_refuses_small_arena 0
   let t217 = driver_types_infers 0
   let t218 = driver_types_errors 0
   -- t192: a large NEGATIVE folded constant as a comparison operand inside a
@@ -7172,7 +7539,7 @@ run_tests _ =
   -- list in its closure. Until 2026-10-19 the walk capped every frame at _rail_stack_top, which
   -- lies below the arena, so a fiber frame scanned nothing and the list was swept: rc=139.
   let t256 = run_stressed "fiber_frames_walked" "3" "build i n acc = if i >= n then acc else build (i + 1) n (cons (i, i * 2) acc)\nchurn i n = if i >= n then 0 else\n  let _ = cons (i, i) []\n  churn (i + 1) n\nsumt xs acc = if xs == [] then acc else\n  let (a, b) = head xs\n  sumt (tail xs) (acc + a + b)\ninner xs =\n  let _ = churn 0 3000\n  sumt xs 0\nwork x =\n  let xs = build 0 3000 []\n  let _ = churn 0 30000\n  let g = spawn (\\y -> inner xs)\n  let s = fiber_await g\n  s + sumt xs 0\nmain =\n  let f = spawn (\\x -> work 1)\n  let r = fiber_await f\n  let _ = print (show r)\n  0\n" "26991000\nrc=0"
-  let s_drv = (if t282 then 1 else 0) + (if t185 then 1 else 0) + (if t191 then 1 else 0) + (if t192 then 1 else 0) + (if t193 then 1 else 0) + (if t194 then 1 else 0) + (if t195 then 1 else 0) + (if t196 then 1 else 0) + (if t197 then 1 else 0) + (if t205 then 1 else 0) + (if t206 then 1 else 0) + (if t207 then 1 else 0) + (if t208 then 1 else 0) + (if t209 then 1 else 0) + (if t210 then 1 else 0) + (if t211 then 1 else 0) + (if t212 then 1 else 0) + (if t213 then 1 else 0) + (if t214 then 1 else 0) + (if t215 then 1 else 0) + (if t216 then 1 else 0) + (if t217 then 1 else 0) + (if t218 then 1 else 0) + (if t219 then 1 else 0) + (if t220 then 1 else 0) + (if t221 then 1 else 0) + (if t222 then 1 else 0) + (if t223 then 1 else 0) + (if t224 then 1 else 0) + (if t225 then 1 else 0) + (if t226 then 1 else 0) + (if t227 then 1 else 0) + (if t230 then 1 else 0) + (if t231 then 1 else 0) + (if t232 then 1 else 0) + (if t233 then 1 else 0) + (if t235 then 1 else 0) + (if t237 then 1 else 0) + (if t238 then 1 else 0) + (if t239 then 1 else 0) + (if t240 then 1 else 0) + (if t241 then 1 else 0) + (if t242 then 1 else 0) + (if t243 then 1 else 0) + (if t244 then 1 else 0) + (if t245 then 1 else 0) + (if t246 then 1 else 0) + (if t247 then 1 else 0) + (if t248 then 1 else 0) + (if t249 then 1 else 0) + (if t250 then 1 else 0) + (if t251 then 1 else 0) + (if t252 then 1 else 0) + (if t254 then 1 else 0) + (if t255 then 1 else 0) + (if t256 then 1 else 0) + (if t269 then 1 else 0) + (if t270 then 1 else 0) + (if t271 then 1 else 0) + (if t272 then 1 else 0) + (if t273 then 1 else 0)
+  let s_drv = (if t282 then 1 else 0) + (if t185 then 1 else 0) + (if t191 then 1 else 0) + (if t192 then 1 else 0) + (if t193 then 1 else 0) + (if t194 then 1 else 0) + (if t195 then 1 else 0) + (if t196 then 1 else 0) + (if t197 then 1 else 0) + (if t206 then 1 else 0) + (if t207 then 1 else 0) + (if t208 then 1 else 0) + (if t209 then 1 else 0) + (if t210 then 1 else 0) + (if t211 then 1 else 0) + (if t212 then 1 else 0) + (if t213 then 1 else 0) + (if t214 then 1 else 0) + (if t215 then 1 else 0) + (if t216 then 1 else 0) + (if t217 then 1 else 0) + (if t218 then 1 else 0) + (if t219 then 1 else 0) + (if t220 then 1 else 0) + (if t221 then 1 else 0) + (if t222 then 1 else 0) + (if t223 then 1 else 0) + (if t224 then 1 else 0) + (if t225 then 1 else 0) + (if t226 then 1 else 0) + (if t227 then 1 else 0) + (if t230 then 1 else 0) + (if t231 then 1 else 0) + (if t232 then 1 else 0) + (if t233 then 1 else 0) + (if t235 then 1 else 0) + (if t237 then 1 else 0) + (if t238 then 1 else 0) + (if t239 then 1 else 0) + (if t240 then 1 else 0) + (if t241 then 1 else 0) + (if t242 then 1 else 0) + (if t243 then 1 else 0) + (if t244 then 1 else 0) + (if t245 then 1 else 0) + (if t246 then 1 else 0) + (if t247 then 1 else 0) + (if t248 then 1 else 0) + (if t249 then 1 else 0) + (if t250 then 1 else 0) + (if t251 then 1 else 0) + (if t252 then 1 else 0) + (if t254 then 1 else 0) + (if t255 then 1 else 0) + (if t256 then 1 else 0) + (if t269 then 1 else 0) + (if t270 then 1 else 0) + (if t271 then 1 else 0) + (if t272 then 1 else 0) + (if t273 then 1 else 0)
   -- t278: float post-index loads and stores (`ldr d1, [x0], #8`) write back (2026-11-04). The
   -- immediate was dropped in silence and the word was the zero-offset load, so a loop read the
   -- same double each pass: 1.5 + 2.5 + 4.0 summed as 1.5 * 3 = 4 before the fix, 8 after.
@@ -7420,13 +7787,35 @@ run_tests _ =
   let t399 = driver_write_into_directory sd
   let t400 = driver_asm_in_place sd
   let t401 = driver_linux_unwritable sd
+  let t402 = driver_unknown_option sd
+  let t403 = driver_out_prefix_misplaced sd
+  let t404 = driver_run_words_untouched sd
+  let t405 = driver_source_unreadable sd
+  let t406 = driver_bare_import_missing sd
+  let t407 = driver_through_path sd
+  let t408 = driver_run_prefix_any sd
+  let t409 = driver_linux_libc_lookup sd
+  let t410 = driver_test_outside_root sd
+  let t411 = driver_x86_runtime_missing sd
+  let t412 = driver_import_as_missing sd
+  let t413 = driver_types_import_missing sd
+  let t414 = driver_self_beside_whole sd
+  let t415 = driver_prefix_dash sd
+  let t416 = driver_prefix_empty sd
+  let t417 = driver_through_symlink sd
+  let t418 = driver_link_only_on_miss sd
+  let t419 = driver_out_prefix_equals sd
+  let t420 = driver_extra_words_refused sd
+  let t421 = driver_self_refused_source sd
+  let t422 = driver_run_no_main sd
+  let s_def = (if t402 then 1 else 0) + (if t403 then 1 else 0) + (if t404 then 1 else 0) + (if t405 then 1 else 0) + (if t406 then 1 else 0) + (if t407 then 1 else 0) + (if t408 then 1 else 0) + (if t409 then 1 else 0) + (if t410 then 1 else 0) + (if t411 then 1 else 0) + (if t412 then 1 else 0) + (if t413 then 1 else 0) + (if t414 then 1 else 0) + (if t415 then 1 else 0) + (if t416 then 1 else 0) + (if t417 then 1 else 0) + (if t418 then 1 else 0) + (if t419 then 1 else 0) + (if t420 then 1 else 0) + (if t421 then 1 else 0) + (if t422 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/385 tests passed"]
+  let summary = cat [show total, "/405 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -7437,40 +7826,51 @@ run_tests _ =
 -- process through lk_link_file, the same path `build` takes for every file
 -- (Tier 3, step 6; until 2026-10-21 an arena under 5000 MB or the sentinel
 -- /tmp/.rail_force_as_ld selected an as/ld/codesign fallback instead). The
--- seed does not depend on the arena: measured 2026-10-21, the self-compile
--- reproduces the committed rail_native byte for byte at every RAIL_ARENA_MB
--- from 2000 to 8000. What the arena changes is time and peak memory (first
--- collection at the arena size): 48 s and 6.5 GB resident at 2000, 5.6 s
--- and 5.4 GB at 3000, 5.3 s and 6.4 GB at 6000, 7.1 GB at 5000 and 7000.
+-- seed does not depend on the arena: RAIL_ARENA_MB sets only where the first
+-- collection happens, and the arena grows in place past it. Until 2026-12-11 a
+-- self-compile refused below 2000 MB; that floor dated from 2026-09-10, when
+-- the arena could not grow and a full one fell into a first-fit scan of the
+-- free list, and both causes went (growth 2026-09-23, the next-fit rover
+-- 2026-10-29).
 --
--- Below this the compiler's own source no longer fits the arena's bump window:
--- allocation falls to the free-list scan and a self-compile that takes 18 s at
--- 2000 MB was still running at 240 s on the 1 GB default (measured 2026-09-10;
--- the daily attest audit had sat in one for 36 hours). A bare `self` refuses
--- and says what to run instead of spinning; the arena is sized at process
--- start, so it cannot grow itself here.
-rail_self_min_mb = 2000
-rail_link_arena_mb _ = str_to_int (getenv "RAIL_ARENA_MB")
-
--- The binary goes to `prefix` and its assembly to prefix.s, /tmp/rail_self and
+-- The source is tools/compile.rail under the current directory, else the one beside the compiler
+-- (self_beside). The binary goes to `prefix` and its assembly to prefix.s, /tmp/rail_self and
 -- /tmp/rail_self.s when no --out-prefix is given (2026-12-11; both names were fixed). The
--- linker reads a private copy of the assembly, so a second self-compile that replaces
--- prefix.s meanwhile cannot hand it another compiler's text.
+-- linker reads a private copy of the assembly, so a second self-compile that replaces prefix.s
+-- meanwhile cannot hand it another compiler's text.
 self_compile prefix =
   let out = if length prefix > 0 then prefix else "/tmp/rail_self"
-  let s_out = cat [out, ".s"]
-  let mb = rail_link_arena_mb 0
-  if mb < rail_self_min_mb then
-    let have = if mb == 0 then "unset (1 GB default)" else cat [show mb, " MB"]
-    let _ = print (cat ["self-compile refused: RAIL_ARENA_MB is ", have, "; the compiler's own source thrashes below ",
-                        show rail_self_min_mb, " MB and a bare self-compile spins for hours instead of finishing."])
-    let _ = print "  run:  RAIL_ARENA_MB=6000 ./rail_native self     (reproduces the committed seed; any value from 2000 up does)"
-    2
+  let here = read_file "tools/compile.rail"
+  if length here == 0 then self_beside out
+  else self_compile_src out here
+
+-- No tools/compile.rail here: the self-compile runs again from the compiler's own directory, so
+-- the source and every file it imports come from that one tree (2026-12-11; until then the
+-- source was read beside the compiler and its imports here first, a mix of two trees). The
+-- output path is made absolute for it; its words come back when it ends, with its exit status.
+-- A compiler whose directory is this one has nothing beside it to read. The binary run there is
+-- compiler_bin, or, when it names a directory that has no tools/compile.rail and is a symbolic
+-- link, the link's target (2026-12-11: until then the link's own name, run in the target's
+-- directory where it is not).
+self_beside out =
+  let src0 = cat [compiler_dir 0, "/tools/compile.rail"]
+  let a = head args
+  let follow = if str_contains "/" a then cat ["if [ -L \"$p\" ]; then ", link_follow_sh, "s=\"$(dirname \"$p\")/tools/compile.rail\"; [ -f \"$s\" ] && [ -r \"$s\" ] && echo \"$p\"; fi"] else ""
+  let bin = trim (shell (cat ["p=", shell_quote_arg (compiler_bin 0), "; s=", shell_quote_arg src0, "; [ -f \"$s\" ] && [ -r \"$s\" ] && echo \"$p\" && exit 0; ", follow]))
+  let dir = path_dir bin
+  if length bin == 0 || dir == "." then
+    let _ = print (cat ["self: cannot read tools/compile.rail (not in the current directory, nor at ", src0, ")"])
+    1
   else
+    let me = cat ["./", last_of (split "/" bin)]
+    let _ = print (cat ["self: no tools/compile.rail here; compiling ", dir, "/tools/compile.rail from ", dir])
+    run_report (split "\n" (shell (cat ["o=", shell_quote_arg out, "; case \"$o\" in /*) ;; *) o=\"$PWD/$o\";; esac; cd ", shell_quote_arg dir, " && ", shell_quote_arg me, " --out-prefix \"$o\" self 2>&1; printf '\\n__rail_rc:%d\\n' $?"])))
+
+self_compile_src out self_src =
+  let s_out = cat [out, ".s"]
   let _ = print "\n=== Self-compilation ==="
-  let self_src = read_file "tools/compile.rail"
-  let _ = print (cat ["  Source: ", show (length self_src), " chars"])
-  -- Compiling the compiler fills most of a 6000 MB arena; the in-process
+  let _ = print (cat ["  Source: tools/compile.rail, ", show (length self_src), " chars"])
+  -- Compiling the compiler fills most of the arena; the in-process
   -- linker that follows used to inherit that state and, once a few hundred
   -- MB more were allocated by the compile, fell to the free-list scan
   -- (minutes to hours) or died in it. The assembly is on disk before the
@@ -7483,9 +7883,14 @@ self_compile prefix =
   let s_priv = cat [sd, "/self.s"]
   let mk = arena_mark 0
   let self_asm = compile_program self_src
-  let w = if write_file s_priv self_asm != 0 then 1 else write_named s_out self_asm
+  -- a refused source stops here (until 2026-12-11 an empty assembly was written and linked, and
+  -- the linker died of a segmentation fault)
+  let w = if length self_asm == 0 then 2 else if write_file s_priv self_asm != 0 then 1 else write_named s_out self_asm
   let _ = arena_reset mk
-  if w != 0 then scratch_done sd 1
+  if w == 2 then
+    let _ = print "  self: the source was refused; nothing written"
+    scratch_done sd 1
+  else if w != 0 then scratch_done sd 1
   else
   let _ = print "  Compiled to assembly"
   let sz = lk_link_file_via (cat [sd, "/self.hex"]) s_priv out
@@ -7551,22 +7956,26 @@ join_args_quoted lst n =
 -- shell that runs it removes the directory when the program exits, also when that shell is
 -- sent HUP, INT or TERM (2026-12-11; it ran /tmp/rail_out, which every such caller shared).
 compile_and_run prefix path extra =
-  if length prefix > 0 then
-    let rc = compile_file prefix path
+  let asm = compile_source path
+  if length asm == 0 then 1
+  else if str_contains "\n_main:\n" asm == false then
+    -- a program with no main has no entry (until 2026-12-11 it was linked and run, and died of a
+    -- bus error); compiling one is still accepted, as the checks compile library files
+    let _ = print (cat ["error: ", path, " defines no main, so there is nothing to run (a file without main compiles; run needs one)"])
+    1
+  else if length prefix > 0 then
+    let rc = build (src_stem path) prefix asm
     if rc != 0 then rc
     else run_binary "" prefix extra
   else
-    let asm = compile_source path
-    if length asm == 0 then 1
+    let stem = src_stem path
+    let sd = scratch_dir stem
+    if length sd == 0 then scratch_refused 0
     else
-      let stem = src_stem path
-      let sd = scratch_dir stem
-      if length sd == 0 then scratch_refused 0
-      else
-        let bin = cat [sd, "/", stem]
-        let r = build_in sd stem bin asm
-        if r != 0 then scratch_done sd r
-        else run_binary sd bin extra
+      let bin = cat [sd, "/", stem]
+      let r = build_in sd stem bin asm
+      if r != 0 then scratch_done sd r
+      else run_binary sd bin extra
 
 -- The sentinel starts its own line whatever the program wrote last: until 2026-11-18 it
 -- was a bare echo, so output without a final newline (`printf oops`) glued the sentinel
@@ -7575,8 +7984,12 @@ compile_and_run prefix path extra =
 -- sentinel: when rail_native itself is killed (an alarm, a timeout) the shell outlives it,
 -- and the sentinel, written into a pipe nobody reads, kills the shell by SIGPIPE, which no
 -- trap sees. The EXIT trap is for HUP, INT and TERM sent to the shell while the program runs.
+-- The binary's path is quoted, and one with no directory is run as ./bin: until 2026-12-11 it was
+-- pasted bare, so `run --out-prefix P` with a space in P ran nothing (127), with a quote ended in a
+-- shell syntax error and exit 0, and with no slash was looked up on PATH (127).
 run_binary sd bin extra =
-  let base = if length extra > 0 then cat [bin, " ", extra] else bin
+  let qb = shell_quote_arg (if str_contains "/" bin then bin else cat ["./", bin])
+  let base = if length extra > 0 then cat [qb, " ", extra] else qb
   let line = if length sd == 0 then cat [base, " 2>&1; printf '\\n__rail_rc:%d\\n' $?"]
              else cat ["trap 'rm -rf ", sd, "' EXIT; trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM; ", base, " 2>&1; rc=$?; rm -rf ", sd, "; printf '\\n__rail_rc:%d\\n' $rc"]
   run_report (split "\n" (shell line))
@@ -7620,7 +8033,9 @@ drop_last xs =
 -- Used by grammar-walked sampling to verify-as-you-decode without paying
 -- the full compile pipeline cost (~145ms → ~30-50ms).
 dispatch_parse_check path =
-  let src = read_file path
+  let (src, ok) = read_source path
+  if ok == false then 1
+  else
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
   let decls = pprog_ast toks
@@ -7635,6 +8050,14 @@ dispatch_parse_check path =
 -- 2026-12-11 the intermediates were fixed /tmp/rail_linux* names and the result was 0 whatever
 -- happened).
 build_linux sd stem out asm_text =
+  -- linux_libc.s: tools/ here, tools/ beside the compiler, then ~/tools (until 2026-12-11 a path
+  -- naming one home layout stood in for the second, and when none had it the word MISSING went
+  -- to cat as a file name)
+  let libc_path = tools_file "linux_libc.s"
+  if length libc_path == 0 then
+    let _ = print (cat ["  linux: cannot find linux_libc.s (looked in tools/ here, in ", compiler_dir 0, "/tools/ and in ~/tools/); nothing written"])
+    1
+  else
   let p = cat [sd, "/", stem]
   let macos = cat [p, ".macos.s"]
   let code = cat [p, ".code.s"]
@@ -7673,12 +8096,10 @@ build_linux sd stem out asm_text =
   let bss = "\n.bss\n.p2align 3\n_rail_heap:\n    .space 1073741824\n"
   let _ = write_file (cat [p, ".start.s"]) start_wrapper
   let _ = write_file (cat [p, ".bss.s"]) bss
-  -- Find linux_libc.s (in cwd/tools/ or alongside binary)
-  let libc_path = trim (shell "ls tools/linux_libc.s 2>/dev/null || ls ~/tools/linux_libc.s 2>/dev/null || ls ~/projects/rail/tools/linux_libc.s 2>/dev/null || echo MISSING")
-  -- On native Linux, include data section fallback (compiler may not emit its own)
-  let data_path = if uname_check == "Linux" then
-    trim (shell "ls tools/linux_data.s 2>/dev/null || ls ~/tools/linux_data.s 2>/dev/null || echo ''")
-  else ""
+  -- On native Linux, include data section fallback (compiler may not emit its own), found where
+  -- linux_libc.s is
+  let data_found = if uname_check == "Linux" then tools_file "linux_data.s" else ""
+  let data_path = if length data_found == 0 then "" else shell_quote_arg data_found
   -- Strip Mac-emitted runtime stubs that collide with linux_libc.s.
   -- Mac codegen inlines _strlen/_strcmp/... (C stdlib shapes) AND Rail-
   -- internal helpers (_rail_print, _rail_print_float, _rail_shell,
@@ -7704,7 +8125,7 @@ build_linux sd stem out asm_text =
   -- following data items (_fmt_int / _rail_argc / etc.) silently end up
   -- in .text (read-only). Result on ELF: SIGSEGV at _main+4 storing argc.
   let _ = shell (cat ["awk 'BEGIN{skip=0} /^_(strlen|strcmp|strcpy|strcat|atoi|strstr|read|free|fopen|fwrite|fread|fclose|fseek|ftell|fflush|malloc|setjmp|longjmp|write|printf|snprintf|open|close|ioctl|rail_arena_init|rail_print|rail_print_float|rail_shell|rail_malloc_chain_drain|rail_float_arr_to_f32_file|rail_float_arr_from_f32_file|rail_sig_init|rail_sig_handler|rail_exit_check):$/{skip=1;next} skip && (/^_[a-z]/ || /^\\.(text|data|bss|section)/){skip=0} !skip' ", code, " > ", strip, " && mv ", strip, " ", code])
-  let _ = shell (cat ["cat ", code, " ", p, ".start.s ", libc_path, " ", data_path, " ", p, ".bss.s > ", elf_s])
+  let _ = shell (cat ["cat ", code, " ", p, ".start.s ", shell_quote_arg libc_path, " ", data_path, " ", p, ".bss.s > ", elf_s])
   -- Detect if running on Linux (native) or macOS (cross)
   let uname = trim (shell "uname -s 2>/dev/null")
   -- macOS Homebrew installs aarch64-elf-binutils at /opt/homebrew/bin.
@@ -7742,6 +8163,13 @@ build_linux sd stem out asm_text =
   else
     let _ = print (cat ["  ld: FAILED, ", out, " not written (assembly kept at ", elf_s, ")\n", tool_output ld_out])
     2
+
+-- A file of the compiler's tools/ directory (linux_libc.s, linux_data.s): tools/ under the current
+-- directory, tools/ beside the compiler (or beside a link's target), then ~/tools (a Linux host's
+-- layout); "" when none has it.
+tools_file name =
+  let beside = shell_quote_arg (cat [compiler_dir 0, "/tools/", name])
+  trim (shell (cat ["for f in 'tools/", name, "' ", beside, "; do [ -f \"$f\" ] && echo \"$f\" && exit 0; done; ", link_target_try (cat ["tools/", name]), "f=\"$HOME/tools/", name, "\"; [ -f \"$f\" ] && echo \"$f\" && exit 0; echo"]))
 
 -- The shell line that links (ld_cmd, then ld_args after the output) to a name mktemp makes
 -- beside out and renames it over out. Its last line says what happened: ld_ok=1; out was
@@ -7838,7 +8266,9 @@ esc_json_acc cs acc =
 -- follows the build (2026-12-11; it was 0 and "Binary:" was printed whatever happened).
 compile_linux prefix path =
   let out = if length prefix > 0 then prefix else "/tmp/rail_linux"
-  let src = read_file path
+  let (src, ok) = read_source path
+  if ok == false then 1
+  else
   let _ = print (cat ["Cross-compiling ", path, " for Linux ARM64..."])
   let asm = compile_program src
   if length asm == 0 then 1
@@ -8923,20 +9353,27 @@ x86_compile_funcs decls ar lc =
     let (rest, lc2) = x86_compile_funcs (tail decls) ar lc1
     (cat [fasm, rest], lc2)
 
-x86_compile_checked_x86 decls =
+x86_compile_checked_x86 decls rt =
   let td = opt_decls (ctor_values decls)
   let ar = get_arities td
   let siblings = build_ctor_siblings td
   let _ = check_exhaustiveness td siblings
   let hdr = ".intel_syntax noprefix\n.text\n.global main\n.global _main\n\n"
   let (funcs, _) = x86_compile_funcs (dyn_erase_decls td) ar 0
-  -- Find x86_rt.s: try CWD/tools/ first, then binary dir/tools/
-  let rt_cwd = read_file "tools/x86_rt.s"
-  let rt = if length rt_cwd > 0 then rt_cwd
-    else
-      let bindir = trim (shell (cat ["dirname '", head args, "'"]))
-      read_file (cat [bindir, "/tools/x86_rt.s"])
   cat [hdr, funcs, "\n", rt]
+
+-- The text of x86_rt.s, the runtime every x86 program carries: tools/ here, then tools/ beside
+-- the compiler, then beside a link's target (a shell call only when both missed); "" when none
+-- has it (until 2026-12-11 the assembly was then written without it, and the build said as: OK
+-- and exited 0).
+x86_runtime _ =
+  let here = read_file "tools/x86_rt.s"
+  if length here > 0 then here
+  else
+    let beside = read_file (cat [compiler_dir 0, "/tools/x86_rt.s"])
+    let t = link_target_try "tools/x86_rt.s"
+    if length beside > 0 || length t == 0 then beside
+    else read_file (trim (shell (cat [t, "echo"])))
 
 -- The assembly goes to prefix.s, and the binary to prefix when a cross assembler and linker are
 -- here; /tmp/rail_x86.s and /tmp/rail_x86 when no --out-prefix is given (2026-12-11; both names
@@ -8944,7 +9381,9 @@ x86_compile_checked_x86 decls =
 compile_x86 prefix path =
   let out = if length prefix > 0 then prefix else "/tmp/rail_x86"
   let s_out = cat [out, ".s"]
-  let src = read_file path
+  let (src, ok) = read_source path
+  if ok == false then 1
+  else
   let _ = print (cat ["Compiling ", path, " → x86_64 (", show (length src), " chars)..."])
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
@@ -8958,7 +9397,12 @@ compile_x86 prefix path =
     let _ = print (cat [show nerrs, " error(s) found"])
     1
   else
-    let asm0 = x86_compile_checked_x86 decls
+    let rt = x86_runtime 0
+    if length rt == 0 then
+      let _ = print (cat ["  x86: cannot find x86_rt.s (looked in tools/ here and in ", compiler_dir 0, "/tools/); nothing written"])
+      1
+    else
+    let asm0 = x86_compile_checked_x86 decls rt
     let marked = x86_undefined_idents (filter (\l -> str_contains "call _RAIL_UNDEFINED_IDENT_" l || str_contains "jmp _RAIL_UNDEFINED_IDENT_" l) (split "\n" asm0)) []
     let nundef = x86_report_undefined asm0 marked path
     let asm = x86_resolve_runtime asm0 marked
@@ -9012,21 +9456,102 @@ compile_x86 prefix path =
 -- Returns (prefix, args-with-flag-stripped), prefix "" when none was given: each command then
 -- writes its documented name (/tmp/rail_out for a compile, /tmp/rail_self and .s for `self`,
 -- /tmp/rail_x86.s for `x86`, /tmp/rail_linux for `linux`, /tmp/rail_out.s for `asm`), and
--- `run` builds in a directory of its own. Every command that writes a product honors it.
+-- `run` builds in a directory of its own. Every command that writes a product honors it. A path
+-- that starts with '-' is handed on as ./-path, so no tool it reaches reads it as an option
+-- (until 2026-12-11 mktemp did, and the write failed).
 parse_out_prefix a =
   if length a >= 3 && head (tail a) == "--out-prefix" then
-    let p = head (tail (tail a))
+    let p0 = head (tail (tail a))
+    let p = if str_starts_with "-" p0 then cat ["./", p0] else p0
     let rest = cons (head a) (tail (tail (tail a)))
     (p, rest)
   else
     ("", a)
 
+-- Every command main dispatches, once; `--help`, `-h` and `help` print it, and an unknown option
+-- prints it after the error.
+rail_usage = "usage: rail_native [--out-prefix P] <command> ...\n  <file.rail>               compile to /tmp/rail_out, or to P\n  run <file.rail> [args]    compile and run; the words after the file are the program's\n  self                      compile the compiler (tools/compile.rail) to /tmp/rail_self, or to P\n  test                      run the suite, from the repository root\n  quick                     run a fifteen-case smoke suite\n  asm <file.rail> [out.s]   write the ARM64 assembly to out.s, P.s or /tmp/rail_out.s\n  x86 <file.rail>           write x86-64 Linux assembly to P.s or /tmp/rail_x86.s\n  linux <file.rail>         cross-compile for Linux ARM64 to P or /tmp/rail_linux\n  types <file.rail>         print every function's type and the type errors\n  infer <file.rail> ...     print the representation of every function's result\n  parse-check <file.rail>   parse only\n  deploy <file.rail> <host> cross-compile for Linux ARM64, copy to host and run there\n  get <package>             install a package (a stdlib name or github.com/user/repo)\n  pkg                       install the dependencies rail.toml names\n  packages                  list the installed packages\n  generate \"description\"    ask a local model for a program\n  help, --help, -h          print this\nWith no command: run the suite, then self-compile. --out-prefix P comes before the command."
+
+-- The invocation main does not understand, refused before anything runs (2026-12-11; until then
+-- an unknown --flag was compiled as a source file that does not exist and the compile exited 0,
+-- --out-prefix anywhere but first was read as a file name or dropped, and an empty one read as
+-- none, so the build went to the shared default name). -1 when main may go on; otherwise the
+-- exit status, the message said. The words after `run <file>` are the program's and are not
+-- read, nor are `generate`'s. `--out-prefix=P` is refused wherever `--out-prefix` is read or
+-- refused (it was an unknown option before the command by accident, and after it was ignored or
+-- taken for asm's output); a command that takes one file refuses a word after it (it was ignored).
+argv_refused a0 =
+  let w = tail a0
+  if w == [] then 0 - 1
+  else if out_prefix_eq (head w) then out_prefix_eq_form 0
+  else if head w == "--out-prefix" then
+    if length w < 3 then out_prefix_form "--out-prefix needs a path and then a command"
+    else if length (head (tail w)) == 0 then out_prefix_form "--out-prefix needs a path, and it was given an empty word"
+    else argv_refused_cmd (tail (tail w))
+  else argv_refused_cmd w
+
+argv_refused_cmd w =
+  let cmd = head w
+  if cmd == "--help" || cmd == "-h" || cmd == "help" then
+    let _ = print rail_usage
+    0
+  else if cmd == "--out-prefix" then out_prefix_form "--out-prefix comes once, before the command"
+  else if out_prefix_eq cmd then out_prefix_eq_form 0
+  else if str_starts_with "-" cmd then
+    let _ = print (cat ["error: unknown option ", cmd])
+    let _ = print rail_usage
+    1
+  else if cmd == "generate" then 0 - 1
+  else if cmd == "run" then
+    if length w >= 2 && head (tail w) == "--out-prefix" then out_prefix_form "--out-prefix comes before the command"
+    else if length w >= 2 && out_prefix_eq (head (tail w)) then out_prefix_eq_form 0
+    else 0 - 1
+  else if str_in "--out-prefix" (tail w) then out_prefix_form "--out-prefix comes before the command"
+  else if length (filter out_prefix_eq (tail w)) > 0 then out_prefix_eq_form 0
+  else extra_words_refused cmd w
+
+out_prefix_form what =
+  let _ = print (cat ["error: ", what, ": rail_native --out-prefix P <command> ..."])
+  1
+
+-- `--out-prefix=P`, a spelling the driver does not read
+out_prefix_eq w = str_starts_with "--out-prefix=" w
+out_prefix_eq_form _ = out_prefix_form "--out-prefix=P is not read; the path is the next word, and both come before the command"
+
+-- A command that takes exactly one file (a compile, x86, linux, types, parse-check; asm one more,
+-- its output) refuses a word after it with the usage (2026-12-11; `rail_native a.rail b.rail`
+-- compiled a.rail and said nothing of b.rail). -1 when the count is right or the command takes
+-- any number (run, infer, generate, get, pkg, deploy and the commands that take no file).
+extra_words_refused cmd w =
+  let most = if str_in cmd ["x86", "linux", "types", "parse-check"] then 2
+             else if cmd == "asm" then 3
+             else if str_in cmd ["test", "quick", "self", "run", "infer", "get", "pkg", "packages", "deploy"] then 0
+             else 1
+  if most == 0 || length w <= most then 0 - 1
+  else
+    let what = if most == 1 then "a compile takes one source file" else if most == 3 then "asm takes one source file and at most an output" else cat [cmd, " takes one source file"]
+    let _ = print (cat ["error: ", what, "; not read: ", join " " (argv_drop w most)])
+    let _ = print rail_usage
+    1
+argv_drop xs n = if n <= 0 || xs == [] then xs else argv_drop (tail xs) (n - 1)
+
+-- The suite runs ./rail_native and reads tools/ and stdlib/ under the current directory; started
+-- anywhere else it says so instead of failing test by test (2026-12-11).
+suite_at_root _ =
+  if trim (shell "[ -x ./rail_native ] && [ -f tools/compile.rail ] && echo ok") == "ok" then run_tests 0
+  else
+    let _ = print "error: run the suite from the repository root (it runs ./rail_native and reads tools/compile.rail there)"
+    1
+
 main =
   let a0 = args
+  let refused = argv_refused a0
+  if refused >= 0 then refused
+  else
   let (prefix, a) = parse_out_prefix a0
   if length a >= 2 then
     let cmd = head (tail a)
-    if cmd == "test" then run_tests 0
+    if cmd == "test" then suite_at_root 0
     else if cmd == "quick" then run_tests_quick 0
     else if cmd == "self" then self_compile prefix
     else if cmd == "generate" then
@@ -9064,7 +9589,10 @@ main =
       else let _ = print "Usage: rail asm <file.rail> [out.s]"
       1
     else if cmd == "types" then
-      if length a >= 3 then types_file (head (tail (tail a)))
+      if length a >= 3 then
+        let p = head (tail (tail a))
+        let (src, ok) = read_source p
+        if ok then types_src p src else 1
       else let _ = print "Usage: rail types <file.rail>"
       1
     else if cmd == "infer" then
@@ -9081,7 +9609,8 @@ main =
 dispatch_asm prefix rest =
   let path = head rest
   let out = if length rest >= 2 then head (tail rest) else if length prefix > 0 then cat [prefix, ".s"] else "/tmp/rail_out.s"
-  let asm = compile_program_with_file (read_file path) path
+  let (src, ok) = read_source path
+  let asm = if ok then compile_program_with_file src path else ""
   if length asm == 0 then 1
   else if write_named out asm != 0 then 1
   else let _ = print (cat ["  asm: ", out]) in 0
@@ -9093,9 +9622,9 @@ dispatch_deploy prefix a =
     let path = head (tail (tail a))
     let host = head (tail (tail (tail a)))
     let _ = print (cat ["=== Deploy ", path, " → ", host, " ==="])
-    let src = read_file path
-    let _ = print "  Cross-compiling for Linux ARM64..."
-    let asm = compile_program src
+    let (src, ok) = read_source path
+    let _ = if ok then print "  Cross-compiling for Linux ARM64..." else 0
+    let asm = if ok then compile_program src else ""
     let stem = src_stem path
     let sd = if length asm == 0 then "" else scratch_dir stem
     if length sd == 0 then 1

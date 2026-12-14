@@ -28,8 +28,8 @@ Rebuilds the committed seed (`rail_native`) from *this checkout's* source using
 Rail's own pure-Rail toolchain (its AArch64 assembler, Mach-O linker and ad-hoc
 signer, with **no external `as`, `ld` or `codesign`**), then confirms the rebuilt
 binary is byte-for-byte identical to the committed one. A match proves the binary
-you run is exactly what the source you read produces. Apple Silicon macOS; the seed
-is the same at any `RAIL_ARENA_MB` from 2000 up (6000 is the default, CI uses 3000).
+you run is exactly what the source you read produces. Apple Silicon macOS; no environment
+variable is needed.
 
 ## 2. The tests pass, and the runner reports its own count
 
@@ -47,7 +47,7 @@ Mac: since 2026-10-21 nothing in the suite needs a GPU.
 ## 3. The self-compile reaches a byte-identical fixed point
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self   # silent = identical
+./rail_native self && cmp rail_native /tmp/rail_self   # silent = identical
 ```
 
 The compiler's own source is its regression suite. CI does this twice: the seed from source,

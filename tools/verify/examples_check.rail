@@ -10,10 +10,9 @@
 -- Every finding is printed; the last line is PASS or FAIL. Exit 0 iff PASS.
 -- Run from the repo root:  ./rail_native run tools/verify/examples_check.rail
 -- To accept a new or changed output, write the file by hand after reading it; nothing here
--- regenerates expectations. Each example is compiled at RAIL_ARENA_MB=3000, which no longer
--- matters (a program that imports the TLS stack, examples/life_beacon.rail, compiles in 2 s at
--- the default arena since the allocator's next-fit of 2026-10-29; the same morning it took
--- minutes) and costs nothing; `shell` passes no environment through, so it is in the command.
+-- regenerates expectations. Each example is compiled at the default arena (until 2026-12-11 at
+-- RAIL_ARENA_MB=3000, a setting from before the allocator's next-fit of 2026-10-29 that no longer
+-- changed anything).
 
 import "stdlib/string.rail"
 import "stdlib/stat.rail"
@@ -52,7 +51,7 @@ check_example path =
 
 -- the compiler must refuse the program and say `want`
 check_refused path bin want =
-  let out = shell (cat ["RAIL_ARENA_MB=3000 ./rail_native --out-prefix ", bin, " ", path, " 2>&1; echo \"EXIT $?\""])
+  let out = shell (cat ["./rail_native --out-prefix ", bin, " ", path, " 2>&1; echo \"EXIT $?\""])
   let (body, last) = split_last out
   if last == "EXIT 0" then
     let _ = print (cat ["  FAIL ", path, ": compiled, but its expected file says the compiler must refuse it"])
@@ -66,7 +65,7 @@ check_refused path bin want =
 
 -- the program must compile, exit 0 and print exactly `expected`
 check_runs path bin args expected =
-  let built = shell (cat ["RAIL_ARENA_MB=3000 ./rail_native --out-prefix ", bin, " ", path, " >/dev/null 2>&1; echo \"EXIT $?\""])
+  let built = shell (cat ["./rail_native --out-prefix ", bin, " ", path, " >/dev/null 2>&1; echo \"EXIT $?\""])
   if rstrip_nl built != "EXIT 0" then
     let _ = print (cat ["  FAIL ", path, ": did not compile"])
     1

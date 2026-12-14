@@ -118,13 +118,16 @@ an M4 Pro.
 Rail compiles itself. To verify:
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 cmp rail_native /tmp/rail_self          # silent: the committed seed is what its source builds
 ```
 
 This compiles `tools/compile.rail` (the compiler source) into `/tmp/rail_self`, byte-identical
-to `rail_native` itself. `RAIL_ARENA_MB` sets where the first collection happens; the compiler's
-own source needs at least 2000, and the output is the same at any value from there up.
+to `rail_native` itself. No setting is needed. `RAIL_ARENA_MB` (every compiled program reads
+it, the compiler included) sets where the first collection happens, 1 GB by default; the arena
+grows past it, so it is only a trade of memory for time, and the output is the same bytes at any
+value. Measured 2026-12-11 on a 24 GB Mac, the self-compile took 9.9 s with a 7.4 GB peak
+footprint unset, 9.4 s and 9.1 GB at 3000, 8.7 s and 9.2 GB at 6000.
 
 ## Rebuilding from Source
 
@@ -132,13 +135,13 @@ If you modify the compiler (`tools/compile.rail`):
 
 ```bash
 # Step 1: compile with the old binary
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 
 # Step 2: install the new binary
 cp /tmp/rail_self ./rail_native
 
 # Step 3: compile with the new binary
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 
 # Step 4: verify the fixed point (silent when identical)
 cmp rail_native /tmp/rail_self

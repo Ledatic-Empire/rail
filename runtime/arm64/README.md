@@ -48,7 +48,7 @@ seed built from the strings. A new file may use any form; `//@ literal` is the s
 1. Edit the `.s` file.
 2. `./rail_native run tools/gen_runtime.rail`
 3. Bootstrap two cycles and a third for the fixed point (`docs/COMPILER_BOOTSTRAP.md`):
-   `RAIL_ARENA_MB=6000 ./rail_native self`, install, again, then `cmp`.
+   `./rail_native self`, install, again, then `cmp`.
 
 A new file also needs its name in `rt_units` (`tools/gen_runtime.rail`, declaration order) and
 `rt_<name>` in `runtime_asm` (`tools/compile.rail`, emit order). A `.s` file here that is not

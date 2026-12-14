@@ -43,7 +43,7 @@ json.dump(a, open(sys.argv[2], "w"), indent=2)
 PY
 
 rail_verify() {  # <input> <attestation> <want: ok|BAD> [pubkey] -> 0 iff the verdict line AND the exit status agree with want
-  RAIL_ARENA_MB="${RAIL_ARENA_MB:-2000}" ./rail_native --out-prefix "$tmp/rv" run tools/attest/verify.rail "$1" "$2" "${4:-$pub}" > "$tmp/rv.log" 2>&1; rc=$?
+  ./rail_native --out-prefix "$tmp/rv" run tools/attest/verify.rail "$1" "$2" "${4:-$pub}" > "$tmp/rv.log" 2>&1; rc=$?
   v=$(grep -E '^(ok|BAD)' "$tmp/rv.log" | tail -1)
   case "$3" in
     ok)  [ "$rc" = 0 ] && [ "${v#ok}" != "$v" ];;
@@ -132,7 +132,7 @@ i = good.index('"witness"')
 open(d + "/dup_witness.json", "w").write(good[:i] + '"witness": {"version": 1}, ' + good[i:])
 PY
 rail_verify2() {  # <attestation> <want: ok|BAD> <want exit> <ed pubkey> <pq pubkey>
-  RAIL_ARENA_MB="${RAIL_ARENA_MB:-2000}" ./rail_native --out-prefix "$tmp/rv" run tools/attest/verify.rail "$v2/art.txt" "$1" "$4" "$5" > "$tmp/rv.log" 2>&1; rc=$?
+  ./rail_native --out-prefix "$tmp/rv" run tools/attest/verify.rail "$v2/art.txt" "$1" "$4" "$5" > "$tmp/rv.log" 2>&1; rc=$?
   v=$(grep -E '^(ok|BAD)' "$tmp/rv.log" | tail -1)
   [ "$rc" = "$3" ] && case "$2" in ok) [ "${v#ok}" != "$v" ];; BAD) [ "${v#BAD}" != "$v" ];; esac
 }

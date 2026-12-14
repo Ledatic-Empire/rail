@@ -5,6 +5,113 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **Defaults that just work** (2026-12-11). Tests t402 to t422; t205 is retired; 405/405. A bare
+  `./rail_native self` compiles the compiler with no setting; the compiler finds its own files
+  from any directory; the driver refuses what it does not understand and names the fix.
+  - **Root cause.** `self_compile` (`tools/compile.rail`) refused below `RAIL_ARENA_MB=2000`
+    (`rail_self_min_mb`, `rail_link_arena_mb`, t205), a floor added 2026-09-10 when the arena
+    could not grow and a full one fell into a first-fit free-list scan; the arena has grown in
+    place since 2026-09-23 and the scan is next-fit since 2026-10-29, and every doc and script
+    copied the floor. "Beside the compiler" was `dirname argv[0]` at each site
+    (`resolve_quoted_import`, `resolve_bare_import`, `x86_compile_checked_x86`), which is the
+    current directory for a compiler started through PATH; `self_compile` read
+    `tools/compile.rail` from the current directory only; `build_linux` looked for
+    `linux_libc.s` in `tools/`, `~/tools` and a path naming one home layout, and handed the
+    word MISSING to `cat`. `parse_out_prefix` read `--out-prefix` in the first slot only, and
+    `main` compiled any other word as a source: `--version` compiled a file that does not exist
+    and exited 0, a source that cannot be read compiled as an empty program, `run --out-prefix P
+    f.rail` read `--out-prefix` as the file. A bare import found nowhere printed a line and the
+    compile went on (`pprog_at`). `run_binary` pasted the binary's path bare into its shell line:
+    `run --out-prefix P` exited 127 for a P with a space or no slash, and 0 after a shell syntax
+    error for a P with a quote. `x86_compile_checked_x86` appended an empty runtime when neither
+    place had `x86_rt.s`, and the build said `as: OK` and exited 0. Each measured on the base seed
+    before the change. The review of this change found five more, each reproduced: the not-found
+    branch of `pprog_at` left an import's `as M` to be parsed as a declaration (a second, false
+    error; `rail types` listed a function named `as`); `types_src` (`tools/types.rail`) drops the
+    parse's errors, so a missing import, now one of them, passed `rail types` with no word;
+    `self` read `compile.rail` beside the compiler and `resolve_quoted_import` took its imports
+    from the current directory first, a mix of two trees; an `--out-prefix` that starts with `-`
+    reached `mktemp` as an option (`write_named`, `stdlib/macho.rail`); an empty one read as
+    none (`argv_refused` counted words), so the build went to the shared default name. A second
+    review found six more, each measured on the seed before it: `compiler_dir` took a symbolic
+    link's own directory, so through a link on PATH both stdlib imports were "cannot open
+    import"; `--out-prefix=P` was refused before the command only as an unknown option, and after
+    it was ignored or taken for asm's output path; a word after the source of a one-file command
+    was ignored (`rail_native a.rail b.rail` compiled a.rail); `self_compile_src` linked the empty
+    assembly of a refused source after "Compiled to assembly" and the linker died (exit 139);
+    `run` of a file with no main linked a binary with no entry, which died of a bus error (exit
+    138); and a source on a pipe arrives cut short, where this entry said a pipe is read once.
+  - **Now.** The refusal, its comment and `foreign getenv` are gone. `compiler_dir` is the one
+    place the compiler's directory is derived: argv[0]'s, else the directory `command -v` finds
+    argv[0] in (one shell call, only then). `self` reads its source here, else beside the
+    compiler (below), else says which path it could not read and exits 1; `tools_file` finds
+    `linux_libc.s` (and on Linux `linux_data.s`) in `tools/` here, beside the compiler, then
+    `~/tools`, and a missing one names the places searched and fails before anything is written;
+    `test` outside the repository root says so and exits 1. `argv_refused` refuses an unknown
+    option with the usage (`rail_usage`, which `--help`, `-h` and `help` print, exit 0) and an
+    `--out-prefix` with no path, with no command after it, or anywhere but first, showing the
+    form; the words after `run <file>` are the program's and are not read, nor are `generate`'s.
+    `read_source` reads the source of every command that takes one (compile, `run`, `asm`, `x86`,
+    `linux`, `types`, `infer`, `parse-check`, `deploy`): one it cannot read is `error: cannot read
+    <path>`, exit 1, nothing written; an empty file still reads as empty. A source on a pipe
+    arrives cut short (`read_file`; 29 of 54,830 bytes through `cat f | rail_native run
+    /dev/stdin`); a redirect is read whole. A bare import found nowhere is a compile error naming
+    the module and the places searched, and an import found nowhere skips its `as Name` as a
+    found one does (`import_after_as`).
+    `rail types` prints what the parse refused (that import, any parse error) at file:line:col
+    and exits 1, where it said nothing and exited 0. `x86_runtime` finds `x86_rt.s` in `tools/`
+    here or beside the compiler; found nowhere, `x86` says where it looked, exits 1 and writes
+    nothing. With no `tools/compile.rail` here, `self` runs itself again from the compiler's
+    directory (`self_beside`: the output path made absolute, the child's words and exit status
+    handed back), so the source and its imports come from one tree. `compiler_bin` is the
+    compiler's path (argv[0] when it names a directory, else what `command -v` finds, its links
+    followed in that shell call) and `compiler_dir` its directory; a lookup that misses beside an
+    argv[0] that names a directory tries beside the link's target inside its own shell call
+    (`link_target_try`), so a compiler that is no link, or whose files are beside the link, makes
+    no extra shell call, and `self_beside` runs the target. `--out-prefix=P` is refused with the
+    form wherever `--out-prefix` is read; `extra_words_refused` refuses a word after the source of
+    a compile, `x86`, `linux`, `types` and `parse-check` (after the output of `asm`) with the
+    usage. `self` stops after a refused source's errors, exit 1, nothing written. `run` of a
+    program with no `main` says so and exits 1; a compile and `asm` still accept one. The suite's
+    `probe_dir` makes a hard link, so a probe's compiler keeps a directory with no `tools/`.
+    `run_binary` quotes the path and runs a path with no directory as `./P`; `parse_out_prefix`
+    hands on a path that starts with `-` with `./` in front, and an empty `--out-prefix` is
+    refused with the form. No script in
+    the tree refuses below a floor or sets the arena for a self-compile, the suite, `verify.rail`,
+    `gen_status`, the examples, the stdlib modules or `ddc_int.py`; the suite's small-arena tests
+    keep theirs (the arena is what they test). CI's self-compile runs with the variable unset.
+  - **Measured** (this seed, a 24 GB Mac, `/usr/bin/time -l`): `self` 10.3 s and 7.4 GB peak
+    footprint unset, 9.8 s and 9.2 GB at 3000, 9.1 s and 9.3 GB at 6000, all three byte-identical
+    to the seed; a program importing the TLS stack compiles in 3.5 s with a 3.9 GB peak at the
+    default (quoted as 1.9 s and 2.73 GB until now). `self` started through PATH from a directory
+    whose `tools/ast.rail` does not parse writes the seed byte for byte (it compiled that file in
+    and crashed). Every example, `repl`, `verify`, `gen_status` and `tour_check` link to the same
+    bytes as with the base seed, and an x86 assembly is the same text (a driver-only change).
+  - **Considered.** Keeping a floor and having `self` meet it itself (growing the arena through
+    the runtime's internal grow label, or re-running itself with the variable set) keeps the
+    0.5 to 1.2 s the larger arenas save, at about 1.8 GB more peak, but keeps code whose reason is
+    gone and leans on a label that is not an interface. Removing the refusal and keeping the
+    runtime default was chosen: the default measured the lowest peak. For a `self` started
+    elsewhere, threading a root directory through `pprog_at` and `resolve_quoted_import` keeps one
+    process and streams its lines, but touches the parser every compile goes through and covers
+    the imports only; running again from the compiler's directory makes the run the one started
+    there, by construction. For a path that starts with `-`, mending each `mktemp` line instead
+    touches `stdlib/macho.rail`, which programs import. For a link, resolving argv[0] up front is
+    simpler but adds a shell call to every compile started by a path; the fallback runs in the
+    lookup's own shell call, after a miss.
+  - **Not claimed.** CI's self-compile at the default arena is not run here (GitHub's runner is
+    not this machine): this change's own CI run is its test. A failed arena reservation still
+    exits 1 with no message (a runtime assembly change: every binary's bytes would move; it waits
+    for the next runtime change). The Linux ARM64 target keeps its fixed 1 GB heap (no Linux host
+    here to measure on). A bare `./rail_native` with no arguments still runs the suite and then
+    self-compiles. `generate` and its cache file are untouched. Older seeds in other clones still
+    refuse a bare `self`. A piped source is still cut short (`read_file` is unchanged). `linux`
+    and `deploy` do not report a parse error, a missing import included, and build without it
+    (measured: exit 0 and an ELF), as before. `get` still finds a stdlib file through `dirname`
+    of argv[0]. The Linux-host branch of `tools_file` (`linux_data.s`) was changed by reading and
+    not run. A `self` started elsewhere prints the child's lines when it
+    ends, not as they come. The output named after `asm <file>` is not an `--out-prefix`: one that
+    starts with `-` still fails.
 - **No shared output path** (2026-12-11). Tests t386 to t401, 385/385. A path the caller did not
   name is private to the invocation; a path the caller named is written whole or not at all, and
   a failed write fails the build.

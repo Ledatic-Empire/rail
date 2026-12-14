@@ -49,7 +49,7 @@ main =
   let _ = w out (cat ["| Stdlib | ", stdlib_n, " modules | `ls stdlib/*.rail \\| wc -l` |\n"])
   let _ = w out (cat ["| Non-Rail surface | ", shims_n, " in-tree files | `SHIMS.md` |\n"])
   let _ = w out "| Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |\n"
-  let _ = w out "| Self-host | byte-identical fixed point | `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self` |\n\n"
+  let _ = w out "| Self-host | byte-identical fixed point | `./rail_native self && cmp rail_native /tmp/rail_self` |\n\n"
 
   let _ = w out "## Dependency boundary\n\n"
   let _ = w out "The seed binary has **no C**: the GC and runtime are ARM64 assembly embedded in the\n"
@@ -69,7 +69,7 @@ main =
   let env_names = trim (shell "grep -oE '\"RAIL_[A-Z_]+\"' runtime/arm64/data.s | tr -d '\"' | sort | sed 's/.*/`&`/' | paste -sd ' ' -")
   let _ = w out "## Runtime environment\n\n"
   let _ = w out (cat ["Variables every compiled program reads at start (`runtime/arm64/data.s`, the one source): ", env_names, ".\n"])
-  let _ = w out "`RAIL_ARENA_MB` sets where the first collection happens; `RAIL_GC_STRESS=N` forces one every Nth allocation.\n"
+  let _ = w out "`RAIL_ARENA_MB` sets where the first collection happens (the arena grows past it; nothing needs it); `RAIL_GC_STRESS=N` forces one every Nth allocation.\n"
   let _ = w out "Other `RAIL_*` names in the tree belong to one tool each and are read by that tool only.\n\n"
 
   let _ = w out "## Known surprising behaviors\n\n"

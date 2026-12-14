@@ -30,12 +30,12 @@ the collector's stress knob). The runner tests its own judge (`runner_judges_evi
 After modifying codegen, also verify the byte-identical self-compile:
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 cmp rail_native /tmp/rail_self      # silent: the committed seed is what its source builds
 ```
 
-CI does the same at `RAIL_ARENA_MB=3000` on a GitHub runner and then compiles the result
-once more for the fixed point. `docs/COMPILER_BOOTSTRAP.md` has the cycle rules.
+CI does the same on a GitHub runner and then compiles the result once more for the fixed
+point. `docs/COMPILER_BOOTSTRAP.md` has the cycle rules.
 
 ## What the cases cover
 

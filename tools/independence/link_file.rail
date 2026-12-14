@@ -1,7 +1,9 @@
 -- tools/independence/link_file.rail: lk_link_file (tools/v5/link_lib.rail) on a named .s,
 -- the Rail half of the seed-format gate (docs/SEED_FORMAT.md, Tier 3 step 9):
 --   ./rail_native run tools/independence/link_file.rail tools/independence/exit42.s /tmp/exit42_rail
--- Exit 0 when the Mach-O was written, 1 when the linker refused the input, 2 on usage.
+-- Exit 0 when the Mach-O was written; 1 when it was not: the linker refused the input (an
+-- identifier nothing defines, -1, or a line with no encoding, -2) or the output could not be
+-- written (-3, said on stdout with the path); 2 on usage.
 import "tools/v5/link_lib.rail"
 
 main =
