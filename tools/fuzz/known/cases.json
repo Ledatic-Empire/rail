@@ -62,7 +62,7 @@
  "wide_mixed_params": [
   "fixed",
   "700",
-  "22-param self-loop with an int param next to a float param poisoned the int (this shape passes; the original was inside a training loop)"
+  "a wide self-loop with an int param next to a float param poisoned the int (this shape passes; the original was inside a training loop). It had 22 params; since 2026-12-11 more than 18 is a compile error on ARM64 (t463), so the shape is held at 18"
  ],
  "float_params_callsite": [
   "fixed",
@@ -117,7 +117,7 @@
  "split_single_char": [
   "semantics",
   "3\n2",
-  "split takes a single-character delimiter; a multi-char delimiter splits on its first char (use str_split)"
+  "split takes a single-character delimiter; a longer one computed at run time splits on its first char (use str_split). A string literal that is not one byte is a compile error since 2026-12-11 (t460), so the longer delimiter here is computed"
  ],
  "selfloop_bigconst": [
   "fixed",

@@ -97,7 +97,11 @@ compiler started by a path that is a link, beside the link's target (`link_targe
 lookup's own shell call, after a miss); one found nowhere is a compile error, and
 `import_after_as` skips its `as Name` as a found one's is skipped), their declarations merged
 ahead of the program's own by `import_merge`, which drops a declaration imported twice along
-two paths (a diamond) and keeps a genuinely different one so a real conflict still fails.
+two paths (a diamond) and keeps a genuinely different one. `dup_defs` refuses that conflict: a
+function, value, foreign function, constructor or type that two declarations define differently
+is an error naming both files (an imported body carries its file in `NSrc`, a type or a foreign
+declaration in its last field), and `dedup_decls` keeps one of two identical declarations
+wherever they meet, so the assembler, which refuses a label defined twice, sees one.
 
 Every file an import or a `link` line names is read through `pin_read` and nowhere else
 (2026-12-11). `pprog_pin` threads a `Pin` to it through every import, nested ones included:
@@ -118,7 +122,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `pprog_ast`, `pprog_at`, `import_merge`, `dup_defs`, `dedup_decls`.
 
 ## 3. Codegen support: names, literals, float classification
 
@@ -300,18 +304,22 @@ no file: it reports no parse error, and a refused case has no assembly and fails
 tokenize, parse, run `inject_grad_fns` and `inject_auth_fns`, and hand the declarations to
 `compile_checked`, so a check added there cannot be missing from either. `compile_checked` runs `inject_parse_float` (the text of
 `tools/decimal64.rail` is added, as an import would be, to a program that names
-`parse_float`), then `ctor_values`, `opt_decls`, `get_arities`, the three error checks
-and `check_arities` (a direct call must pass exactly the declared count; Rail has no
-currying), then `type_gate`, then the text of each `link` line's file (`linked_asm`, through `pin_read`),
-then `compile_funcs`, and concatenates the header, the functions, the linked text,
-`runtime_asm`, `rt_data`, the constructor tables and the GC descriptor table into one assembly
-string.
+`parse_float`), after `dup_defs` has refused a name defined twice, then `ctor_values`,
+`opt_decls`, `get_arities`, the three error checks, `check_arities` (a direct call must pass
+exactly the declared count; Rail has no currying) and `wide_errors` (ARM64 passes at most 18
+arguments to a function and 15 to a closure, with no stack spill), then `type_gate`, then the
+text of each `link` line's file (`linked_asm`, through `pin_read`), then `compile_funcs`, and
+concatenates the header, the functions, the linked text, `runtime_asm`, `rt_data`, the
+constructor tables and the GC descriptor table into one assembly string.
 
 `type_gate` is the type checker's door (2026-12-05). It hands the program as parsed, with
 positions, to `hm_type_errors` (`tools/types.rail`): one round of inference over what the
 programmer wrote, before the optimizer and before any synthesized function joins the
 program. Every clash between two concrete types is printed as `file:line:col: error: in
-<fn>: <what>` and the build stops. The rules are in [TYPES.md](TYPES.md). `dyn_erase_decls`
+<fn>: <what>` and the build stops. The rules are in [TYPES.md](TYPES.md). The gate also
+refuses two calls the code generator decides by name: a `split` whose literal delimiter is not
+one byte, and a call to a local named like a builtin (`call_first_names` passes the names
+`cg_bi` answers before any local), a constructor or a declared foreign function. `dyn_erase_decls`
 then removes each `dyn x` (the marker for a dynamically typed value) after `get_arities`
 has read it, so the code generators never see one. The x86-64 driver calls the same gate.
 
@@ -328,7 +336,7 @@ cannot read (missing, a directory) is `error: cannot read <path>` before anythin
 where it used to compile as an empty program. On a Linux host the build goes through `build_native_linux`
 instead. `trim` and `strip_trailing_ws` tidy shell results.
 
-Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `compile_program`, `build`, `build_in`, `build_native_linux`, `scratch_dir`, `scratch_done`, `src_stem`, `read_source`, `write_named`, `trim`, `strip_trailing_ws`.
+Defined here: `compile_program_with_file`, `inject_parse_float`, `decls_use_name`, `type_gate`, `dyn_erase`, `dyn_erase_decls`, `compile_checked`, `arity_fn_names`, `check_arities`, `wide_errors`, `compile_program`, `build`, `build_in`, `build_native_linux`, `scratch_dir`, `scratch_done`, `src_stem`, `read_source`, `write_named`, `trim`, `strip_trailing_ws`.
 
 ## 14. Test harness: the suite
 

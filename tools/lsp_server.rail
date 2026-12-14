@@ -42,11 +42,13 @@ json_null = "null"
 json_true = "true"
 json_false = "false"
 
-jstr s = cat ["\"", json_escape s, "\""]
+jstr s = cat ["\"", lsp_escape s, "\""]
 
-json_escape s = json_escape_loop (chars s) ""
+-- not json_escape: stdlib/json.rail defines that name, and a name is defined once (2026-12-11;
+-- until then this definition replaced the module's, json_encode's calls included)
+lsp_escape s = lsp_escape_loop (chars s) ""
 
-json_escape_loop cs acc =
+lsp_escape_loop cs acc =
   if length cs == 0 then acc
   else
     let c = head cs
@@ -55,7 +57,7 @@ json_escape_loop cs acc =
               else if c == "\n" then "\\n"
               else if c == "\t" then "\\t"
               else c
-    json_escape_loop (tail cs) (append acc esc)
+    lsp_escape_loop (tail cs) (append acc esc)
 
 jnum n = show n
 

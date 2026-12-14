@@ -198,6 +198,44 @@ lk_needs_sqlite imports =
   if imports == [] then 0
   else if lk_sym_is_sqlite (head imports) then 1
   else lk_needs_sqlite (tail imports)
+-- the data and bss symbols defined twice, or defined as a text label as well
+lk_dup_syms syms textlabels idx acc =
+  if syms == [] then reverse acc
+  else
+    let (n, s, o) = head syms
+    let b = asm_hash_str n
+    let bucket = arr_get idx b
+    let twice = asm_scan_bucket n bucket >= 0 || asm_lookup n textlabels >= 0
+    let _ = arr_set idx b (cons (n, o) bucket)
+    lk_dup_syms (tail syms) textlabels idx (if twice then cons n acc else acc)
+-- Each name defined twice, reported once, the likely way out first; returns how many. A compiled
+-- Rail function owns three labels (_f, .Lfn_f_start, .Lfn_f_end): when one of them is defined
+-- twice the program (or an import) defines f and so does the runtime or a module the compiler
+-- adds (decimal64 for parse_float), which the duplicate-definition check does not see. A function
+-- whose name has a '.' is one the compiler makes up (no name a program writes has one, since
+-- 2026-12-11), so the program does not define it. Any other label comes from a linked file.
+lk_report_dups names textlabels = lk_report_dups_go names textlabels []
+lk_report_dups_go names textlabels seen =
+  if names == [] then length seen
+  else
+    let n = head names
+    let f = lk_fn_of n textlabels
+    let key = if f == "" then n else cat ["fn ", f]
+    if lk_in key seen then lk_report_dups_go (tail names) textlabels seen
+    else
+      let own = "labels a prefix of their own, as .Lmyfile_ for myfile.s)"
+      let msg = if f == "" then cat ["  asm: label '", n, "' is defined twice; a label is defined once (give a linked file's ", own] else if str_contains "." f then cat ["  asm: '_", f, "' is defined twice: `", f, "` is a function the compiler makes up (a '.' is in no name a program writes), so a linked file defines it too (give that file's ", own] else cat ["  asm: '_", f, "' is defined twice: the program defines `", f, "`, which the runtime or a module the compiler adds also defines; rename it (if a linked file defines it, give that file's ", own]
+      let _ = print msg
+      lk_report_dups_go (tail names) textlabels (cons key seen)
+-- the Rail function a label belongs to, "" for none
+lk_fn_of n textlabels =
+  let k = length n
+  if k > 11 && str_sub n 0 5 == ".Lfn_" && str_sub n (k - 6) 6 == "_start" then str_sub n 5 (k - 11)
+  else if k > 9 && str_sub n 0 5 == ".Lfn_" && str_sub n (k - 4) 4 == "_end" then str_sub n 5 (k - 9)
+  else if k > 1 && str_sub n 0 1 == "_" && asm_lookup (cat [".Lfn_", str_sub n 1 (k - 1), "_start"]) textlabels >= 0 then str_sub n 1 (k - 1)
+  else ""
+lk_in x xs = if xs == [] then false else if head xs == x then true else lk_in x (tail xs)
+
 -- The names behind the compiler's `_RAIL_UNDEFINED_IDENT.<name>` markers, in order.
 lk_undefined_idents imports acc =
   if imports == [] then reverse acc
@@ -863,6 +901,16 @@ lk_link_file_via hex_path src_path out_path =
   if undef != [] then
     let _ = print (cat ["  link: refused, undefined identifier(s): ", join ", " undef])
     0 - 1
+  else
+  -- A label defined twice is refused by name (2026-12-11): the lookup took the newest, so a
+  -- linked .s that reused a runtime label (`.Lsh_done`, issue #200) redirected the runtime's
+  -- branches and the program died with a bus error. Text labels (asm_insert), data and bss
+  -- symbols, and a symbol defined in both.
+  let dups = append (asm_dup_labels textlabels) (lk_dup_syms syms textlabels (arr_new asm_nbuckets []) [])
+  if dups != [] then
+    let nd = lk_report_dups dups textlabels
+    let _ = print (cat ["  link: refused, ", src_path, " defines ", show nd, " name(s) twice (named above)"])
+    0 - 2
   else
   let n_imp = length imports
   let nx = lk_needs_sqlite imports

@@ -114,6 +114,7 @@ EXPECTED_SKIP = {
     'tools/fuzz/known/ctor_typo_in_pattern.rail': 'a known case that must not compile',
     'tools/fuzz/known/over_application.rail': 'a known case that must not compile',
     'tools/fuzz/known/under_application.rail': 'a known case that must not compile',
+    'tools/fuzz/known/x86_many_params.rail': 'an x86-64 case: more than 18 parameters is a compile error on ARM64',
 }
 
 

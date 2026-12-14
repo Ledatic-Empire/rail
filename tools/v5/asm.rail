@@ -309,14 +309,22 @@ asm_hash_loop cs h =
   if cs == [] then bit_and h (asm_nbuckets - 1)
   else asm_hash_loop (tail cs) (bit_and ((h * 31) + (char_to_int (head cs))) 1073741823)
 
+-- A label defined twice is recorded in the slot past the buckets (2026-12-11): the lookup takes
+-- the newest definition, so a local label in a linked .s that equals one of the runtime's
+-- (`.Lsh_done`, issue #200) took the runtime's branches with it and the program died with a
+-- bus error. lk_link_file refuses the file and names each one (asm_dup_labels).
 asm_insert buckets name off =
   let b = asm_hash_str name
-  let _ = arr_set buckets b (cons (name, off) (arr_get buckets b))
+  let bucket = arr_get buckets b
+  let _ = if asm_scan_bucket name bucket >= 0 then arr_set buckets asm_nbuckets (cons (name, off) (arr_get buckets asm_nbuckets)) else 0
+  let _ = arr_set buckets b (cons (name, off) bucket)
   0
+asm_dup_labels buckets = asm_pair_names (reverse (arr_get buckets asm_nbuckets))
+asm_pair_names ps = if ps == [] then [] else let (n, o) = head ps in cons n (asm_pair_names (tail ps))
 
 -- Build the label map: walk lines (section + offset aware) inserting __text labels.
 asm_build_labels lines =
-  let buckets = arr_new asm_nbuckets []
+  let buckets = arr_new (asm_nbuckets + 1) []
   let _ = asm_pass1 lines 0 1 buckets
   buckets
 
@@ -1311,7 +1319,7 @@ asm_build_records_go lines acc =
 
 -- pass1 over records: build the label map (no per-line classify/chars/reverse).
 asm_build_labels_r records =
-  let buckets = arr_new asm_nbuckets []
+  let buckets = arr_new (asm_nbuckets + 1) []
   let _ = asm_pass1_r records 0 1 buckets
   buckets
 asm_pass1_r records off in_text buckets =

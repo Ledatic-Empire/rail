@@ -32,7 +32,7 @@ every function's type and the same errors, and exits 1 when there are any.
 
 | the program | the message |
 |---|---|
-| a value of one type where a function, builtin or constructor field takes another | `argument 1 of ... is str but int is expected` |
+| a value of one type where a function, builtin or constructor field takes another (`to_int "42"` also says `parse_int reads an int from a string`, t476) | `argument 1 of ... is str but int is expected` |
 | `+ - * / %` or an ordering on values that are not numbers (or strings, for `+` and the orderings) | `mixes str and int`, `does arithmetic on bool`, `orders [int]` |
 | a parameter used as a number, whichever number, passed something else | `is str where a number is expected` |
 | a float where the callee's own type says int (`inc x = x + 1`, `inc 2.5`; `str_sub s 1.5 2`) | `is float but int is expected` |
@@ -44,6 +44,8 @@ every function's type and the same errors, and exits 1 when there are any.
 | a call of something that is not a function, a closure given the wrong number of arguments | `calls a value of type int, not a function` |
 | a tuple pattern or a constructor pattern against another type | `is int, destructured as a 2-tuple` |
 | `arr_set` or `float_arr_set` whose target is a function with no parameters (t383: the name is evaluated again at every use, so the write is lost) | `writes into a new value: ... make it once (let a = g) and pass it` |
+| `split` with a string literal delimiter that is not one byte (t460, t461: the runtime reads only its first byte, so `split "::" s` split at `:` and `split "" s` never split; `"\n"` is one byte, a computed delimiter is not judged) | `` split uses only the first byte of its delimiter; write `str_split "::" s` ``, `an empty delimiter never splits` |
+| a call to a local (parameter, `let`, lambda parameter, pattern variable) named like a builtin, a constructor or a declared foreign function (t467, t479: the code generator answers a call by those names before any local, while this checker types it as the local; a local named like a top-level function answers its own calls; a local named like a builtin or a foreign function used as a value is accepted) | `` `length` is a local here, but a call by that name reaches the builtin `length` ... rename the local `` (or `the constructor`, `the declared foreign function`) |
 
 **Accepted**, because the language defines it:
 

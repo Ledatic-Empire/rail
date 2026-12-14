@@ -69,7 +69,7 @@ The full list lives in `CLAUDE.md`. The top five:
 1. **No hex literals.** `0xFF` silently parses as `0`. Use `hex_to_bytes "ff"` for crypto constants.
 2. **Leading `+` on a continuation line is a parse error.** Keep multi-line arithmetic on one physical line or parenthesise: `(a + b)\n(+ c)` fails, `(a + b) + c` on one line works.
 3. **Deeply-nested `if / else` with side-effecting `let`s** between them can trigger an "expected decl" parse error or a multi-minute compile hang. Factor the deep arms into separate helper functions.
-4. **`split` is single-character.** `split "abc" s` splits on `a`, `b`, `c` individually. Use `str_split` for multi-char delimiters.
+4. **`split` reads only the first byte of its delimiter.** A string literal that is not one byte (`split "abc" s`, `split "" s`) is a compile error naming the fix; a delimiter computed at run time still splits at its first byte. Use `str_split` for multi-char delimiters, `chars` for the characters.
 5. **`to_int` is float-only.** For string → int use `parse_int` (walks `chars` via `char_to_int`).
 
 ## Code style (soft)

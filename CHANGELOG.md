@@ -5,6 +5,126 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305
+  changed with them. Where two parts of the toolchain disagreed and nothing compared them, and the
+  compiler holds the fact, the program is refused with the fix named: each refused program was
+  certainly wrong, so a warning would have left it reachable.
+  - **Root causes, measured on the seed before.** (1) `split` reads byte 0 of its delimiter
+    (`runtime/arm64/closure.s`, `ldrb w2, [x0]`; `tools/x86_rt.s` the same) while its type is
+    `(str, str) -> [str]`: `split "::" "a::b::c"` gave `[a, , b, , c]` and `split "" "abc"` gave
+    `[abc]`. (2) A call passes its arguments in x0 up and spills none to the stack: a
+    20-parameter function called from a loop that should print 504500 hung it, the 19th
+    argument rides in x18 (the platform register, which macOS clears at a context switch), and a
+    16-parameter lambda linked a call to `_RAIL_ERROR_closure_takes_at_most_15_arguments` and
+    died at load in dyld. (3) `cg2` answers a call by a builtin's name (`cg_bi`), a
+    constructor's or a declared foreign function's (the arity map) before it looks at the
+    locals, while `hm_app_ty` (`tools/types.rail`) types it as the local: `twice length x =
+    length (length x)` gave 0 for `twice inc 5`, and with `foreign abs x` declared `twice abs x
+    = abs (abs x)` gave 5. A local named like a top-level function answers its own calls. (4)
+    Imports are spliced into one flat list; of two definitions of a name `get_arities` took the
+    first and the type gate and the assembler the last: a program's own `hex_digit n = 7`
+    changed `sha256_hex "abc"` from `ba7816bf...` to `a74bc638...` with only a WARNING, which
+    `warn_shadowed` found by reading the main file's text (`n= 7`, a collision between two
+    imports and a type defined twice were never seen). (5) `asm_insert` (`tools/v5/asm.rail`)
+    consed every definition of a label onto its bucket and the lookup took the newest (issue
+    #200). (6) `to_int "42"` was refused without naming `parse_int`. (7) `relocate_import_errs`
+    placed a parse error inside an imported function's body at a line and column of the
+    importing file (issue #197).
+  - **Now.** (1) The type gate (`hm_call_traps`, beside `hm_lost_write`) refuses a `split` whose
+    string literal delimiter is not exactly one byte, at its line and column, naming
+    `str_split` or, for the empty one, `chars`; the decoded literal is judged, so `"\n"`, `"\t"`,
+    `"\\"` and `"\""` pass, and a delimiter computed at run time is not judged. (2)
+    `wide_errors` in `compile_checked` (the ARM64 paths: macOS and Linux) refuses a function
+    with more than 18 parameters and a lambda or a call through a closure with more than 15, at
+    the function's file and line (a 16-parameter lambda applied in place is bound, not called,
+    and stays accepted). The x86-64 back end is unchanged. (3) The type gate refuses a call to
+    a local (parameter, `let`, lambda parameter, pattern variable) named like a builtin
+    (`call_first_names`: `builtin_call_names` and the float builtins; `send` and `recv` at the
+    counts `cg_bi` takes), a constructor or a declared foreign function, the program's or an
+    import's (`hm_first_kind`, in `cg2`'s order); a local named like a builtin or a foreign
+    function and used as a value is accepted. (4) `dup_defs` replaces `warn_shadowed` in
+    `compile_checked` and the x86-64 driver, so every compile path runs it: a function, value,
+    foreign function, constructor or type defined by two declarations that are not the same,
+    and a constructor written twice in one type, is an error naming both files (a type or a
+    foreign declaration now carries its file as an imported body carries `NSrc`; a function's
+    line is where its body starts) and the fix; the advice about imports only when the two are
+    in different files. Two identical declarations are one (`dedup_decls` keeps the first, as
+    `import_merge` did across an import). The REPL replaces a name's earlier definition. (5)
+    `lk_link_file` refuses a text label, data or bss symbol defined twice. A Rail function's
+    three labels are one line naming the function: the program defines it and so does the
+    runtime or the module `parse_float` brings (`str_unwrap`, a `d64_` name), which `dup_defs`
+    cannot see; rename it, or prefix a linked file's labels. `linked_asm` carries a linked file
+    once by its device and inode, so `link "k.s"` in an import and `link "./k.s"` in the
+    program are one file. (6) The message adds `parse_int reads an int from a string`. (7) Such
+    an error names the import's own file, line and column, through a quoted or a bare import.
+    In-repo programs the refusals hit, fixed in the same change: the four `split` calls in
+    `tools/compile.rail`'s LLM helpers (the "answer" was the response's first quoted word; now
+    `str_split`; the `generate` path needs a local model server and was not run here), the
+    header parsers of `pi_sign_server`, `fleet_agent` and `fleet_agent_v3` and the node list and
+    `json_val` of `poll_nodes` (each meant its whole delimiter: `str_split`; `json_val`'s is
+    computed, so no refusal found it: every node came out named `name` at host `name`, t486),
+    `examples/string_processing.rail` (`chars`), `tools/lsp_server.rail`'s `json_escape` (now
+    `lsp_escape`). The demonstrations were rewritten to stay compilable (a computed delimiter;
+    18 parameters); `tools/fuzz/known/x86_many_params.rail`, an x86-64 case of 20 parameters, is
+    refused on ARM64 and joins gc_stress's expected skips.
+  - **Considered.** A warning tier first and errors later: new plumbing, and a warning on a
+    certain miscompile leaves it reachable. Making the local win in code generation, and
+    spilling arguments to the stack, remove traps (3) and (2) but change generated code; a
+    refusal changes none: every program still accepted compiles to the same assembly
+    (measured with `asm`, the seed after against the seed before, over the 236 tracked `.rail`
+    files other than the compiler's own source: on the tree before this change 220 of the 220
+    both accept, and the 11 more the seed after refuses there are the programs fixed above; on
+    the tree after 230 of 230, and the one more refused is `x86_many_params.rail`; 20 of 20
+    out-of-tree programs). The arity walk for (3) was rejected: its bound names are per function, not
+    per scope, so it would refuse a builtin called outside a local's scope. One linked file is
+    known by its device and inode, not its spelling or a resolved path: that folds `./`, an
+    absolute path, a symlink and a hard link alike with one `stat`.
+  - **Stays documented.** `show` of a function prints nothing (sound only after inference
+    settles, and its noise is unmeasured). Foreign calls: a float where C wants an int
+    (`sleep 1.0`), a pointer returned as int, a runtime-built string or an odd pointer reaching
+    C (a foreign parameter has no type; they need typed foreign parameters or a code generation
+    fix). `char_from_int 0` dropped by `join`, 63-bit wrap, `error` outside `try` continuing
+    (t90): run-time properties. `length xs == 0` being linear: performance, far too many sites.
+    `filter` with a lambda no longer misbehaves (re-measured: `[2, 3]` and, with a capture,
+    `[3, 4]`).
+  - **Not claimed.** A stack-spill calling convention; local-over-builtin precedence in code
+    generation; names that belong to their module (a separate design); programs outside the
+    repository the refusals reject (each was certainly wrong). A delimiter or a name computed at
+    run time is not judged. A foreign call with more than 8 arguments is not judged. A local
+    named like a constructor with fields and used as a value reads the constructor
+    (`ctor_values` saturates the name whatever is in scope): not refused. A program that
+    defines one name twice the same way now compiles one copy (two bodies under one label
+    before; none in the repository). Found here and not fixed: `_rail_length`
+    (`runtime/arm64/list.s`) reads a one-byte string built at run time whose byte is a tab as a
+    tagged string and answers 0 (`length (append "" "\t")`), which is why the delimiter test
+    does not call `length`. `asm stdlib/https_strict.rail` used to depend on the output path's
+    length (on this change's first seed, a false type error or SIGSEGV at 8 lengths in a row of
+    110): that was the collector defect repaired in "The collector marks block starts only"
+    (under Fixed), and on this seed it compiles at every output-path length from 3 to 110 (exit 0
+    at all 108).
+  - **Moved onto the pin, the collector and the compiler's own names** (2026-12-11, t487 to
+    t490). The head `ast_flat` gives an application of an expression is `.expr` since the
+    compiler's own names took a `.`, and `wide_errors` still compared with `_expr`: after the
+    move a call through an expression with 16 arguments and a 16-parameter lambda in such a head
+    compiled (both exit 0) and are refused again (t487). `hm_call_traps` compared the same old
+    spelling, where it only skipped a lookup that finds nothing. A label of a function the
+    compiler makes up (`#grad`'s `f.grad_elt`) defined again by a linked file was reported as a
+    function the program defines; such a name has a `.`, which no program writes, so the line
+    now says the compiler makes it up and a linked file defines it too (t488). A file linked
+    under two spellings is carried once and still read through `pin_read` under each: pinned, it
+    links once and runs; with one spelling's entry gone from `rail.toml` it is refused (t489, a
+    guard that passed before the change too). `driver_expect_error` compiled each case with no
+    `--out-prefix`, so a case that compiled after all wrote `/tmp/rail_out.s` or
+    `/tmp/rail_x86.s`, which every build without a prefix shares; each case now compiles in the
+    suite's own directory (t490: a planted program that compiles goes through the helper for
+    `asm` and `x86`). Measured again after the move with `asm`, the base's seed against this
+    one, over the 236 tracked `.rail` files other than the compiler's own source: 230 of the 230
+    both accept compile to the same assembly, and the one outcome that changed is
+    `tools/fuzz/known/x86_many_params.rail`, refused for its 20-parameter `f20` (it printed the
+    right sums on the seed before, 3 runs of 3, with its 19th argument in x18); out of tree, 20
+    of 20 accepted alike and the other 3 refused alike. That refusal is meant: the file is an
+    x86-64 fixture, on ARM64 its 19th argument travelled in x18, and the x86-64 path still
+    accepts it.
 - **No name the compiler makes up can be written in a program** (2026-12-11). Tests t445 and
   t446, 429/429. Every name the compiler makes up for itself now has a `.`, which the lexer never
   puts in an identifier: the binder of a match on an expression (`.m<N>`), the markers code
