@@ -5,6 +5,93 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **The collector marks block starts only** (2026-12-11). Tests t423 to t429; 412/412. A program
+  importing `stdlib/https_strict.rail` was refused with a false type error, or died with exit 139,
+  at some output-prefix lengths and not at others; nothing in it was wrong.
+  - **Root cause.** `_gc_try_mark` (`runtime/arm64/gc_2.s`) took any 8-aligned heap address whose
+    word read 1 to 9 for an object: it set bit 63 in that word and traced it. A word that points
+    inside a live object reaches it from a stack frame (a slot is skipped only when its function's
+    descriptor says int or float), from any field `_gc_drain` (`gc_3.s`) traces, and from the
+    stale tail of a reused block: the drain counts a tuple's and a constructed value's fields
+    from the block's size header, and a block the free list hands out again keeps its first
+    size. The sweep (`gc_4.s`) clears mark bits only at block starts, so the bit stayed in the
+    object's data. The traced chain: a 32-byte block held a parser pair, then a one-character
+    string whose bytes rewrote the low bytes of the pair's stale pointer (now 8 bytes into a
+    live node), then a 16-byte constructed value; the drain read the stale word and set bit 63 in
+    the node's constructor index, and the type gate's match took the node for another
+    constructor. On the base seed an int array's element 4, pointed at from a list, a frame or
+    the stale tail of a reused block, reads back as -4611686018427387900 (t423, t424, t426).
+  - **Now.** Before anything is marked, `_rail_gc` walks the blocks by their headers (the sweep's
+    conditions and step) and sets one bit per block start (the address `_rail_alloc` returned) in
+    a map, one bit per 8 heap bytes; `_gc_try_mark` refuses a heap address whose bit is not set.
+    The guarantee is about blocks, not objects: an address inside a block (an object's interior,
+    the stale tail of a reused block) is never marked or traced; at a block start the tag test
+    still decides, so a block that is not an object must not begin with a word 1 to 9 (a free
+    block begins with its size, 16 or more; a raw block, since the follow-up below, with 0). The
+    map comes from `_malloc` at the first collection, sized for the whole reservation (1 GB of
+    address space for the 64 GB one; a page is touched only when the heap reaches it), and is
+    kept. Blocks are never split, merged or moved, so each collection walks on from where the
+    last walk stopped. No memory for the map is fatal and said on stderr through `_write` and
+    `_exit`, which `tools/linux_libc.s` also defines. t255 (`mark_stack_kept`) and t253
+    (`f32_staging_buffer_freed`) count address space from after a first collection, which now
+    takes the map once. Every program's bytes change, since each carries the runtime.
+  - **After review** (t428, t429). (1) A walk that stopped short of the heap pointer went unnoticed:
+    the sweep stops at the same header, and past the walk's end `_gc_try_mark` fell back to the tag
+    test, so a walk cut after 64 blocks, or one that never recorded the last block, passed t423 to
+    t427 (the review's planted builds, run again here). The blocks tile the heap from the base to
+    `_rail_heap_ptr` (`_rail_alloc_core` writes each header as it bumps), so the walk now compares
+    its end with the heap pointer and anything else stops the program on stderr (`rail: gc: the heap
+    walk stopped short of the heap pointer ...`, exit 1, the no-memory path); the fallback in
+    `_gc_try_mark` is gone, as nothing lies past the end. t428 overwrites a header with `memset`;
+    the program printed 100002 and exited 0 before. (2) `_rail_free_list_clear` (`gc_1.s`, called by
+    `arena_reset` after it stores the mark in `_rail_heap_ptr`) zeroed the walk's end, so the next
+    collection walked the whole heap again: the review's reset loop ran 13.7% slower than on the
+    base seed (below). A mark is a block boundary (`arena_mark` returns the heap pointer, and a
+    block below it keeps its header), so the reset now lowers the walk's end to the mark; the
+    collection clears the bits from there to the last walk's extent and walks on. A heap pointer
+    below the walk's end at a collection is lowered the same way. (3) A raw block whose first word
+    reads as a tag was swept as an object: a fiber's 64 KB stack (`_rail_spawn`, `fiber.s`), bumped
+    after `arena_reset` over old blocks, began with a stale tag, and the sweep freed it under the
+    running fiber (exit 139 under `RAIL_GC_STRESS=50` on the base seed and on this item's first
+    commit, t429). Of the 19 ARM64 sites that call `_rail_alloc` (12 in `runtime/arm64`, 7 in the
+    code generator), 17 write a tag before anything else can allocate, the fiber record wrote 0, and
+    the fiber stack wrote nothing: it now writes 0 first.
+  - **Measured** (the final seed against the base 0884921b, a 24 GB Mac with other work running,
+    median of 5 interleaved runs, `/usr/bin/time`): `self` 10.40 s against 10.11 s (+2.9%), peak
+    footprint 7.54 GB against 7.47 GB (+0.9%); a two-line program importing the TLS stack 4.22 s
+    against 4.13 s (+2.2%), peak 5.12 GB against 5.08 GB (+0.7%); the review's reset loop (1,000,000
+    pairs held while 200 `arena_mark`/`arena_reset` rounds each build 100,000 three-element lists,
+    `RAIL_GC_STRESS=200000`) 6.18 s against 6.06 s (+2.0%; 6.89 s, +13.7%, on the first commit);
+    2,000,000 pairs held while 40 rounds build 600,000 each, `RAIL_GC_STRESS=300000`, 11.03 s
+    against 10.76 s (+2.5%); 2,000,000 pairs held while 60,000,000 three-element lists go by at
+    `RAIL_ARENA_MB=16`, 2.13 s against 2.14 s. The x86 text of `examples/fibonacci.rail` is the same
+    bytes; `linux` of it and of `tools/compile.rail` writes an ELF. A two-line program importing
+    `stdlib/https_strict.rail`, compiled from a directory holding a fresh copy of the seed with an
+    `--out-prefix` of each length from 1 to 120 (`abcd/` and s's): the base seed exits 139 at 63,
+    69, 87, 89 and 94 and refuses it at 86 (a false type error in `rsa_pkcs1_v15_verify_sha256`),
+    the final seed builds it at all 120. `tools/verify/stdlib_alone.rail` passes; `gc_stress.py
+    --jobs 3 --budget 30`: 0 DIFF (357 ok, 3 slow, 7 expected skips).
+  - **Considered.** Removing the stale words instead (clearing a reused block's tail, or tracing
+    only the fields an object has) is smaller and stops the traced chain, but a stale or interior
+    word in a frame still corrupts a live object (t424), and a guess such as "the word before it
+    looks like a size header" is wrong for ordinary data (in the tuple (20, 1) the second field
+    follows the word 41 and reads as 3). The map makes the test exact. A full rebuild of the map
+    at every collection, and then walking on from the last walk's end alone, were built first
+    and cost more than the 5% this change allowed itself; holding the map word in a register and
+    writing the step as (pos + 15 + size) & -8 brought it under. A short walk that warned and
+    went on would keep a corrupt heap running and hide a collector bug; one that fell back to
+    the tag test is what the review caught passing. After a reset, lowering one walk end is
+    exact because a mark is a boundary; a list of reset points would be more state for the same
+    answer. Making the fiber stack a tagged object would change the drain and the tag set; one
+    store of 0 makes the rule (a block start holds a tag or a word that is not one) hold.
+  - **Not claimed.** A stale word can still keep a dead object alive until it is overwritten; it
+    can no longer damage a live one (field counts from the header, precision, is a separate
+    change). An object reached only through an interior pointer was never kept alive and still
+    is not. An `arena_reset` given a value that did not come from `arena_mark` was already
+    undefined and is not made safe here. The x86_64 collector (`tools/x86_rt.s`) is unchanged.
+    The Linux ARM64 build links and was not run (no Linux host here); by reading, its `_malloc`
+    serves the 16 MB map with one mmap. A program that defines a function named `write` has it
+    called by the two fatal paths, as one named `exit` already is by the runtime's others.
 - **Defaults that just work** (2026-12-11). Tests t402 to t422; t205 is retired; 405/405. A bare
   `./rail_native self` compiles the compiler with no setting; the compiler finds its own files
   from any directory; the driver refuses what it does not understand and names the fix.

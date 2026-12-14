@@ -1,4 +1,10 @@
 // rt_fiber: see runtime/arm64/README.md for how this file becomes the compiler's runtime.
+// _rail_spawn: a fiber record (state, stack top, closure, result) and a 64 KB stack, both from
+// _rail_alloc and neither a tagged object, so each gets the first word 0 before anything else
+// can allocate: the collector takes a block whose first word reads 1 to 9 for an object, and a
+// block bumped after arena_reset holds whatever lay there. Until 2026-12-11 the stack's first
+// word (its deepest slot, untouched) was not written: a stale tag there, and the sweep freed
+// the stack under the running fiber (RAIL_GC_STRESS poisoned it: exit 139, t429).
 //@ let rspawn
 _rail_spawn:
     stp x29, x30, [sp, #-32]!
@@ -13,6 +19,7 @@ _rail_spawn:
     str xzr, [x0, #24]
     movz x0, #1, lsl #16
     bl _rail_alloc
+    str xzr, [x0]
     add x0, x0, #16, lsl #12
     and x0, x0, #-16
     ldr x1, [x29, #24]
