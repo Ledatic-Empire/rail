@@ -5,6 +5,20 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **The compiler finds its own binary when `/usr/sbin` is not on PATH** (2026-12-14). Test t491,
+  474/474. `compiler_exe`, the identity that `version`, `pin` and a `[toolchain]` pin hash, asked
+  macOS for the running file through `lsof` by its bare name, and macOS keeps `lsof` in
+  `/usr/sbin`. Under a PATH without it (measured with
+  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`, what a launchd job that sets its own PATH
+  has) `rail_native version` answered `error: cannot read this compiler's own binary ()` with
+  exit 1, `pin` wrote nothing, a pinned build was refused, and the suite on master `b08abc7`
+  was 462 of 473: the eleven cases were t430 to t435, t437, t440 to t442 and t489. CI was green
+  throughout, because its runner has `/usr/sbin` on PATH. It was found the evening the pin
+  merged, by a measure that runs under such a PATH. `compiler_exe` now calls
+  `/usr/sbin/lsof`, and the bare name only when that file is not there. A build with no pin
+  table never asked and is unchanged. t491 runs `version`, `pin` and a pinned build under
+  `PATH=/usr/bin:/bin`; on the compiler before the fix it is the one failing case of 474
+  (`version=[error: cannot read this compiler's own binary ()]`).
 - **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305
   changed with them. Where two parts of the toolchain disagreed and nothing compared them, and the
   compiler holds the fact, the program is refused with the fix named: each refused program was
