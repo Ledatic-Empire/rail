@@ -127,9 +127,9 @@ lk_walk_zf_r line records sec dataoff bssoff modoff syms =
   lk_walk_r (tail records) sec dataoff (base + size) modoff (cons (name, 2, base) syms)
 -- `.comm _sym,size,align`: a bss symbol like `.zerofill __DATA,__bss,_sym,size,align`
 -- without the segment and section fields. The compiler emits one per
--- auto-memoized function (`_memo_<fn>`, 8192 bytes, 2^3); the compiler's own
--- source has none, so the first in-process link of a user program met it
--- (Tier 3 step 6, t2 fact).
+-- auto-memoized function (`_memo.<fn>`, 8192 bytes, 2^3). The self-compile has
+-- one, `_memo.d64_int_bits` (tools/decimal64.rail), read through `@PAGE` like a
+-- program's.
 lk_walk_comm_r line records sec dataoff bssoff modoff syms =
   let parts = asm_split_commas (asm_after_lsl (asm_ltrim line))
   let name = head parts
@@ -198,12 +198,12 @@ lk_needs_sqlite imports =
   if imports == [] then 0
   else if lk_sym_is_sqlite (head imports) then 1
   else lk_needs_sqlite (tail imports)
--- The names behind the compiler's `_RAIL_UNDEFINED_IDENT_<name>` markers, in order.
+-- The names behind the compiler's `_RAIL_UNDEFINED_IDENT.<name>` markers, in order.
 lk_undefined_idents imports acc =
   if imports == [] then reverse acc
   else
     let sym = head imports
-    if (asm_starts sym "_RAIL_UNDEFINED_IDENT_") == 1
+    if (asm_starts sym "_RAIL_UNDEFINED_IDENT.") == 1
     then lk_undefined_idents (tail imports) (cons (str_sub sym 22 ((length sym) - 22)) acc)
     else lk_undefined_idents (tail imports) acc
 -- LC end (= text_foff) given nx extra dylib load commands (each 56 bytes).
@@ -258,12 +258,15 @@ lk_is_ident c =
   else 0
 
 -- symbol name = the identifier immediately before "@PAGE" on the line.
+-- The symbol before `@PAGE`, a `.` included: the compiler's memo table for fn is `_memo.fn`
+-- (2026-12-11; a `.` keeps the names it makes from every name a program writes). No symbol
+-- read here had a `.` before that day, so none read differently.
 lk_page_sym line =
   let i = str_find "@PAGE" line
   lk_take_ident (reverse (chars (str_sub line 0 i))) []
 lk_take_ident rc acc =
   if rc == [] then join "" acc
-  else if (lk_is_ident (head rc)) == 1 then lk_take_ident (tail rc) (cons (head rc) acc)
+  else if (lk_is_symchar (head rc)) == 1 then lk_take_ident (tail rc) (cons (head rc) acc)
   else join "" acc
 
 lk_lookup_full name syms =
@@ -853,7 +856,7 @@ lk_link_file_via hex_path src_path out_path =
   let relocs = asm_relocs_r records textlabels
   let imports = lk_dedup_syms relocs []
   -- An identifier the compiler could not resolve is emitted as a call to
-  -- `_RAIL_UNDEFINED_IDENT_<name>` (after a `; ERROR undefined: <name>` comment).
+  -- `_RAIL_UNDEFINED_IDENT.<name>` (after a `; ERROR undefined: <name>` comment).
   -- ld refused it as an undefined symbol; here it would bind to libSystem and
   -- fail in dyld at launch, so it is refused by name before the layout.
   let undef = lk_undefined_idents imports []

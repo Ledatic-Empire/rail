@@ -81,7 +81,7 @@ to libSystem (ordinal 1). `nx` is 1 when any import is a libsqlite3 one, else 0.
 
 A text label `_main` (the entry point), a symbol `_rail_arena_init` (the module initialiser;
 the compiler's runtime defines it), and at least one import. A name the compiler could not
-resolve appears as a call to `_RAIL_UNDEFINED_IDENT_<name>` and the linker refuses the file;
+resolve appears as a call to `_RAIL_UNDEFINED_IDENT.<name>` and the linker refuses the file;
 so does an instruction the assembler has no encoding for, and a `@PAGE` reference to an
 unknown symbol.
 

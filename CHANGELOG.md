@@ -5,6 +5,60 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **No name the compiler makes up can be written in a program** (2026-12-11). Tests t445 and
+  t446, 429/429. Every name the compiler makes up for itself now has a `.`, which the lexer never
+  puts in an identifier: the binder of a match on an expression (`.m<N>`), the markers code
+  generation reads (`.int.x`, `.float.x`, `.float_ret.f`, `.float_const.f`, `.bool.x`,
+  `.bool_ret.f`, `.argbool.f.i`, `.argf.f.i`, `.rt.f`, `.self.f`, `.self_lbl`, `.nregs`,
+  `.if_float`, `.ret_raw`, `.prog_float`, tools/types.rail's included), the labels `_lambda.N`,
+  `_x86_lambda.N`, `_f.gen`, `_memo.f` and `_RAIL_UNDEFINED_IDENT.f`, the head `.expr` that
+  `ast_flat` (tools/ast.rail) gives an application of an expression, the map-fusion parameter
+  `.fx`, the constructor-value binders `.ca<i>` and `.c<i>`, the `auth` binders and helpers (`.t`,
+  `.f<i>`, `.x`, `.v`, `.pbuf`, `.exp`, `.pj`, `.vbuf`, `.parts`, `auth.enc`, `auth.fields`; the
+  helpers' text still spells identifiers, and `auth_rename_toks` turns each `__auth_x` into
+  `auth.x` after the tokenizer) and the `#grad` binders and helpers (`.d`, `.go`, `.gi`,
+  `.rbar<i>`, `.radj.`, `.wrt`, `.gy`, `.gys`, `.vx`, `.vc` and the rest). The did-you-mean search
+  skips a name with a `.`. tools/v5/link_lib.rail reads a `.` in the symbol before `@PAGE` and the
+  Linux rewrite takes one before `@PAGEOFF`, so `_memo.f` links on both. An import found nowhere
+  is the empty string, which no path that was found can be; it was `_NOT_FOUND`.
+  - **Root cause.** The parser and the passes after it spelled each name they made up as an
+    identifier, with a `__` or `_` a program can also write, so a program that wrote one was
+    captured. `mk_match_bound` named the binder `__m<N>`, N the count of the tokens after the arms
+    with newlines counted: `mb_f __m19 x = match x + 0` with the arm `| y -> __m19` printed 2, not
+    1 (t445), and adding or deleting blank lines moves N onto or off such a name. t446 holds one
+    program per name, each spelling it; on the seed before this change: the float marker
+    (`__float_x` as a parameter) read x as a double and the program died with signal 11; so did
+    the register count marker (`__nregs`); the self-call marker (`__self_in_s`) sent the loop to
+    label -1, which the assembler refused; the lambda's label `_lambda_2` was the function
+    `lambda_2`'s, so `lambda_2 2` printed 3, not 200; the fused map's parameter took the program's
+    `_fx` (`[3, 6]`, not `[102, 104]`); the gradient's selector and output took the program's
+    constants `__gi` and `__go` (0, and the bits of a pointer read as a double, a denormal that
+    differs from run to run, not 3 and 3); the prover's buffer took the program's `__pbuf`
+    (`charlie charlie!`, not `charlie! charlie!`); and a call to the undefined `in_u` reached the
+    program's `RAIL_UNDEFINED_IDENT_in_u` and ran (42), where it is now refused at link. A path
+    was met the same way: `resolve_quoted_import` and `resolve_bare_import` answered `_NOT_FOUND`
+    for an import found nowhere and `pprog_pin` read any path that began with it as that, so
+    `import "_NOT_FOUND_lib.rail"` and `import _NOT_FOUND`, both files present, were "cannot open
+    import" (t446's last case; both print their value now).
+  - **Considered.** A count that skips newlines, for the binder, against a spelling no program can
+    write: the count would fix that one name and leave the class, so the spelling, for every name
+    the compiler makes up. A `.`, because the lexer never puts one in an identifier and the
+    in-process linker, GNU as and GNU ld accept it in a symbol. For an import found nowhere, the
+    empty string against a separate flag: a path that was found is never empty, so no second
+    value has to travel with it.
+  - **Measured.** The names do not reach a macOS binary, whose symbol table holds `_main` and the
+    imports: the self-compile reached its fixed point in one cycle (the base's seed and the new one
+    build the same 1321752 bytes from this source), and examples/fibonacci, closures,
+    pattern_matching, lists and hello, a memoized `fib`, a `#grad` and an `auth` program compile to
+    the bytes they did on the base's seed (cmp exit 0 for each). Linux ARM64: the `.text` of
+    closures and of the `#grad` program is the same; in the memoized program's, two `adrp` lines
+    differ because the memo table now follows `_rail_young_a` in the bss. x86-64: closures'
+    assembly differs only in the spelling `_x86_lambda.`, and GNU as makes objects that
+    disassemble the same.
+  - **Not claimed.** The names a program calls stay identifiers on purpose (`f__grad`, `f__rgrad`,
+    `f__prove`, `f__verify`, `proj_of_T`, `digest_T`, an import's `M_name`), and a function named
+    like a runtime label (`rail_alloc`) still meets the runtime's, which is not a name the compiler
+    makes up.
 - **The collector marks block starts only** (2026-12-11). Tests t423 to t429; 412/412. A program
   importing `stdlib/https_strict.rail` was refused with a false type error, or died with exit 139,
   at some output-prefix lengths and not at others; nothing in it was wrong.
@@ -297,6 +351,83 @@ All notable changes to Rail are documented here.
   jobs, or that two runs at once (a pull request and master) stay within five.
 
 ### Added
+- **One canonical form for Rail source: `rail_native fmt`** (2026-12-11). Tests t447 to t459,
+  442/442. `rail_native fmt <file.rail> ...` puts each file in the canonical form and prints the
+  name of each one it changed; `fmt --check` writes nothing, prints the name of each file that is
+  not canonical and exits 1 if there is one. No option changes the form. Version 1 changes only
+  whitespace the lexer drops or counts as one column: LF line ends, no space, tab or CR at the end
+  of a line, a tab outside a string or comment becomes one space, a run of blank lines becomes
+  one, no blank line at the start, one newline at the end. A string literal's bytes never change;
+  a comment changes only at the end of its line. Before writing, `fmt` compares the compiler's own
+  tokens for the old and the new text (`fmt_same_tokens`: `tc`, both layout passes, positions
+  dropped, newline runs read as one) and on any difference writes nothing and says the formatter
+  is at fault. It writes through its own path (`fmt_replace`): a temporary made by `mktemp` beside
+  the file starts as a copy of it (`cp -p`, or `cp --preserve=all` where cp is GNU's), must have
+  its owner, group and mode by `stat` before the new text goes in, and is renamed over the file
+  once its size and `stat` are checked again. So the file keeps its owner, group, mode, ACL and
+  extended attributes, and is replaced only when this user may write it (`[ -w ]`, access(2)).
+  Through a symbolic link the file the link names is replaced and the link kept. A file with a NUL
+  byte (`--check` too), a second hard link, one this user cannot write, one beside which `mktemp`
+  makes no file (its message is shown) and one whose owner or group no copy this user makes can
+  have is named, with what to do, and left untouched. CI runs `fmt --check` over every tracked
+  `.rail` file, the generated files and the decimal64 text the seed embeds included, with no
+  exemption list.
+  - **Root cause.** No formatter existed. The Rust `rail fmt` (src/fmt.rs, v0.6.0, 2026-03-14)
+    left with the Rust code the next day, and its indent rounding would now change meaning. Layout
+    is read in three places in `tools/compile.rail`, written down nowhere else: `tc` (`is_space`:
+    a tab is one column; a CR outside a string is dropped), `strip_nl_pp_loop` (a `(` or `[` line
+    continues the line before when it starts right of that logical line, and a blank line ends
+    that) and `layout_match` (an arm left of a nested match's arms closes it, t290). Only t290 was
+    pinned; t451 to t453 pin the other three facts `fmt` relies on. The review of the first
+    version found four defects, each reproduced and failing its test before the fix. A fourth
+    place read layout: `mk_match_bound` named the binder of a match on an expression `__m<N>`, N
+    the tokens after the arms with newlines counted, so deleting blank lines renamed it onto a
+    parameter of that spelling and the program printed 2, not 1, while the token check, which
+    reads a newline run as one, passed (t454). That binder, and every other name the compiler
+    makes up, now has a spelling no program can write ("No name the compiler makes up can be
+    written in a program", under Fixed, t445 and t446). `write_named`, which fmt wrote through,
+    turned a symbolic link into a copy and left its target as it was, parted hard links, gave the
+    file 0644 less the umask (a 0600 file became readable by all) and replaced a file with no
+    write bit (t455, t457). `read_file` stops at a NUL byte, and fmt wrote back the part before it
+    (t456). The second review found the write path still changed who may read or write a file,
+    each reproduced on the seed before the fix and failing its test: a new file given only the
+    mode took the directory's group (a 0640 file of group staff came back wheel) and lost its ACL
+    and extended attributes, and `fmt_replace` read the owner write bit, so a file an ACL forbade
+    this user to write was replaced and came back writable (t458); every `mktemp` failure was
+    blamed on the directory, a 245-byte name included, whose temporary's name is too long (t459);
+    the hard-link refusal advised moving a copy over the file, which parts the links (t455). t445
+    and t454 named a parameter after a hand-counted N; they read it with the parser now
+    (`binder_n`), so an edit to their programs cannot move it off the parameter.
+  - **Considered.** A full pretty-printer (parse keeping comments, print one style for indentation,
+    spacing and line breaks) against a whitespace normaliser that checks itself. Chosen: the
+    normaliser. It is the mechanism any later rule needs (the command, the self-check, the CI step,
+    the pinned layout facts), and its safety is measured: the formatted compiler sources reproduce
+    the committed seed byte for byte. A printer would rewrite thousands of lines and needs a
+    comment-keeping parser, and which style it prints is the owner's decision; that decision is
+    left open. `fmt` lives in the compiler so its check uses the tokenizer that compiles. For the
+    write, a temporary that starts as a copy of the file and is checked by `stat`, against a new
+    file given the owner and group by chown and chgrp (it keeps no ACL or extended attribute, and
+    chgrp gives only a group the user is in) and against writing the file in place (keeps
+    everything, but a failed write leaves part of it): the copy keeps the rename, so a file is
+    whole or untouched, and lets cp carry what no portable tool lists.
+  - **Measured** (this seed, a 24 GB Mac with other work running, three runs each, the range
+    given). `fmt --check` over the 237 tracked `.rail` files: 1.93 to 1.96 s and 1.57 GB peak
+    resident before the tree was formatted (15 files named, each through the token check), 1.19 s
+    and 0.35 GB once it is (none named). `fmt` of `tools/compile.rail` alone, unformatted: 0.76 s,
+    1.39 GB.
+  - **Not claimed.** Canonical indentation, spacing within a line, line breaks or blank lines
+    between declarations; anything about files that are not Rail source. The compiler still reads
+    a source only up to a NUL byte; fmt refuses such a file, a compile does not. A text that ends
+    inside an unterminated string keeps its end as written, a file with no line that is not blank
+    becomes empty, a CR that does not end a line is kept. A killed `fmt` can leave its temporary,
+    `name.rail.XXXXXX`, beside the file (a SIGKILL cannot be caught). Not run: Linux (GNU
+    `cp --preserve=all` and GNU `stat`, and what each keeps there) and a file of another owner (no
+    second account here; the `stat` check refuses one by its owner, untested). The ACL and the
+    extended attributes are carried by cp and held by t458 on macOS; fmt compares only the
+    owner, group and mode after the copy, so an attribute cp drops without failing would be lost.
+    Peak memory grows with the file, about 1,700 bytes per byte (one run each: 1.19 GB for a
+    0.70 MB file, 2.39 GB for 1.42 MB, 4.79 GB for 2.90 MB of 120,000 lines), and an error line
+    goes to stdout with the names fmt prints, as every compiler error does.
 - **The compiler and every file a build reads, pinned in rail.toml** (2026-12-11). Tests t430 to
   t444, 427/427. `rail_native version` (and `--version`) prints the sha256 of the running
   compiler's binary, the value `shasum -a 256` gives and docs/STATUS.md prints for the seed.

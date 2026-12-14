@@ -2105,7 +2105,7 @@ import "stdlib/<name>.rail"
 
 > float_dot a b : scalar inner product  sum_i a_i * b_i.  The generalized readout
 > L = float_dot y g treats g as a fixed upstream cotangent on the net output y;
-> its VJP wrt y is g, so net__rgrad seeds __cty_i = g_i * __gy. With g = ones this
+> its VJP wrt y is g, so net__rgrad seeds .cty_i = g_i * .gy. With g = ones this
 > reduces to float_arr_sum (the proven slice-5b readout), so it strictly generalizes.
 
 

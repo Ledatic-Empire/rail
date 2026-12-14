@@ -85,7 +85,6 @@ lower_c c =
   if k < 65 then c else if k > 90 then c else char_from_int (k + 32)
 lower s = join "" (map lower_c (chars s))
 
-
 -- the chars before the first c of the string (the whole string if c is absent)
 before c s =
   let i = str_find c s
@@ -220,7 +219,6 @@ merge_tree m t = match t
   | MapNode k v l r -> merge_tree (merge_tree (put_sym m k 0 true) l) r
 
 has_str s xs = if xs == [] then false else if head xs == s then true else has_str s (tail xs)
-
 
 -- labels and strings of the runtime assembly: `_name:` at the start of a line, `.global _name`
 add_asm_file m path =

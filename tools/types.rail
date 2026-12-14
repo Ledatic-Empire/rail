@@ -474,7 +474,7 @@ hm_ast_node node d = match node
 hm_ast_operand a0 d = let a = at_peel a0 in match a
   | NOp o l r -> cat ["(", hm_ast_n a d, ")"]
   | _ -> hm_ast_n a d
-hm_ast_app node d = let (f, args) = ast_flat node in cat [if f == "_expr" then "(..)" else f, " ", join " " (hm_ast_args args (d - 1))]
+hm_ast_app node d = let (f, args) = ast_flat node in cat [if f == ".expr" then "(..)" else f, " ", join " " (hm_ast_args args (d - 1))]
 hm_ast_args args d = if args == [] then [] else cons (hm_ast_paren (head args) d) (hm_ast_args (tail args) d)
 hm_ast_paren a0 d = let a = at_peel a0 in match a
   | NApp f x -> cat ["(", hm_ast_n a d, ")"]
@@ -798,7 +798,7 @@ hm_lost_write st env cx node fname args =
           else 0
     | _ -> 0
 hm_app_ty st env cx node fname args ats k =
-  if fname == "_expr" then
+  if fname == ".expr" then
     let ft = hm_infer st env cx (ast_app_fn node)
     hm_call st ft ats node "c" (0 - 1) k
   else
@@ -1551,9 +1551,9 @@ hm_result_kind st sa fi =
       let j = hm_param_index st fi r
       if j < 0 then 0 else if j >= 32 then 0 else let k = arr_get sa (fi * 32 + j) in if k < 0 then 0 else k
 
--- The markers get_arities hands codegen: __argf_<fn>_<i> = the kind of parameter i (2 =
+-- The markers get_arities hands codegen: .argf.<fn>.<i> = the kind of parameter i (2 =
 -- arrives as raw float bits, 1 = an int, 3 = a heap value, 0 = anything),
--- __float_ret_<fn> for a result that leaves as raw float bits, and __float_const_<fn> when
+-- .float_ret.<fn> for a result that leaves as raw float bits, and .float_const.<fn> when
 -- that fn has no parameters (naming it evaluates it). When the rounds did not
 -- settle, every parameter is 0 and no result is raw (the generic representation is always
 -- correct).
@@ -1569,23 +1569,23 @@ hm_marks st sa fi nf acc =
     let nm = hm_fn_name d
     let acc1 = hm_param_marks sa nm fi (length (hm_fn_params d)) 0 acc
     let fr = hm_result_kind st sa fi == 2
-    let acc2 = if fr then cons (cat ["__float_ret_", nm], 1) acc1 else acc1
+    let acc2 = if fr then cons (cat [".float_ret.", nm], 1) acc1 else acc1
     -- a float constant (no parameters): naming it IS the float, not a closure
-    let acc3 = if fr && hm_fn_params d == [] then cons (cat ["__float_const_", nm], 1) acc2 else acc2
+    let acc3 = if fr && hm_fn_params d == [] then cons (cat [".float_const.", nm], 1) acc2 else acc2
     hm_marks st sa (fi + 1) nf (hm_bool_marks st fi nm acc3)
--- __bool_ret_<fn> when fn's result is a bool and __argbool_<fn>_<i> when parameter i is: a bool is
+-- .bool_ret.<fn> when fn's result is a bool and .argbool.<fn>.<i> when parameter i is: a bool is
 -- an int at run time, so only these tell `show` to print true or false. A type forced to dyn
 -- is not bool, so a marker never claims more than every value reaching it.
 hm_bool_marks st fi nm acc =
   let ft = hm_prune st (arr_get (hm_fntys st) fi)
   if hm_head ft != "fn" then acc
   else
-    let acc1 = if hm_head (hm_prune st (hm_ret ft)) == "bool" then cons (cat ["__bool_ret_", nm], 1) acc else acc
+    let acc1 = if hm_head (hm_prune st (hm_ret ft)) == "bool" then cons (cat [".bool_ret.", nm], 1) acc else acc
     hm_bool_params st (hm_tys ft) nm 0 acc1
 hm_bool_params st ps nm i acc =
   if ps == [] then acc
   else
-    let acc1 = if hm_head (hm_prune st (head ps)) == "bool" then cons (cat ["__argbool_", nm, "_", show i], 1) acc else acc
+    let acc1 = if hm_head (hm_prune st (head ps)) == "bool" then cons (cat [".argbool.", nm, ".", show i], 1) acc else acc
     hm_bool_params st (tail ps) nm (i + 1) acc1
 hm_param_marks sa nm fi np i acc =
   if i >= np then acc

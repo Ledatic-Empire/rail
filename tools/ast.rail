@@ -50,14 +50,14 @@ ast_is_err d = match d
 
 -- ── walking the tree ──
 -- `f a b` is NApp (NApp f a) b: the name at the head and the arguments in order, or
--- ("_expr", []) when the head is not a name
+-- (".expr", []) when the head is not a name
 ast_flat n = match n
   | NApp f a -> ast_flat_app f a
   | NVar v -> (v, [])
   -- a parenthesized head is no node of its own: `(f a) b` is `f a b` with or without positions
   | NAt p x -> ast_flat x
   | NSrc f x -> ast_flat x
-  | _ -> ("_expr", [])
+  | _ -> (".expr", [])
 ast_flat_app f a = let (nm, args) = ast_flat f in (nm, append args [a])
 ast_app_fn n = match n
   | NApp f a -> ast_app_fn f

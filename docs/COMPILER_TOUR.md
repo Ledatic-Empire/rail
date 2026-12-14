@@ -66,7 +66,13 @@ characters. The two forms give identical tokens, so the fixed point did not move
 A token is `(tag, text, position)`. The position (line * 4096 + column) is zipped in by
 `tok_zip` after the layout passes, so the parser can say where an expression starts.
 
-Defined here: `is_digit`, `is_alpha`, `kw_list`, `tc`, `tc2`, `tc3`, `strip_nl_pp`, `tokenize`, `tokenize_with_pos`, `tok_zip`.
+The formatter lives here because it must read text as `tc` does. `fmt_text` is the canonical
+form (`rail_native fmt`): `fmt_walk` follows strings, escapes and comments as `tc` does and
+changes only whitespace the lexer drops or counts as one column. `fmt_same_tokens` is its
+self-check: two texts mean the same when `tc` and both layout passes give the same tokens, with
+positions dropped and a run of newlines read as one.
+
+Defined here: `is_digit`, `is_alpha`, `kw_list`, `tc`, `tc2`, `tc3`, `strip_nl_pp`, `tokenize`, `tokenize_with_pos`, `tok_zip`, `fmt_text`, `fmt_walk`, `fmt_same_tokens`.
 
 ## 2. Parser: tokens to the typed syntax tree
 
@@ -79,7 +85,9 @@ multiplication, addition, comparison, `&&`, `||` and the pipe, and `pe` is the w
 expression including `if`, `match` and `try`.
 
 Patterns and declarations follow: `pmarms` parses match arms, `pguard` a guard,
-`mk_match` turns a lowercase name used as a pattern into a binding, `ptype` and
+`mk_match` turns a lowercase name used as a pattern into a binding (a scrutinee that is not a
+variable is bound first to `.m<N>`: every name the compiler makes up has a `.`, which no
+identifier has, so none can meet a program's own), `ptype` and
 `pvariants` parse a type declaration (`count_params` reads each constructor's fields, the
 `auth` modifier included), `pdcl` parses one declaration, and `pprog_ast` parses the
 program: imports first, each resolved by `resolve_quoted_import` or `resolve_bare_import` (the
@@ -191,7 +199,7 @@ Defined here: `self_loop_emit`, `check_bottom_test`, `self_dec_value`, `self_loo
 
 What `compile_func` (section 10) asks about a function before writing a byte of it.
 `all_params_int` and `body_has_float` are the syntactic questions; `mark_int_params` and
-`mark_float_params` plant the `__int_` and `__float_` markers the loaders read, the second
+`mark_float_params` plant the `.int.` and `.float.` markers the loaders read, the second
 conservatively (only a use that is unambiguously float marks a parameter; the long comment
 above `param_is_float` says what is deliberately not inferred and why). `is_self_rec` and
 `is_pure_fn` decide the register loop and the auto-memoisation. `max_sl` predicts the
@@ -335,7 +343,13 @@ without `--out-prefix` is private and leaves nothing, that the driver refuses an
 does not understand and names the fix. A probe a broken driver would turn into a suite run or a
 self-compile runs a hard link to the compiler (`probe_dir`) from a directory with no `tools/`. A test
 program writes its data beside its own binary; the suite keeps its other files and its probe
-prefixes in one directory of its own, removed at the end. `run_infer_test` checks the kind the types give a result.
+prefixes in one directory of its own, removed at the end. The `fmt` cases share one probe,
+`fmt_probe_src`: every fault the canonical form removes, and what it must keep. `binder_n` reads
+the N of a match's binder with the compiler's own parser, so t445 and t454 name a parameter
+after it whatever their programs say.
+`driver_invented_names` runs one program per name the compiler once made up as an identifier,
+each spelled by the program, and `driver_import_sentinel` imports files named like the value an
+import found nowhere once had. `run_infer_test` checks the kind the types give a result.
 `runner_judges_evidence` tests the judge itself.
 
 `run_tests` ends by counting its booleans and printing `N/N tests passed`; the exit
@@ -345,7 +359,7 @@ with a case missing. `tools/verify/tour_check.rail` compares that literal with e
 smoke run. Also here, between the infer tests and the dump: `compile_file`, the plain
 `./rail_native file.rail` driver, and `infer_dump_files` behind `rail infer`.
 
-Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_out_prefix_misplaced`, `driver_import_diamond`, `run_test`, `judge_test`, `get_test_result`, `run_env`, `runner_judges_evidence`, `run_infer_test`, `compile_file`, `infer_dump_files`, `run_tests_quick`, `run_tests`.
+Defined here: `driver_run_returns_exit_code`, `driver_unknown_option`, `driver_out_prefix_misplaced`, `fmt_probe_src`, `driver_fmt_canonical`, `binder_n`, `driver_invented_names`, `driver_import_sentinel`, `driver_import_diamond`, `run_test`, `judge_test`, `get_test_result`, `run_env`, `runner_judges_evidence`, `run_infer_test`, `compile_file`, `infer_dump_files`, `run_tests_quick`, `run_tests`.
 
 ## 15. Self-compile
 
@@ -377,10 +391,16 @@ an output that cannot be written. `generate_code` asks a local model for a progr
 compiles what comes back.
 `dispatch_get`, `dispatch_pkg` and `dispatch_packages` are the package manager over
 a project's rail.toml; `dispatch_version` prints the compiler's sha256 and `dispatch_pin` writes
-it and the sha256 of every file the programs read into rail.toml. `guards_unsupported` refuses a program with match guards for the x86 back end,
+it and the sha256 of every file the programs read into rail.toml. `dispatch_fmt` is `fmt`:
+`fmt_settle` writes a file's canonical form only when `fmt_same_tokens` holds, and with
+`--check` writes nothing; `fmt_replace` is its own write path (not `write_named`): a temporary
+that starts as a copy of the file, so it has its owner, group, mode, ACL and extended attributes
+(`fmt_stat_sh` compares the first three), renamed over it, and through a symbolic link the target
+replaced beside itself; a file with a second hard link, one this user cannot write, one beside
+which mktemp makes no file and one whose owner or group no copy can have are refused. `guards_unsupported` refuses a program with match guards for the x86 back end,
 which compiles an arm without its guard.
 
-Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_version`, `dispatch_pin`, `dispatch_packages`.
+Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_fmt`, `fmt_settle`, `fmt_replace`, `fmt_stat_sh`, `dispatch_version`, `dispatch_pin`, `dispatch_packages`.
 
 ## 17. x86_64 backend: Linux, System V AMD64 ABI, glibc-linked
 
@@ -400,17 +420,18 @@ Defined here: `x86_cg`, `x86_cg2`, `x86_cg_bi`, `x86_cg_arms`, `x86_compile_func
 fix: an unknown option (with `rail_usage`, the text `--help`, `-h` and `help` print), and an
 `--out-prefix` with no path, an empty one, one with no command after it, or one anywhere but
 first, or spelled `--out-prefix=P` (the words after `run <file>` are the program's and are not
-read); `extra_words_refused` refuses a word after the source of a command that takes one file.
+read); `extra_words_refused` refuses a word after the source of a command that takes one file,
+and `fmt_words_refused` an `fmt` with no file or with an option other than a first `--check`.
 `parse_out_prefix`
 strips the `--out-prefix <path>` (a path that starts with `-` is handed on with ./ in front, so
 no tool reads it as an option), which every command that writes a product honors (without it the
 products keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
 `self`, `run`, `x86`, `linux`, `parse-check`, `get`, `pkg`, `packages`, `version` (and
-`--version`), `pin`, `asm`, `types`, `infer`, `generate`, `deploy`, or a file name to compile; `test` runs only at the repository
+`--version`), `fmt`, `pin`, `asm`, `types`, `infer`, `generate`, `deploy`, or a file name to compile; `test` runs only at the repository
 root (`suite_at_root`). With no arguments it runs the suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;
 `dispatch_deploy` cross-compiles for Linux and copies the binary over ssh.
 
-Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `extra_words_refused`, `suite_at_root`, `main`, `dispatch_asm`, `dispatch_deploy`.
+Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `extra_words_refused`, `fmt_words_refused`, `suite_at_root`, `main`, `dispatch_asm`, `dispatch_deploy`.
 
 ## The gates, and where each lives
 

@@ -26,6 +26,13 @@ main =
   0
 ```
 
+## Names the compiler makes up
+
+The names the compiler makes up for itself (the binder of a match on an expression, its
+markers, lambda labels, the helpers `#grad` and `auth` types add) each have a `.`, which no
+identifier has, so no name a program writes can meet one (t445, t446). The names you call stay
+identifiers: `f__grad`, `f__rgrad`, `f__prove`, `f__verify`, `proj_of_T`, `digest_T`.
+
 ## Comments
 
 Line comments start with `--`:
@@ -36,6 +43,46 @@ main = 42  -- inline comment
 ```
 
 There are no block comments.
+
+## Layout and formatting
+
+Layout means something in three places, and nowhere else:
+
+1. Whether a newline separates two tokens: inside `(...)` and `[...]` a newline is ignored;
+   outside them a function application stops at one (a newline may come before `then`, `else`,
+   an arm or a let's body).
+2. A line that opens with `(` or `[` continues the line before it when it starts to the right of
+   that logical line's first token; a blank or comment line between them ends the continuation.
+3. A line that opens with `|` belongs to the innermost open `match` whose arms are not to its
+   right: an arm left of a nested match's arms closes that match.
+
+A tab is one column, as a space is. A carriage return outside a string is ignored, so CRLF and
+LF sources mean the same; so do one blank line and several. The suite pins these three facts
+(t451 to t453) and the match rule (t290).
+
+`rail_native fmt <file.rail> ...` puts each file in the canonical form and prints the name of
+each one it changed. `rail_native fmt --check <file.rail> ...` writes nothing, prints the name
+of each file that is not canonical and exits 1 if there is one. No option changes the form. The
+canonical form changes only whitespace: lines end in LF with no space, tab or CR before it, a tab
+outside a string or comment becomes one space, a run of blank lines becomes one, no blank line
+opens the file, and the file ends in one newline. The bytes of a string literal never change,
+and a comment changes only at the end of its line. A file with no line that is not blank becomes
+empty; a carriage return that does not end a line is kept. Before it writes a file, `fmt`
+compares the compiler's own tokens for the old and the new text and refuses on any difference.
+It does not choose indentation, spacing within a line or line breaks. CI runs `fmt --check` over
+every tracked `.rail` file.
+
+A file is written whole or not at all: the new text goes into a temporary beside it, made by
+`mktemp` (`name.rail.XXXXXX`) as a copy of the file, so it has the file's owner, group, mode, ACL
+and extended attributes (`stat` must agree on the first three before the text goes in), and is
+renamed over it. A `fmt` that is killed can leave that temporary behind. Through a symbolic link,
+the file the link names is formatted and the link stays a link. `fmt` names and leaves untouched
+a file it cannot read, one with a NUL byte (the compiler reads a source only up to one; `--check`
+refuses it too), one with a second hard link (a new file would part the names: format a copy
+elsewhere and `cp` it over the file, which every link sees), one this user cannot write (its
+mode, an ACL or a flag; for example `chmod u+w`), one beside which `mktemp` makes no file (its
+message is shown) and one whose owner or group no copy this user makes can have (format a copy
+elsewhere and `cp` it over the file), and exits 1; the other files are still done.
 
 ## Values and Types
 
