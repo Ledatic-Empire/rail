@@ -1071,7 +1071,10 @@ pin_seen es name =
 -- process: Linux names its executable in /proc, macOS through lsof (its first text file, as
 -- proc_pidpath gives it). Not a foreign proc_pidpath: the Linux build of the compiler links
 -- against tools/linux_libc.s, which has none, and adding one there moves every Linux program.
-compiler_exe _ = trim (shell "readlink /proc/$PPID/exe 2>/dev/null || lsof -a -p $PPID -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1")
+-- lsof is called where macOS keeps it, /usr/sbin, and by its bare name only when that file is not
+-- there (2026-12-14, t491; until then by the bare name alone, and a PATH without /usr/sbin, a
+-- launchd job's own or a cron's, left `version` and every pinned build with no identity).
+compiler_exe _ = trim (shell "readlink /proc/$PPID/exe 2>/dev/null || { l=/usr/sbin/lsof; [ -x $l ] || l=lsof; $l -a -p $PPID -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1; }")
 
 -- The sha256 of this compiler's own binary (compiler_exe), "" when it cannot be read: an
 -- unreadable path hashes as the empty input, and a compiler binary is never empty.
@@ -7904,6 +7907,19 @@ driver_expect_error_own_dir sd =
   let _ = print (if ok then "  PASS: both compiled cases wrote their assembly in the suite's directory" else cat ["  FAIL: [", n, "] ", a, x])
   ok
 
+-- t491: the compiler finds its own binary when /usr/sbin is not on PATH (a launchd job that sets
+-- its own PATH, a cron). macOS keeps lsof there and compiler_exe called it by its bare name: under
+-- PATH=/usr/bin:/bin `version` said "cannot read this compiler's own binary ()", `pin` wrote
+-- nothing and a pinned build was refused, while the suite passed wherever /usr/sbin was on PATH
+-- (2026-12-14)
+driver_pin_narrow_path sd =
+  let _ = print "  --- pin_identity_without_usr_sbin_on_path ---"
+  let d = pin_project sd "np"
+  let got = shell (cat [pin_in d, "me=$(h \"$r/rail_native\"); v=$(HOME=$PWD PATH=/usr/bin:/bin \"$r/rail_native\" version 2>&1); [ \"$v\" = \"$me\" ] && echo version=same || echo \"version=[$v]\"; HOME=$PWD PATH=/usr/bin:/bin \"$r/rail_native\" pin main.rail > pin.out 2>&1; p=$?; HOME=$PWD PATH=/usr/bin:/bin \"$r/rail_native\" --out-prefix o main.rail > o.out 2>&1; echo \"pin=$p:rc=$?:$(grep -c -e \"$me\" rail.toml 2>/dev/null):$(ls o 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = got == "version=same\npin=0:rc=0:1:1\n"
+  let _ = print (if ok then "  PASS: version, pin and a pinned build with PATH=/usr/bin:/bin" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- the type gate's errors carry the file the function was written in
 driver_ty_import_names_its_file _ =
   let _ = print "  --- ty_import_names_its_file ---"
@@ -9217,7 +9233,8 @@ run_tests _ =
   let t488 = driver_fn_label_invented sd
   let t489 = driver_pin_link_two_spellings sd
   let t490 = driver_expect_error_own_dir sd
-  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0)
+  let t491 = driver_pin_narrow_path sd
+  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -9226,7 +9243,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/473 tests passed"]
+  let summary = cat [show total, "/474 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
