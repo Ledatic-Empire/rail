@@ -5,6 +5,18 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **A closure that only a fiber holds lives until `fiber_await` runs it** (2026-12-17). Test
+  t494, 477/477. `spawn` keeps the closure in a fiber record (`runtime/arm64/fiber.s`) whose
+  first word was a state, 0, so the collector took the record for a raw block and never traced
+  it: a closure the program held nowhere else (`spawn (\x -> total xs 0)` returned from the
+  function that built `xs`) was swept before the await ran it. Measured on master `1307845`:
+  exit 139 under `RAIL_GC_STRESS=50` and `=7`, while the same churn with the list held by a
+  local printed 499500. The record is now a tuple (tag 3) of the stack top, the closure and the
+  result, written whole before the stack's allocation can collect, so the closure and the result
+  are marked while the record is reachable; the state word, which nothing read, is gone. The
+  stack top lies at a block end, never a block start, so the mark passes it by. t494 runs the
+  fiber case and its control under `RAIL_GC_STRESS=50`; on the compiler before the fix it is the
+  one failing case of 477 (segmentation fault). The fiber now prints 499500 at N=50, 7 and 3.
 - **The REPL's `:load` says when a file is not there** (2026-12-17). Test t493, 476/476.
   `read_file` answers `""` for a file that is not there, and `:load` (`tools/repl.rail`) looked
   for the old `_NOT_FOUND` text instead, so a missing file and a directory were each reported as
