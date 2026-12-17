@@ -5,6 +5,17 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **A source with a NUL byte is refused** (2026-12-17). Test t492, 475/475. `read_file` stops at
+  the first NUL byte, and the compiler compiled the bytes before it and said nothing: a program
+  whose text went on past a NUL ran what came before it with exit 0 (measured on master
+  `1307845`: a 54-byte file compiled as its first 40 bytes and printed `before NUL`; an import
+  with a NUL at byte 16 lost every definition after it, silently). Now the program's own file
+  (`read_source`, every command that compiles: compile, `run`, `asm`, `x86`, `linux`, `types`,
+  `deploy`, `self`) and every file an `import` or `link` line reads (`pin_read`) is refused when
+  the file is longer than the text read, naming the file and the byte offset of the NUL, and the
+  build writes nothing. `fmt` keeps its own refusal (t456). t492 runs a NUL in the main file and
+  in an import, each with its control without the byte; on the compiler before the fix it is the
+  one failing case of 475 (`m=0:1:0`, `top=0:1:0`: exit 0, `before NUL` printed, no error).
 - **The compiler finds its own binary when `/usr/sbin` is not on PATH** (2026-12-14). Test t491,
   474/474. `compiler_exe`, the identity that `version`, `pin` and a `[toolchain]` pin hash, asked
   macOS for the running file through `lsof` by its bare name, and macOS keeps `lsof` in
