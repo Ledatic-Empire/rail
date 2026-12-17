@@ -1019,14 +1019,21 @@ type Pin =
   | PinRecord (arr [(str, str, str)])
 
 -- The one door through which those bytes enter a compile: the import branches of pprog_pin and
--- linked_asm read here and nowhere else. Unpinned it is read_file and one tag test. Pinned, the
--- bytes read are hashed (sha256 of exactly what was read) and compared, or recorded. Returns
--- (text, "") or ("", the error); `kind` says which line named the file ("q" a quoted import, "b"
--- a bare one, "l" a link), `name` is the [checksums] key, the name as that line spells it.
-pin_read pin kind name path = match pin
-  | PinOff -> (read_file path, "")
-  | PinCheck sums -> pin_verify sums kind (pin_what kind name) name path (read_file path)
-  | PinRecord cell -> pin_record cell (pin_what kind name) name path (read_file path)
+-- linked_asm read here and nowhere else. Unpinned it is read_file and the size check of
+-- nul_refusal (a file cut at a NUL byte is refused, t492). Pinned, the bytes read are hashed
+-- (sha256 of exactly what was read) and compared, or recorded. Returns (text, "") or ("", the
+-- error); `kind` says which line named the file ("q" a quoted import, "b" a bare one, "l" a
+-- link), `name` is the [checksums] key, the name as that line spells it.
+pin_read pin kind name path =
+  let text = read_file path
+  let err = nul_refusal path text
+  if length err > 0 then ("", err)
+  else pin_read_whole pin kind name path text
+
+pin_read_whole pin kind name path text = match pin
+  | PinOff -> (text, "")
+  | PinCheck sums -> pin_verify sums kind (pin_what kind name) name path text
+  | PinRecord cell -> pin_record cell (pin_what kind name) name path text
 
 pin_what kind name = if kind == "b" then cat ["import ", name] else if kind == "l" then cat ["link \"", name, "\""] else cat ["import \"", name, "\""]
 
@@ -6242,6 +6249,18 @@ not_dot c = c != "."
 -- (read_file; measured 2026-12-11: 29 of 54,830 bytes through `cat f | rail_native run
 -- /dev/stdin`); a redirect (`< f`) is read whole.
 read_source path =
+  let (src, ok) = read_source_any path
+  if ok == false then (src, ok)
+  else
+    let err = nul_refusal path src
+    if length err > 0 then
+      let _ = print (cat ["error: ", err])
+      ("", false)
+    else (src, true)
+
+-- What read_file gives for path, and whether the file could be read at all; a NUL byte in it is
+-- not judged here (fmt reads through this and says it in its own words, t456).
+read_source_any path =
   let src = read_file path
   if length src > 0 then (src, true)
   else
@@ -6250,6 +6269,14 @@ read_source path =
     else
       let _ = print (cat ["error: cannot read ", path])
       ("", false)
+
+-- The refusal of a source whose text read_file cut at a NUL byte, or "" when src is the whole file
+-- (2026-12-17, t492). read_file stops at the first NUL, so until then the compiler compiled the
+-- bytes before it and said nothing, for the program's own file and for an import alike.
+nul_refusal path src =
+  let nul = fmt_nul_at path src
+  if nul < 0 then ""
+  else cat [path, " has a NUL byte after ", show nul, " bytes; the compiler reads a source only up to its first NUL byte, so the file is refused (remove the byte; a program makes one at run time with char_from_int 0)"]
 
 -- Text at a path the caller named, whole or not at all: written to a name mktemp makes beside
 -- it and renamed over it, so two writers of one path each leave a complete file. The mode is
@@ -7920,6 +7947,18 @@ driver_pin_narrow_path sd =
   let _ = print (if ok then "  PASS: version, pin and a pinned build with PATH=/usr/bin:/bin" else cat ["  FAIL: [", got, "]"])
   ok
 
+-- t492: a source with a NUL byte is refused, the file named with where the NUL is, whether it is
+-- the program's own file or an import; the same files without the byte compile and run. read_file
+-- stops at the first NUL, and until 2026-12-17 the compiler compiled the bytes before it and said
+-- nothing: a program whose text went on past a NUL ran what came before it, exit 0
+driver_nul_source sd =
+  let _ = print "  --- source_with_a_nul_byte_refused ---"
+  let d = cat [sd, "/nul"]
+  let got = shell (cat ["r=$(pwd); mkdir -p ", d, " && cd ", d, " && printf 'main =\\n  let _ = print \"before NUL\"\\n  0\\n\\000\\nafter = 1\\n' > m.rail && printf 'sub_f x = x + 1\\n\\000\\nsub_g x = x + 2\\n' > sub.rail && printf 'import \"sub.rail\"\\nmain =\\n  let _ = print (show (sub_f 1))\\n  0\\n' > top.rail && tr -d '\\000' < m.rail > ok.rail; \"$r/rail_native\" run m.rail > m.out 2>&1; echo \"m=$?:$(grep -c 'before NUL' m.out):$(grep -c '^error: m.rail has a NUL byte after 40 bytes' m.out)\"; \"$r/rail_native\" run top.rail > top.out 2>&1; echo \"top=$?:$(grep -c '^2$' top.out):$(grep -c 'sub.rail has a NUL byte after 16 bytes' top.out)\"; \"$r/rail_native\" run ok.rail > ok.out 2>&1; echo \"ok=$?:$(grep -c 'before NUL' ok.out)\"; tr -d '\\000' < sub.rail > s.tmp && mv s.tmp sub.rail; \"$r/rail_native\" run top.rail > top2.out 2>&1; echo \"sub=$?:$(grep -c '^2$' top2.out)\""])
+  let ok = got == "m=1:0:1\ntop=1:0:1\nok=0:1\nsub=0:1\n"
+  let _ = print (if ok then "  PASS: a NUL byte in the program's file or an import is refused with where it is; without it both run" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- the type gate's errors carry the file the function was written in
 driver_ty_import_names_its_file _ =
   let _ = print "  --- ty_import_names_its_file ---"
@@ -9234,7 +9273,8 @@ run_tests _ =
   let t489 = driver_pin_link_two_spellings sd
   let t490 = driver_expect_error_own_dir sd
   let t491 = driver_pin_narrow_path sd
-  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0)
+  let t492 = driver_nul_source sd
+  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0) + (if t492 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -9243,7 +9283,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/474 tests passed"]
+  let summary = cat [show total, "/475 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -9929,7 +9969,7 @@ fmt_files check files bad =
   else fmt_files check (tail files) (bad + fmt_one check (head files))
 
 fmt_one check path =
-  let (src, ok) = read_source path
+  let (src, ok) = read_source_any path
   if ok == false then 1
   else
     let nul = fmt_nul_at path src
