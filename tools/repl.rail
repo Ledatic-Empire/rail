@@ -1,4 +1,4 @@
--- repl.rail — Interactive REPL for Rail
+-- repl.rail: Interactive REPL for Rail
 --
 -- Reads expressions, wraps them in a main function, compiles + runs.
 -- Usage: ./rail_native run tools/repl.rail
@@ -93,13 +93,14 @@ drop_def lines key dropping =
     else if dropping && k == "" && length l > 0 then drop_def (tail lines) key true
     else cons l (drop_def (tail lines) key false)
 
--- :load file.rail — read every line and append it to the session defs.
+-- :load file.rail: read every line and append it to the session defs.
 -- Skips bare comments (`-- ...`) and the trailing `main = ...` if any
 -- (a REPL session has its own implicit main from each expression line).
 repl_load defs path =
   let raw = read_file path
-  if str_starts_with "_NOT_FOUND" raw then
-    let _ = print (cat ["  (file not found: ", path, ")"])
+  let why = if length raw > 0 then "ok" else repl_unreadable path
+  if why != "ok" then
+    let _ = print (cat ["  (", why, ": ", path, ")"])
     defs
   else
     let lines = str_split "\n" raw
@@ -107,6 +108,14 @@ repl_load defs path =
     let new_defs = if defs == "" then join "\n" kept else join "\n" (cons defs kept)
     let _ = print (cat ["  (loaded ", show (length kept), " line(s) from ", path, ")"])
     new_defs
+
+-- Why a file that read_file gave "" for cannot be loaded, or "ok" when it is there and readable
+-- (an empty file loads no line). read_file answers "" for a file that is not there; until
+-- 2026-12-17 this looked for the old "_NOT_FOUND" text instead, so a missing file was reported as
+-- "(loaded 0 line(s) from ...)" (t493).
+repl_unreadable path =
+  let q = cat ["'", str_replace "'" "'\\''" path, "'"]
+  head (split "\n" (shell (cat ["if [ ! -e ", q, " ]; then echo 'file not found'; elif [ -d ", q, " ] || [ ! -r ", q, " ]; then echo 'cannot read'; else echo ok; fi"])))
 
 -- Filter: drop comment-only lines, drop the main = ... block.  in_main
 -- toggles to true once we hit `main =` and stays true until EOF (a
@@ -223,7 +232,7 @@ print_meaningful lines =
       print_meaningful (tail lines)
 
 main =
-  let _ = print "Rail REPL v0.1 — type :q to quit, :defs to show definitions"
+  let _ = print "Rail REPL v0.1: type :q to quit, :defs to show definitions"
   let dir = head (split "\n" (shell "mktemp -d /tmp/rail_repl_XXXXXX"))
   let rc = repl_loop dir "" 0
   let _ = shell (cat ["rm -rf ", dir])

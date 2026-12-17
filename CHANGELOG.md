@@ -5,6 +5,14 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **The REPL's `:load` says when a file is not there** (2026-12-17). Test t493, 476/476.
+  `read_file` answers `""` for a file that is not there, and `:load` (`tools/repl.rail`) looked
+  for the old `_NOT_FOUND` text instead, so a missing file and a directory were each reported as
+  `(loaded 0 line(s) from ...)` (measured on master `1307845`). Now an empty answer is checked:
+  a path that is not there says `(file not found: PATH)`, a directory or an unreadable file
+  `(cannot read: PATH)`, and an empty file still loads no line. The REPL's banner and two of its
+  comments lose their em-dash (`Rail REPL v0.1: type :q to quit, ...`), and t493 pins the banner.
+  On the old `tools/repl.rail` t493 is the one failing case of 476.
 - **A source with a NUL byte is refused** (2026-12-17). Test t492, 475/475. `read_file` stops at
   the first NUL byte, and the compiler compiled the bytes before it and said nothing: a program
   whose text went on past a NUL ran what came before it with exit 0 (measured on master

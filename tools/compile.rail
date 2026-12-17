@@ -6482,6 +6482,19 @@ driver_repl_comparison sd =
   let _ = print (if ok then "  PASS: f redefined, f 1 is 3, then true, then 2" else cat ["  FAIL: got ", got])
   ok
 
+-- t493: the REPL's :load of a file that is not there says so, of a directory says it cannot read
+-- it, and a file that is there still loads (2026-12-17: read_file answers "" for a missing file and
+-- :load looked for the old "_NOT_FOUND" text instead, so it said "(loaded 0 line(s) from ...)").
+-- The banner is pinned with it (it carried an em-dash, against the house style).
+driver_repl_load_missing sd =
+  let _ = print "  --- repl_load_says_file_not_found ---"
+  let d = cat [sd, "/repl_t493"]
+  let o = cat [d, "/o"]
+  let got = shell (cat ["mkdir -p ", d, " && printf 'g x = x + 1\\nmain = 0\\n' > ", d, "/lib.rail && printf ':load ", d, "/none.rail\\n:load ", d, "\\n:load ", d, "/lib.rail\\ng 1\\n:q\\n' | ./rail_native --out-prefix ", d, "/bin run tools/repl.rail > ", o, " 2>&1; echo \"banner=$(grep -c '^Rail REPL v0.1: type :q to quit, :defs to show definitions$' ", o, ")\"; echo \"missing=$(grep -c '(file not found: ", d, "/none.rail)' ", o, "):$(grep -c '(cannot read: ", d, ")' ", o, "):$(grep -c 'loaded 0 line' ", o, ")\"; echo \"loaded=$(grep -c '(loaded 1 line(s) from ", d, "/lib.rail)' ", o, "):$(grep -c '^  2$' ", o, ")\""])
+  let ok = got == "banner=1\nmissing=1:1:0\nloaded=1:1\n"
+  let _ = print (if ok then "  PASS: :load says file not found, cannot read a directory, loads a file that is there; the banner has no em-dash" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- `rail run` reports the program's exit code when the program's last output line has no
 -- newline (the sentinel that carries the code used to be glued to that line and lost).
 driver_run_keeps_output_and_code sd =
@@ -9274,7 +9287,8 @@ run_tests _ =
   let t490 = driver_expect_error_own_dir sd
   let t491 = driver_pin_narrow_path sd
   let t492 = driver_nul_source sd
-  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0) + (if t492 then 1 else 0)
+  let t493 = driver_repl_load_missing sd
+  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0) + (if t492 then 1 else 0) + (if t493 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -9283,7 +9297,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/475 tests passed"]
+  let summary = cat [show total, "/476 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
