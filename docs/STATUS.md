@@ -8,9 +8,9 @@
 | Fact | Value | Verify it yourself |
 |---|---|---|
 | Release | v5.6.0 | `git describe --tags` |
-| Compiler | 12804 lines of Rail | `wc -l tools/compile.rail` |
-| Seed binary | 1569160 bytes | `wc -c rail_native` |
-| Seed sha256 | `ad121d47d19328dafb37fe236da6c754c98f930c20701f2453ed00f407a3342f` | `shasum -a 256 rail_native` |
+| Compiler | 12885 lines of Rail | `wc -l tools/compile.rail` |
+| Seed binary | 1569176 bytes | `wc -c rail_native` |
+| Seed sha256 | `0552127b4095110cd7ae9d15ec3c8f0e917d1e6a7d4b9d85fb891cb8bfbea60e` | `shasum -a 256 rail_native` |
 | Stdlib | 65 modules | `ls stdlib/*.rail \| wc -l` |
 | Non-Rail surface | 31 in-tree files | `SHIMS.md` |
 | Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |

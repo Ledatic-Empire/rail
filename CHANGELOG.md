@@ -443,6 +443,51 @@ All notable changes to Rail are documented here.
     hangs the parser; the x86 path refuses the compiler's own source.
 
 ### Fixed
+- **A closure that only a fiber holds lives until `fiber_await` runs it** (2026-12-17). Test
+  t522 (t494 when it merged), 477/477. `spawn` keeps the closure in a fiber record (`runtime/arm64/fiber.s`) whose
+  first word was a state, 0, so the collector took the record for a raw block and never traced
+  it: a closure the program held nowhere else (`spawn (\x -> total xs 0)` returned from the
+  function that built `xs`) was swept before the await ran it. Measured on master `1307845`:
+  exit 139 under `RAIL_GC_STRESS=50` and `=7`, while the same churn with the list held by a
+  local printed 499500. The record is now a tuple (tag 3) of the stack top, the closure and the
+  result, written whole before the stack's allocation can collect, so the closure and the result
+  are marked while the record is reachable; the state word, which nothing read, is gone. The
+  stack top lies at a block end, never a block start, so the mark passes it by. t522 runs the
+  fiber case and its control under `RAIL_GC_STRESS=50`; on the compiler before the fix it is the
+  one failing case of 477 (segmentation fault). The fiber now prints 499500 at N=50, 7 and 3.
+- **The REPL's `:load` says when a file is not there** (2026-12-17). Test t521 (t493 when it merged), 476/476.
+  `read_file` answers `""` for a file that is not there, and `:load` (`tools/repl.rail`) looked
+  for the old `_NOT_FOUND` text instead, so a missing file and a directory were each reported as
+  `(loaded 0 line(s) from ...)` (measured on master `1307845`). Now an empty answer is checked:
+  a path that is not there says `(file not found: PATH)`, a directory or an unreadable file
+  `(cannot read: PATH)`, and an empty file still loads no line. The REPL's banner and two of its
+  comments lose their em-dash (`Rail REPL v0.1: type :q to quit, ...`), and t521 pins the banner.
+  On the old `tools/repl.rail` t521 is the one failing case of 476.
+- **A source with a NUL byte is refused** (2026-12-17). Test t520 (t492 when it merged), 475/475. `read_file` stops at
+  the first NUL byte, and the compiler compiled the bytes before it and said nothing: a program
+  whose text went on past a NUL ran what came before it with exit 0 (measured on master
+  `1307845`: a 54-byte file compiled as its first 40 bytes and printed `before NUL`; an import
+  with a NUL at byte 16 lost every definition after it, silently). Now the program's own file
+  (`read_source`, every command that compiles: compile, `run`, `asm`, `x86`, `linux`, `types`,
+  `deploy`, `self`) and every file an `import` or `link` line reads (`pin_read`) is refused when
+  the file is longer than the text read, naming the file and the byte offset of the NUL, and the
+  build writes nothing. `fmt` keeps its own refusal (t456). t520 runs a NUL in the main file and
+  in an import, each with its control without the byte; on the compiler before the fix it is the
+  one failing case of 475 (`m=0:1:0`, `top=0:1:0`: exit 0, `before NUL` printed, no error).
+- **The compiler finds its own binary when `/usr/sbin` is not on PATH** (2026-12-14). Test t519
+  (t491 when it merged), 474/474. `compiler_exe`, the identity that `version`, `pin` and a `[toolchain]` pin hash, asked
+  macOS for the running file through `lsof` by its bare name, and macOS keeps `lsof` in
+  `/usr/sbin`. Under a PATH without it (measured with
+  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`, what a launchd job that sets its own PATH
+  has) `rail_native version` answered `error: cannot read this compiler's own binary ()` with
+  exit 1, `pin` wrote nothing, a pinned build was refused, and the suite on master `b08abc7`
+  was 462 of 473: the eleven cases were t430 to t435, t437, t440 to t442 and t489. CI was green
+  throughout, because its runner has `/usr/sbin` on PATH. It was found the evening the pin
+  merged, by a measure that runs under such a PATH. `compiler_exe` now calls
+  `/usr/sbin/lsof`, and the bare name only when that file is not there. A build with no pin
+  table never asked and is unchanged. t519 runs `version`, `pin` and a pinned build under
+  `PATH=/usr/bin:/bin`; on the compiler before the fix it is the one failing case of 474
+  (`version=[error: cannot read this compiler's own binary ()]`).
 - **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305
   changed with them. Where two parts of the toolchain disagreed and nothing compared them, and the
   compiler holds the fact, the program is refused with the fix named: each refused program was

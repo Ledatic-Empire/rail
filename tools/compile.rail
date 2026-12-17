@@ -1022,14 +1022,21 @@ type Pin =
   | PinRecord (arr [(str, str, str)])
 
 -- The one door through which those bytes enter a compile: the import branches of pprog_pin and
--- linked_asm read here and nowhere else. Unpinned it is read_file and one tag test. Pinned, the
--- bytes read are hashed (sha256 of exactly what was read) and compared, or recorded. Returns
--- (text, "") or ("", the error); `kind` says which line named the file ("q" a quoted import, "b"
--- a bare one, "l" a link), `name` is the [checksums] key, the name as that line spells it.
-pin_read pin kind name path = match pin
-  | PinOff -> (read_file path, "")
-  | PinCheck sums -> pin_verify sums kind (pin_what kind name) name path (read_file path)
-  | PinRecord cell -> pin_record cell (pin_what kind name) name path (read_file path)
+-- linked_asm read here and nowhere else. Unpinned it is read_file and the size check of
+-- nul_refusal (a file cut at a NUL byte is refused, t520). Pinned, the bytes read are hashed
+-- (sha256 of exactly what was read) and compared, or recorded. Returns (text, "") or ("", the
+-- error); `kind` says which line named the file ("q" a quoted import, "b" a bare one, "l" a
+-- link), `name` is the [checksums] key, the name as that line spells it.
+pin_read pin kind name path =
+  let text = read_file path
+  let err = nul_refusal path text
+  if length err > 0 then ("", err)
+  else pin_read_whole pin kind name path text
+
+pin_read_whole pin kind name path text = match pin
+  | PinOff -> (text, "")
+  | PinCheck sums -> pin_verify sums kind (pin_what kind name) name path text
+  | PinRecord cell -> pin_record cell (pin_what kind name) name path text
 
 pin_what kind name = if kind == "b" then cat ["import ", name] else if kind == "l" then cat ["link \"", name, "\""] else cat ["import \"", name, "\""]
 
@@ -1074,7 +1081,10 @@ pin_seen es name =
 -- process: Linux names its executable in /proc, macOS through lsof (its first text file, as
 -- proc_pidpath gives it). Not a foreign proc_pidpath: the Linux build of the compiler links
 -- against tools/linux_libc.s, which has none, and adding one there moves every Linux program.
-compiler_exe _ = trim (shell "readlink /proc/$PPID/exe 2>/dev/null || lsof -a -p $PPID -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1")
+-- lsof is called where macOS keeps it, /usr/sbin, and by its bare name only when that file is not
+-- there (2026-12-14, t519; until then by the bare name alone, and a PATH without /usr/sbin, a
+-- launchd job's own or a cron's, left `version` and every pinned build with no identity).
+compiler_exe _ = trim (shell "readlink /proc/$PPID/exe 2>/dev/null || { l=/usr/sbin/lsof; [ -x $l ] || l=lsof; $l -a -p $PPID -d txt -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1; }")
 
 -- The sha256 of this compiler's own binary (compiler_exe), "" when it cannot be read: an
 -- unreadable path hashes as the empty input, and a compiler binary is never empty.
@@ -6889,6 +6899,18 @@ not_dot c = c != "."
 -- (read_file; measured 2026-12-11: 29 of 54,830 bytes through `cat f | rail_native run
 -- /dev/stdin`); a redirect (`< f`) is read whole.
 read_source path =
+  let (src, ok) = read_source_any path
+  if ok == false then (src, ok)
+  else
+    let err = nul_refusal path src
+    if length err > 0 then
+      let _ = print (cat ["error: ", err])
+      ("", false)
+    else (src, true)
+
+-- What read_file gives for path, and whether the file could be read at all; a NUL byte in it is
+-- not judged here (fmt reads through this and says it in its own words, t456).
+read_source_any path =
   let src = read_file path
   if length src > 0 then (src, true)
   else
@@ -6897,6 +6919,14 @@ read_source path =
     else
       let _ = print (cat ["error: cannot read ", path])
       ("", false)
+
+-- The refusal of a source whose text read_file cut at a NUL byte, or "" when src is the whole file
+-- (2026-12-17, t520). read_file stops at the first NUL, so until then the compiler compiled the
+-- bytes before it and said nothing, for the program's own file and for an import alike.
+nul_refusal path src =
+  let nul = fmt_nul_at path src
+  if nul < 0 then ""
+  else cat [path, " has a NUL byte after ", show nul, " bytes; the compiler reads a source only up to its first NUL byte, so the file is refused (remove the byte; a program makes one at run time with char_from_int 0)"]
 
 -- Text at a path the caller named, whole or not at all: written to a name mktemp makes beside
 -- it and renamed over it, so two writers of one path each leave a complete file. The mode is
@@ -7100,6 +7130,19 @@ driver_repl_comparison sd =
   let got = shell (cat ["printf 'f x = x + 1\\nf x = x + 2\\nf 1\\n3 == 3\\n1 + 1\\n:q\\n' | ./rail_native --out-prefix ", sd, "/repl_t305 run tools/repl.rail 2>&1 | grep -E '^  (true|2|3|\\(defined\\))$' | tr '\\n' ','; rm -f ", sd, "/repl_t305*"])
   let ok = got == "  (defined),  (defined),  3,  true,  2,"
   let _ = print (if ok then "  PASS: f redefined, f 1 is 3, then true, then 2" else cat ["  FAIL: got ", got])
+  ok
+
+-- t521: the REPL's :load of a file that is not there says so, of a directory says it cannot read
+-- it, and a file that is there still loads (2026-12-17: read_file answers "" for a missing file and
+-- :load looked for the old "_NOT_FOUND" text instead, so it said "(loaded 0 line(s) from ...)").
+-- The banner is pinned with it (it carried an em-dash, against the house style).
+driver_repl_load_missing sd =
+  let _ = print "  --- repl_load_says_file_not_found ---"
+  let d = cat [sd, "/repl_t521"]
+  let o = cat [d, "/o"]
+  let got = shell (cat ["mkdir -p ", d, " && printf 'g x = x + 1\\nmain = 0\\n' > ", d, "/lib.rail && printf ':load ", d, "/none.rail\\n:load ", d, "\\n:load ", d, "/lib.rail\\ng 1\\n:q\\n' | ./rail_native --out-prefix ", d, "/bin run tools/repl.rail > ", o, " 2>&1; echo \"banner=$(grep -c '^Rail REPL v0.1: type :q to quit, :defs to show definitions$' ", o, ")\"; echo \"missing=$(grep -c '(file not found: ", d, "/none.rail)' ", o, "):$(grep -c '(cannot read: ", d, ")' ", o, "):$(grep -c 'loaded 0 line' ", o, ")\"; echo \"loaded=$(grep -c '(loaded 1 line(s) from ", d, "/lib.rail)' ", o, "):$(grep -c '^  2$' ", o, ")\""])
+  let ok = got == "banner=1\nmissing=1:1:0\nloaded=1:1\n"
+  let _ = print (if ok then "  PASS: :load says file not found, cannot read a directory, loads a file that is there; the banner has no em-dash" else cat ["  FAIL: [", got, "]"])
   ok
 
 -- `rail run` reports the program's exit code when the program's last output line has no
@@ -9322,6 +9365,31 @@ driver_expect_error_own_dir sd =
   let _ = print (if ok then "  PASS: both compiled cases wrote their assembly in the suite's directory" else cat ["  FAIL: [", n, "] ", a, x])
   ok
 
+-- t519 (t491 when it merged): the compiler finds its own binary when /usr/sbin is not on PATH (a launchd job that sets
+-- its own PATH, a cron). macOS keeps lsof there and compiler_exe called it by its bare name: under
+-- PATH=/usr/bin:/bin `version` said "cannot read this compiler's own binary ()", `pin` wrote
+-- nothing and a pinned build was refused, while the suite passed wherever /usr/sbin was on PATH
+-- (2026-12-14)
+driver_pin_narrow_path sd =
+  let _ = print "  --- pin_identity_without_usr_sbin_on_path ---"
+  let d = pin_project sd "np"
+  let got = shell (cat [pin_in d, "me=$(h \"$r/rail_native\"); v=$(HOME=$PWD PATH=/usr/bin:/bin \"$r/rail_native\" version 2>&1); [ \"$v\" = \"$me\" ] && echo version=same || echo \"version=[$v]\"; HOME=$PWD PATH=/usr/bin:/bin \"$r/rail_native\" pin main.rail > pin.out 2>&1; p=$?; HOME=$PWD PATH=/usr/bin:/bin \"$r/rail_native\" --out-prefix o main.rail > o.out 2>&1; echo \"pin=$p:rc=$?:$(grep -c -e \"$me\" rail.toml 2>/dev/null):$(ls o 2>/dev/null | wc -l | tr -d ' ')\""])
+  let ok = got == "version=same\npin=0:rc=0:1:1\n"
+  let _ = print (if ok then "  PASS: version, pin and a pinned build with PATH=/usr/bin:/bin" else cat ["  FAIL: [", got, "]"])
+  ok
+
+-- t520 (t492 when it merged): a source with a NUL byte is refused, the file named with where the NUL is, whether it is
+-- the program's own file or an import; the same files without the byte compile and run. read_file
+-- stops at the first NUL, and until 2026-12-17 the compiler compiled the bytes before it and said
+-- nothing: a program whose text went on past a NUL ran what came before it, exit 0
+driver_nul_source sd =
+  let _ = print "  --- source_with_a_nul_byte_refused ---"
+  let d = cat [sd, "/nul"]
+  let got = shell (cat ["r=$(pwd); mkdir -p ", d, " && cd ", d, " && printf 'main =\\n  let _ = print \"before NUL\"\\n  0\\n\\000\\nafter = 1\\n' > m.rail && printf 'sub_f x = x + 1\\n\\000\\nsub_g x = x + 2\\n' > sub.rail && printf 'import \"sub.rail\"\\nmain =\\n  let _ = print (show (sub_f 1))\\n  0\\n' > top.rail && tr -d '\\000' < m.rail > ok.rail; \"$r/rail_native\" run m.rail > m.out 2>&1; echo \"m=$?:$(grep -c 'before NUL' m.out):$(grep -c '^error: m.rail has a NUL byte after 40 bytes' m.out)\"; \"$r/rail_native\" run top.rail > top.out 2>&1; echo \"top=$?:$(grep -c '^2$' top.out):$(grep -c 'sub.rail has a NUL byte after 16 bytes' top.out)\"; \"$r/rail_native\" run ok.rail > ok.out 2>&1; echo \"ok=$?:$(grep -c 'before NUL' ok.out)\"; tr -d '\\000' < sub.rail > s.tmp && mv s.tmp sub.rail; \"$r/rail_native\" run top.rail > top2.out 2>&1; echo \"sub=$?:$(grep -c '^2$' top2.out)\""])
+  let ok = got == "m=1:0:1\ntop=1:0:1\nok=0:1\nsub=0:1\n"
+  let _ = print (if ok then "  PASS: a NUL byte in the program's file or an import is refused with where it is; without it both run" else cat ["  FAIL: [", got, "]"])
+  ok
+
 -- the type gate's errors carry the file the function was written in
 driver_ty_import_names_its_file _ =
   let _ = print "  --- ty_import_names_its_file ---"
@@ -10672,15 +10740,28 @@ run_tests _ =
   let t517 = driver_mod_chains sd
   let t518 = driver_mod_foreign_flat sd
   let s_mr2 = (if t515 then 1 else 0) + (if t516 then 1 else 0) + (if t517 then 1 else 0) + (if t518 then 1 else 0)
+  -- master's fixes while module names was open, numbered after its tests (2026-12-17): t519 to
+  -- t522 were t491 to t494 when each merged
+  let t519 = driver_pin_narrow_path sd
+  let t520 = driver_nul_source sd
+  let t521 = driver_repl_load_missing sd
+  -- t522: a closure that only a fiber holds lives until fiber_await runs it (2026-12-17): spawn's
+  -- record is a tuple the collector traces. Until then the record was not an object, the closure
+  -- (returned by spawn from a function that held the list) was swept under RAIL_GC_STRESS=50 and
+  -- the await died with exit 139; the control holds the same list in a local across the same churn
+  let t522a = run_env "gc_closure_held_only_by_a_fiber" "RAIL_GC_STRESS=50" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons i acc)\nchurn i n = if i >= n then 0 else\n  let _ = mk 0 50 []\n  churn (i + 1) n\ntotal xs acc = if xs == [] then acc else total (tail xs) (acc + head xs)\nmk_fiber _ =\n  let xs = mk 0 1000 []\n  spawn (\\x -> total xs 0)\nmain =\n  let f = mk_fiber 0\n  let _ = churn 0 2000\n  let _ = print (show (fiber_await f))\n  0\n" "499500\nrc=0"
+  let t522b = run_env "gc_closure_held_only_by_a_fiber_control" "RAIL_GC_STRESS=50" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons i acc)\nchurn i n = if i >= n then 0 else\n  let _ = mk 0 50 []\n  churn (i + 1) n\ntotal xs acc = if xs == [] then acc else total (tail xs) (acc + head xs)\nmain =\n  let xs = mk 0 1000 []\n  let _ = churn 0 2000\n  let _ = print (show (total xs 0))\n  0\n" "499500\nrc=0"
+  let t522 = t522a && t522b
+  let s_fix = (if t519 then 1 else 0) + (if t520 then 1 else 0) + (if t521 then 1 else 0) + (if t522 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/501 tests passed"]
+  let summary = cat [show total, "/505 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -11376,7 +11457,7 @@ fmt_files check files bad =
   else fmt_files check (tail files) (bad + fmt_one check (head files))
 
 fmt_one check path =
-  let (src, ok) = read_source path
+  let (src, ok) = read_source_any path
   if ok == false then 1
   else
     let nul = fmt_nul_at path src
