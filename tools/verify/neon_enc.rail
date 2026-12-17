@@ -14,25 +14,26 @@ ne_cat parts = join "" parts
 ne_nonempty xs = if xs == [] then [] else if head xs == "" then ne_nonempty (tail xs) else cons (head xs) (ne_nonempty (tail xs))
 
 -- one line: 0 when the word equals clang's, 1 (and a printed line) otherwise
-ne_check line =
+-- labels: an empty label table (the encoder takes one; none of these lines names a label)
+ne_check line labels =
   let want = asm_hex_int (chars (str_sub line 0 8)) 0
   let text = str_sub line 9 (length line - 9)
   let parts = asm_split_mn_ops text
-  let got = asm_encode_insn (head parts) (head (tail parts)) 0 []
+  let got = asm_encode_insn (head parts) (head (tail parts)) 0 labels
   if got == want then 0
   else
     let _ = print (ne_cat ["MISMATCH ", text, ": ours ", show got, ", clang ", show want])
     1
 
-ne_walk ls bad n =
+ne_walk ls labels bad n =
   if ls == [] then (bad, n)
-  else ne_walk (tail ls) (bad + ne_check (head ls)) (n + 1)
+  else ne_walk (tail ls) labels (bad + ne_check (head ls) labels) (n + 1)
 
 main =
   let a = args
   let path = if length a > 1 then head (tail a) else "tools/verify/neon_enc.cases"
   let ls = ne_nonempty (str_split "\n" (read_file path))
-  let (bad, n) = ne_walk ls 0 0
+  let (bad, n) = ne_walk ls (arr_new asm_nbuckets []) 0 0
   let _ = print (ne_cat [show (n - bad), "/", show n, " encodings equal to Apple clang (", path, ")"])
   let _ = print (if bad == 0 then "PASS" else "FAIL")
   if bad == 0 then 0 else 1

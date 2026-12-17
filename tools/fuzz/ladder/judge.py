@@ -3,7 +3,7 @@
 A rung is a pointed task for the night worker (DeepSeek V4.1 through the clerk's letters door), and
 this is the code that says whether it was done: never the model's own claim. `python3
 tools/fuzz/ladder/judge.py C` first REBUILDS the compiler from the worktree's source when the rung
-edits the compiler (B and C: `RAIL_ARENA_MB=6000 ./rail_native self`, the seed compiling the edited
+edits the compiler (B and C: `./rail_native self`, the seed compiling the edited
 tools/compile.rail into a gen-1 binary; the first two ladder nights judged compiler rungs with the
 seed binary, which no edit can change, so those rungs could never pass), then compiles and runs the
 rung's check program with the right binary and its own --out-prefix (never racing /tmp/rail_out),
@@ -31,7 +31,6 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))  # tools/fuzz/ladder -> the tree
 BANNER = ("link: OK",)  # "as: OK", "ld: OK" until Tier 3 step 6 (2026-10-21)
 SUITE_FLOOR = 205  # master after PR #77: 203 plus t211 (cr_escape) and t212 (bytes_to_str_100k)
-SELF_ARENA_MB = "6000"  # a bare self-compile refuses (1 GB thrashes for hours); 6000 = the in-process link
 RUNGS = {
     # rung: (source, wall-clock limit s, max resident bytes or None, rebuild the compiler first)
     "A": ("tools/fuzz/ladder/A.rail", 30, 1 << 30, False),
@@ -81,8 +80,7 @@ def run(argv, limit, env=None):
 def rebuild(rung):
     """The seed compiles the worktree's tools/compile.rail into a gen-1 binary, kept at a per-rung path
     (`self` always writes /tmp/rail_self, so the copy happens at once). Returns (binary path or None, note)."""
-    env = dict(os.environ, RAIL_ARENA_MB=SELF_ARENA_MB)
-    rc, out, secs, _ = run(["./rail_native", "self"], 600, env=env)
+    rc, out, secs, _ = run(["./rail_native", "self"], 600)
     if rc != 0 or not os.path.exists("/tmp/rail_self"):
         return None, f"self-compile exit {rc} in {secs:.0f} s:\n{out[-800:]}"
     dst = prefix(rung) + "_bin"

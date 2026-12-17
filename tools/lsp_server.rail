@@ -42,11 +42,13 @@ json_null = "null"
 json_true = "true"
 json_false = "false"
 
-jstr s = cat ["\"", json_escape s, "\""]
+jstr s = cat ["\"", lsp_escape s, "\""]
 
-json_escape s = json_escape_loop (chars s) ""
+-- not json_escape: stdlib/json.rail defines that name, and a name is defined once (2026-12-11;
+-- until then this definition replaced the module's, json_encode's calls included)
+lsp_escape s = lsp_escape_loop (chars s) ""
 
-json_escape_loop cs acc =
+lsp_escape_loop cs acc =
   if length cs == 0 then acc
   else
     let c = head cs
@@ -55,7 +57,7 @@ json_escape_loop cs acc =
               else if c == "\n" then "\\n"
               else if c == "\t" then "\\t"
               else c
-    json_escape_loop (tail cs) (append acc esc)
+    lsp_escape_loop (tail cs) (append acc esc)
 
 jnum n = show n
 
@@ -294,11 +296,11 @@ get_nth xs n =
 
 -- ── LSP message handler ─────────────────────────────────────────────
 
-handle_message json_str =
-  let msg = parse_json json_str
+handle_message text =
+  let msg = parse_json text
   let method = json_str (json_get msg "method")
   let id_val = json_get msg "id"
-  let id = if head id_val == "num" then show (head (tail id_val)) else "null"
+  let id = if json_kind id_val == "num" then show (json_int id_val) else "null"
   let params = json_get msg "params"
 
   if method == "initialize" then handle_initialize id
@@ -353,8 +355,8 @@ handle_hover id params =
   let td = json_get params "textDocument"
   let uri = json_str (json_get td "uri")
   let pos = json_get params "position"
-  let line_num = head (tail (json_get pos "line"))
-  let col_num = head (tail (json_get pos "character"))
+  let line_num = json_int (json_get pos "line")
+  let col_num = json_int (json_get pos "character")
   let path = uri_to_path uri
   let src = read_file path
   let line = get_line_n src line_num
@@ -370,8 +372,8 @@ handle_definition id params =
   let td = json_get params "textDocument"
   let uri = json_str (json_get td "uri")
   let pos = json_get params "position"
-  let line_num = head (tail (json_get pos "line"))
-  let col_num = head (tail (json_get pos "character"))
+  let line_num = json_int (json_get pos "line")
+  let col_num = json_int (json_get pos "character")
   let path = uri_to_path uri
   let src = read_file path
   let line = get_line_n src line_num
@@ -379,7 +381,7 @@ handle_definition id params =
   let defn = find_definition uri word
   if defn == "" then make_response id json_null
   else
-    let loc = jobj [jpair "uri" (jstr uri), jpair "range" (json_get (parse_json defn) "range")]
+    let loc = jobj [jpair "uri" (jstr uri), jpair "range" (json_encode (json_get (parse_json defn) "range"))]
     make_response id loc
 
 handle_completion id params =

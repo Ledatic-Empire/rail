@@ -8,26 +8,12 @@ on:
       branches: [master, main, next]
 
 jobs:
-    semantic:
-      runs-on: macos-latest
-      timeout-minutes: 10
-      steps:
-        - uses: actions/checkout@v4
-        - uses: actions/setup-python@v5
-          with:
-            python-version: '3.11'
-        - name: Test independent oracle and failure handling
-          run: python3 -m unittest discover -s tools/fuzz -p 'test_semantic.py' -v
-        - name: Compare native execution with independent semantics
-          run: python3 tools/fuzz/semantic.py --seed 42 --cases 20 --timeout 60 --output semantic-repros
-        - name: Known-miscompile corpus (fixed pass, live still fail)
-          run: python3 tools/fuzz/known_cases.py
-        - uses: actions/upload-artifact@v4
-          if: failure()
-          with:
-            name: semantic-repros
-            path: semantic-repros/
-            if-no-files-found: ignore
+    # Five macOS jobs, no more. The organization's plan runs five macOS jobs at once; with seven,
+    # two waited for a second runner assignment in every run, and on 2026-12-09 GitHub never made
+    # it ("The job was not acquired by Runner of type hosted even after multiple attempts"):
+    # master's neon and semantic jobs were cancelled after 15 minutes without running a step,
+    # while the same commit had passed both on its pull request. A new check joins one of the
+    # five jobs below (test, examples, stdlib, gc-stress, numerics) rather than adding a sixth.
     gc-stress:
       # Every suite test and self-contained tree program, run normally and then with the collector
       # running every Nth allocation (RAIL_GC_STRESS) and freed blocks poisoned. A collector bug
@@ -50,6 +36,11 @@ jobs:
           # runtime/arm64/*.s is the runtime; tools/runtime_arm64.rail is generated from it and
           # is what the compiler imports. Exits 1 when the two disagree (runtime/arm64/README.md).
           run: ./rail_native run tools/gen_runtime.rail check
+        - name: Every Rail source is in the canonical form
+          # rail_native fmt --check names each tracked .rail file fmt would change and exits 1 if
+          # there is one; the generated files and the decimal64 text the seed embeds included, with
+          # no exemption (docs/language-reference.md, Layout and formatting).
+          run: git ls-files -z '*.rail' | xargs -0 ./rail_native fmt --check
         - name: The documents cite what exists and quote the suite's count
           # docs/COMPILER_TOUR.md against the compiler's banners and definitions; every path the
           # tour and the contributor docs name; every N/N test count in the docs, README.md's
@@ -98,16 +89,17 @@ jobs:
         - name: Self-compile reproduces the committed seed (one link path)
           # Since Tier 3 step 6 every compile assembles, links and signs in process
           # (tools/v5/link_lib.rail); there is no as/ld path for CI to fall back to.
-          # The seed is byte-identical at any RAIL_ARENA_MB from 2000 up (measured
-          # 2026-10-21, 2000 to 8000); the arena sets the first collection and so
-          # the peak: 5.4 GB resident at 3000, 6.4 GB at 6000, 7.1 GB at 5000 and
-          # 7000, on a 7 GB runner. The first cmp is the plan's proof: a machine the
-          # house does not own rebuilds the seed from source; the second is the fixed point.
+          # No arena setting (until 2026-12-11 this ran at RAIL_ARENA_MB=3000; a bare self
+          # refused below 2000). The seed is the same bytes at any arena; the default gives the
+          # lowest peak (measured 2026-12-11 on a 24 GB Mac: 7.4 GB peak footprint unset, 9.1 GB
+          # at 3000 and at 6000; this runner is not measured). The first cmp is the plan's
+          # proof: a machine the house does not own rebuilds the seed from source; the second is
+          # the fixed point.
           run: |
-            RAIL_ARENA_MB=3000 ./rail_native self
+            ./rail_native self
             cmp /tmp/rail_self ./rail_native && echo "Seed reproduced: source -> committed rail_native"
             cp /tmp/rail_self ./rail_gen1
-            RAIL_ARENA_MB=3000 ./rail_gen1 self
+            ./rail_gen1 self
             cmp /tmp/rail_self ./rail_gen1 && echo "Fixed point: gen1 == gen2"
         - name: The seed format is derivable from its document (two writers, one cmp)
           # docs/SEED_FORMAT.md: the Rail linker and a Python writer written from the document
@@ -117,12 +109,30 @@ jobs:
     examples:
       # Every program in examples/ is a claim about the language: it must compile, run and print
       # the output committed beside it in examples/expected/ (tools/verify/examples_check.rail).
+      # Then the semantic checks: native execution against an independent oracle, and the
+      # known-miscompile corpus. They were a job of their own until 2026-12-11 (see the note
+      # under jobs: on why this workflow keeps to five macOS jobs).
       runs-on: macos-latest
-      timeout-minutes: 15
+      timeout-minutes: 20
       steps:
         - uses: actions/checkout@v4
         - name: Every example compiles, runs and prints its expected output
           run: ./rail_native --out-prefix /tmp/examples_check run tools/verify/examples_check.rail
+        - uses: actions/setup-python@v5
+          with:
+            python-version: '3.11'
+        - name: Test independent oracle and failure handling
+          run: python3 -m unittest discover -s tools/fuzz -p 'test_semantic.py' -v
+        - name: Compare native execution with independent semantics
+          run: python3 tools/fuzz/semantic.py --seed 42 --cases 20 --timeout 60 --output semantic-repros
+        - name: Known-miscompile corpus (fixed pass, live still fail)
+          run: python3 tools/fuzz/known_cases.py
+        - uses: actions/upload-artifact@v4
+          if: failure()
+          with:
+            name: semantic-repros
+            path: semantic-repros/
+            if-no-files-found: ignore
     stdlib:
       # Every stdlib module compiles when imported alone (tools/verify/stdlib_alone.rail): a module
       # that uses a name its own imports do not bring is refused by the compiler, as 18 of 61 were
@@ -133,27 +143,23 @@ jobs:
         - uses: actions/checkout@v4
         - name: Every stdlib module compiles when imported alone
           run: ./rail_native --out-prefix /tmp/stdlib_alone run tools/verify/stdlib_alone.rail
-    neon:
-      # tools/verify/neon_enc.rail: the assembler's Advanced SIMD encodings (the nine forms lowbit's
-      # integer dot kernels use) equal the 663 words Apple clang emitted for the same lines
-      # (tools/verify/neon_enc.cases). Seven of the ten base constants were first typed wrong by
-      # hand on 2026-11-04 and this table caught every one.
-      runs-on: macos-latest
-      timeout-minutes: 10
-      steps:
-        - uses: actions/checkout@v4
-        - name: Advanced SIMD encodings equal Apple clang
-          run: ./rail_native --out-prefix /tmp/neon_enc run tools/verify/neon_enc.rail
     numerics:
       # tools/verify/numerics_vs_c: the same double arithmetic written in C and in Rail, from the
       # same integer-made inputs, every result printed as its 64 bits. Both halves run here and are
       # judged, with the committed records of other machines, against the committed reference
       # (docs/NUMERICS.md sentences 7, 17 and 18). The Rail probe's x86-64 assembly is emitted
       # here by the seed and handed to the Linux job below.
+      # It also holds the assembler's Advanced SIMD encodings against Apple clang
+      # (tools/verify/neon_enc.rail: the nine forms lowbit's integer dot kernels use equal the
+      # words clang emitted for the same lines, tools/verify/neon_enc.cases; seven of the ten base
+      # constants were first typed wrong by hand on 2026-11-04 and this table caught every one),
+      # a job of its own until 2026-12-11.
       runs-on: macos-latest
       timeout-minutes: 15
       steps:
         - uses: actions/checkout@v4
+        - name: Advanced SIMD encodings equal Apple clang
+          run: ./rail_native --out-prefix /tmp/neon_enc run tools/verify/neon_enc.rail
         - name: Rail's doubles equal C's, bit for bit (this runner, arm64)
           run: bash tools/verify/numerics_vs_c/run_ci.sh arm64
         - name: Emit the Rail probe as x86-64 assembly

@@ -26,6 +26,13 @@ main =
   0
 ```
 
+## Names the compiler makes up
+
+The names the compiler makes up for itself (the binder of a match on an expression, its
+markers, lambda labels, the helpers `#grad` and `auth` types add) each have a `.`, which no
+identifier has, so no name a program writes can meet one (t445, t446). The names you call stay
+identifiers: `f__grad`, `f__rgrad`, `f__prove`, `f__verify`, `proj_of_T`, `digest_T`.
+
 ## Comments
 
 Line comments start with `--`:
@@ -37,7 +44,53 @@ main = 42  -- inline comment
 
 There are no block comments.
 
+## Layout and formatting
+
+Layout means something in three places, and nowhere else:
+
+1. Whether a newline separates two tokens: inside `(...)` and `[...]` a newline is ignored;
+   outside them a function application stops at one (a newline may come before `then`, `else`,
+   an arm or a let's body).
+2. A line that opens with `(` or `[` continues the line before it when it starts to the right of
+   that logical line's first token; a blank or comment line between them ends the continuation.
+3. A line that opens with `|` belongs to the innermost open `match` whose arms are not to its
+   right: an arm left of a nested match's arms closes that match.
+
+A tab is one column, as a space is. A carriage return outside a string is ignored, so CRLF and
+LF sources mean the same; so do one blank line and several. The suite pins these three facts
+(t451 to t453) and the match rule (t290).
+
+`rail_native fmt <file.rail> ...` puts each file in the canonical form and prints the name of
+each one it changed. `rail_native fmt --check <file.rail> ...` writes nothing, prints the name
+of each file that is not canonical and exits 1 if there is one. No option changes the form. The
+canonical form changes only whitespace: lines end in LF with no space, tab or CR before it, a tab
+outside a string or comment becomes one space, a run of blank lines becomes one, no blank line
+opens the file, and the file ends in one newline. The bytes of a string literal never change,
+and a comment changes only at the end of its line. A file with no line that is not blank becomes
+empty; a carriage return that does not end a line is kept. Before it writes a file, `fmt`
+compares the compiler's own tokens for the old and the new text and refuses on any difference.
+It does not choose indentation, spacing within a line or line breaks. CI runs `fmt --check` over
+every tracked `.rail` file.
+
+A file is written whole or not at all: the new text goes into a temporary beside it, made by
+`mktemp` (`name.rail.XXXXXX`) as a copy of the file, so it has the file's owner, group, mode, ACL
+and extended attributes (`stat` must agree on the first three before the text goes in), and is
+renamed over it. A `fmt` that is killed can leave that temporary behind. Through a symbolic link,
+the file the link names is formatted and the link stays a link. `fmt` names and leaves untouched
+a file it cannot read, one with a NUL byte (the compiler reads a source only up to one; `--check`
+refuses it too), one with a second hard link (a new file would part the names: format a copy
+elsewhere and `cp` it over the file, which every link sees), one this user cannot write (its
+mode, an ACL or a flag; for example `chmod u+w`), one beside which `mktemp` makes no file (its
+message is shown) and one whose owner or group no copy this user makes can have (format a copy
+elsewhere and `cp` it over the file), and exits 1; the other files are still done.
+
 ## Values and Types
+
+Types are inferred, never written, and checked: a program whose types clash is refused at
+compile time with `file:line:col: error: ...` (the type gate, `docs/TYPES.md`). An int is
+accepted where a float is expected. A value whose type is only known at run time is marked
+`dyn x` (a list that mixes types, an array used as a record). Declared types are parametric
+(`| Some v` declares `Option a`). A foreign function's arguments are held to what C can take.
 
 ### Integers
 
@@ -140,7 +193,7 @@ User-defined sum types with constructors. Heap-allocated with tag 5.
 ```rail
 type Option = | Some x | None
 type Either = | Left a | Right b
-type Tree = | Leaf | Node val left right
+type Tree = | Leaf | Node val Tree Tree
 type Color = | Red | Green | Blue
 ```
 
@@ -159,8 +212,9 @@ tens = map (Pair 10) [1, 2]          -- [Pair 10 1, Pair 10 2]
 
 A field may declare its type: `int`, `float`, `str`, `bool`, `dyn`, the name of a type the
 program declares, `[t]` for a list of `t`, and in parentheses `(arr t)` for an array of `t` or
-`(t1, t2)` for a tuple. A field written as a plain name (`x`, `val` above) declares nothing and
-holds any value.
+`(t1, t2)` for a tuple. A field written as any other lowercase name (`x`, `val` above) is a
+parameter of the type: `Some 3` is an `Option` of int, and what a match takes out of it is an
+int. A field that holds the type itself names it (`Node val Tree Tree`).
 
 ```rail
 type Expr = | Num int | Add Expr Expr | Neg Expr | Seq [Expr] | Var str
@@ -168,8 +222,8 @@ type Expr = | Num int | Add Expr Expr | Neg Expr | Seq [Expr] | Var str
 
 A match binds a declared field at its type (`| Num n -> ...` makes `n` an int), so
 `rail types` infers `eval : Expr -> int` for an evaluator over `Expr` (see `docs/TYPES.md`).
-A construction that passes another type (`Num "x"`) is a type error `rail types` reports; the
-program still compiles and runs, with that field held generically.
+A construction that passes another type (`Num "x"`) is a type error and the program is refused
+(since 2026-12-05).
 
 ## Functions
 
@@ -186,6 +240,11 @@ Functions with no parameters:
 ```rail
 answer = 42
 ```
+
+A name with no parameters is still a function: its body runs again at every use. `table =
+arr_new 4 0` makes a new array each time `table` is read, so storage meant to be shared is made
+once inside a function (`let t = table`) and passed. The compiler refuses `arr_set table 0 7`,
+whose write nothing could read.
 
 Recursive functions work naturally:
 
@@ -350,7 +409,7 @@ Each arm starts with `|`, followed by a pattern, `->`, and the body expression.
 Match against ADT constructors:
 
 ```rail
-type Tree = | Leaf | Node val left right
+type Tree = | Leaf | Node val Tree Tree
 
 depth tree = match tree
   | Leaf -> 0
@@ -506,6 +565,92 @@ import "stdlib/math.rail"
 
 The imported file is tokenized, parsed, and its declarations are spliced into the current compilation. Functions whose names start with `_` are considered private and are not exported.
 
+Each file is a module, and a function belongs to the file that defines it (since 2026-12-13):
+
+- A file defines a function name once. Two different definitions in one file are a compile
+  error that names both lines; the same definition written twice is one.
+- A name used in a file means that file's own definition, if it has one. If it has none, the
+  name means the definition in the files it imports, directly or through their imports, when
+  exactly one of them defines it. When two of them do, the use is a compile error that names
+  both files: define your own, or import only one of them. When the file imports none of the
+  files that define it and two files elsewhere in the program do, the use is an error too:
+  define your own, or import the one you mean. Such an error is said once per function, at the
+  expression the use sits in: its line and column are where the innermost expression that
+  carries a position starts (as for a type error), so `map helper [1, 2]` is reported at `map`,
+  `1 + helper x` at the `1`, and a use on a continuation line at the line its expression starts.
+  It is the first such use in the function, but for a pipe: with the name on both sides of a
+  `|>`, the place said is the one on the right (a known defect).
+- A name defined once in the whole program is seen from every file, as before, the files that
+  do not import the one defining it included.
+
+So a program may define `hex_digit` while `stdlib/bytes.rail` defines its own: the program's
+calls reach the program's, and the library's callers (`hex_to_bytes`, and through it
+`sha256_hex`) reach the library's. Two libraries may each keep a helper of one name. One file
+imported under two spellings (`lib.rail`, `./lib.rail`) is one module.
+
+What stays one space for the whole program: types and constructors (a constructor two files
+define differently is a compile error that names both), builtin names (refused as top-level
+names), foreign functions (a C symbol keeps its name; a function another file defines under the
+same name is that file's own) and the `main` of the file you compile (an imported file's `main`
+is that file's own). Some names need one definition where code the compiler generates refers to
+them by their spelling, and only where that code is generated; two definitions there are a
+compile error that names both files. A function marked `#grad` (its derivative is named after
+it). In a program that has an authenticated type and defines `sha256_hex` (the programs for
+which provers and verifiers are made): a function one of whose definitions has the traversal
+shape, a body that is `match unauth <parameter>` (its prover and verifier are named after it,
+`<name>__prove` and `<name>__verify`), and `sha256_hex`, `unauth` and `auth_make`. In a program
+with a `#grad` mark: the `float_arr_map`, `float_arr_map2`, `float_arr_sum`, `float_dot`,
+`float_mat_vec`, `float_mat_vec_t` and `float_outer` that `#grad` uses. In any other program
+these are names like any other: a program may define its own `sha256_hex` beside
+`stdlib/sha256.rail`'s, or its own `float_dot` beside `stdlib/float_arr.rail`'s, and each file's
+calls reach its own. There is no `export` list yet: everything a file defines is visible to the
+files that import it.
+
+### Known defects: two exceptions to the module rule
+
+Each gives a wrong answer with no message. Both were there before function names belonged to
+their file (the compiler of stage 1 prints the same), and whether the two features are rebuilt
+or removed is not decided.
+
+1. **`import ... as M`**: the library's calls inside its own bodies are not prefixed, so they
+   reach the importing program's unprefixed function of that name. With `ql.rail`
+
+   ```rail
+   helper x = x + 1
+   pub x = helper x
+   ```
+
+   this program prints `500` (the program's `helper`), where `import "ql.rail"` and `pub 5`
+   print `6`:
+
+   ```rail
+   import "ql.rail" as M
+   helper x = x * 100
+   main =
+     let _ = print (show (M_pub 5))
+     0
+   ```
+
+2. **A `_` name is dropped from its own file**: a function whose name starts with `_` is removed
+   from the library itself, not only from what its importers see, so the library's calls reach
+   the importing program's function of that name, or nothing. With `up.rail`
+
+   ```rail
+   _p x = 5
+   pub x = _p x
+   ```
+
+   this program prints `7` (the program's `_p`), where a library function named `p` gives `5`;
+   without the program's `_p` it is refused (`'_p' is not defined`):
+
+   ```rail
+   import "up.rail"
+   _p x = 7
+   main =
+     let _ = print (show (pub 1))
+     0
+   ```
+
 ### Qualified Imports
 
 Use `as` to prefix all imported names:
@@ -549,6 +694,11 @@ arrive untagged as the FFI passes them (ints as machine integers, strings as poi
 bytes); the result is retagged by the declared return kind. A file no directory has is a compile
 error naming the path. A string starting with `-` (`link "-lsqlite3"`) is still parsed and not
 acted upon, and the x86-64 backend ignores every link declaration.
+
+A linked file must not name the label of a Rail function (`b _helper`). A function two files
+define is given an internal spelling (`helper.mod1`), so there may be no `_helper`, and a label
+the file uses that nothing defines is not refused at link: the program links and dies at load
+(`dyld: Symbol not found: _helper`), with or without module names.
 
 ## Foreign Function Interface (FFI)
 
@@ -718,14 +868,20 @@ let result = map double (map triple [1, 2, 3])
 
 ## Known Limitations
 
-1. **`split` is single-character only**: `split "abc" s` splits on each of `a`, `b`, and `c` individually, not on the substring `"abc"`.
+1. **`split` reads only the first byte of its delimiter**: a delimiter computed at run time splits at its first byte, not on the substring. A string literal delimiter that is not one byte (`split "abc" s`, `split "" s`) is a compile error that names `str_split` or `chars`.
 
 2. **No partial application**: nested lambdas flatten into one multi-parameter closure, and
    a closure called with the wrong number of arguments is not checked (see Nested Lambdas).
 
 3. **Closure arity**: a lambda takes at most 15 parameters (x0..x14; x15 and x16 carry the
-   closure and its code). Captures are unlimited.
+   closure and its code), and a top-level function at most 18 on ARM64 (arguments travel in
+   registers and none is spilled to the stack). Past either it is a compile error. Captures are
+   unlimited.
 
-5. **No type inference**: The language is dynamically typed at the compilation level. Type annotations (like `i32 -> i32`) are parsed but ignored by the native compiler.
+5. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
 
-6. **No module system**: `import` is textual inclusion. Name collisions are not checked.
+6. **Modules for function names only, and no `export`**: a file is a module for its functions
+   (Import System, above), but everything a file defines is visible to every file that imports
+   it, and types and constructors are one space for the whole program: a constructor or type
+   two files define differently is a compile error that names both; two identical definitions
+   are one.

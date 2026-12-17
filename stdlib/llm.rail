@@ -97,8 +97,7 @@ pll_build_cmds tmpdir port n idx acc =
 pll_extract_outs pairs acc =
   if length pairs == 0 then reverse acc
   else
-    let pair = head pairs
-    let out = if length pair >= 2 then head (tail pair) else ""
+    let (ec, out) = head pairs
     pll_extract_outs (tail pairs) (cons out acc)
 
 -- Per-worker timeout for LLM calls — large models under concurrent load

@@ -27,9 +27,8 @@ main =
 ```
 Compiling examples/error_test.rail (206 chars)...
   link: refused, undefined identifier(s): y
-  link: FAILED (assembly kept at /tmp/rail_build_Otma1D.s)
 ```
 
-The assembler accepts the code (because Rail emits a label reference for `y` without checking), and the linker (`ld`) is the one that catches the missing symbol. The trailing `/bin/sh: /tmp/rail_out: ...` is the driver trying to execute a binary that was never produced.
+The assembler accepts the code (because Rail emits a label reference for `y` without checking), and the linker (`ld`) is the one that catches the missing symbol. Nothing is written and nothing is left in `/tmp`; the exit code is 1.
 
 In normal practice, parse errors are caught earlier with `file:line:col: error:` formatting before assembly. This example demonstrates the late-stage "undefined symbol" path.

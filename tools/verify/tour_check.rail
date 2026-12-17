@@ -17,19 +17,23 @@
 --      tests/README.md, CONTRIBUTING.md, CLAUDE.md or docs/COMPILER_BOOTSTRAP.md, does not
 --      exist in the tree;
 --   5. an `N/N` on a line about tests in any of those documents, in CLAUDE.md, STRUCTURE.md,
---      VERIFY.md, docs/getting-started.md, docs/INDEPENDENCE.md, docs/STATUS.md, or in README.md
---      above its `## Releases` header (a badge's `%2F` counts as a slash), is not the count the
---      suite compares with at the end of run_tests (the `/N tests passed` literal).
+--      VERIFY.md, docs/getting-started.md, docs/site/quickstart.md (read since 2026-12-13: it
+--      said 473 while the suite said 482), docs/INDEPENDENCE.md, docs/STATUS.md, or in
+--      README.md above its `## Releases` header (a badge's `%2F` counts as a slash), is not the
+--      count the suite compares with at the end of run_tests (the `/N tests passed` literal).
 --
 -- Every finding is printed; the last line is PASS or FAIL. Exit 0 iff PASS.
 -- Run from the repo root:  ./rail_native run tools/verify/tour_check.rail
 -- A symbol that is renamed or removed fails this until the tour catches up: that is the
 -- gate's purpose (memory feedback_if_two_things_must_agree_compare_them).
 
+import "stdlib/string.rail"
+import "stdlib/stat.rail"
+import "tools/verify/lib.rail"
+
 import "stdlib/map.rail"
 
 cat parts = join "" parts
-trim s = head (split "\n" s)
 
 -- ---------------------------------------------------------------------------
 -- characters and words
@@ -81,8 +85,6 @@ lower_c c =
   let k = char_to_int c
   if k < 65 then c else if k > 90 then c else char_from_int (k + 32)
 lower s = join "" (map lower_c (chars s))
-
-starts_with prefix s = if length prefix > length s then false else str_sub s 0 (length prefix) == prefix
 
 -- the chars before the first c of the string (the whole string if c is absent)
 before c s =
@@ -218,8 +220,6 @@ merge_tree m t = match t
   | MapNode k v l r -> merge_tree (merge_tree (put_sym m k 0 true) l) r
 
 has_str s xs = if xs == [] then false else if head xs == s then true else has_str s (tail xs)
-
-file_exists p = trim (shell (cat ["test -e '", p, "' && echo yes || echo no"])) == "yes"
 
 -- labels and strings of the runtime assembly: `_name:` at the start of a line, `.global _name`
 add_asm_file m path =
@@ -447,7 +447,7 @@ main =
   let docs = [tour, "tests/README.md", "CONTRIBUTING.md", "docs/COMPILER_BOOTSTRAP.md"]
   let n2 = check_docs docs syms want true
   let n3 = check_doc "CLAUDE.md" syms want false
-  let n4 = check_docs ["docs/getting-started.md", "VERIFY.md", "STRUCTURE.md", "docs/INDEPENDENCE.md", "docs/STATUS.md"] syms want false
+  let n4 = check_docs ["docs/getting-started.md", "docs/site/quickstart.md", "VERIFY.md", "STRUCTURE.md", "docs/INDEPENDENCE.md", "docs/STATUS.md"] syms want false
   let n5 = check_doc_to "README.md" syms want false "## Releases"
   let n = n1 + n2 + n3 + n4 + n5
   let _ = if want == "" then print "  FAIL tools/compile.rail: no `/N tests passed` literal found" else 0
@@ -462,6 +462,5 @@ main =
 check_docs docs syms want paths = if docs == [] then 0 else check_doc (head docs) syms want paths + check_docs (tail docs) syms want paths
 
 -- the shell result without its trailing newline
-trim_all s = rstrip_nl (chars s)
-rstrip_nl cs = join "" (reverse (drop_nl (reverse cs)))
-drop_nl cs = if cs == [] then [] else if head cs == "\n" then drop_nl (tail cs) else cs
+trim_all s = rstrip_nl_chars (chars s)
+rstrip_nl_chars cs = join "" (reverse (drop_nl (reverse cs)))

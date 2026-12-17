@@ -1,0 +1,91 @@
+-- stdlib/tuple.rail: the fields of a tuple by position.
+--
+-- A function that returns several values returns a tuple. `let (a, b, c) = t` takes them all;
+-- tN_K t is field K (from 0) of an N-tuple, for the caller that wants one.
+
+t2_0 t =
+  let (a, _) = t
+  a
+t2_1 t =
+  let (_, b) = t
+  b
+
+t3_0 t =
+  let (a, _, _) = t
+  a
+t3_1 t =
+  let (_, b, _) = t
+  b
+t3_2 t =
+  let (_, _, c) = t
+  c
+
+t4_0 t =
+  let (a, _, _, _) = t
+  a
+t4_1 t =
+  let (_, b, _, _) = t
+  b
+t4_2 t =
+  let (_, _, c, _) = t
+  c
+t4_3 t =
+  let (_, _, _, d) = t
+  d
+
+t5_0 t =
+  let (a, _, _, _, _) = t
+  a
+t5_1 t =
+  let (_, b, _, _, _) = t
+  b
+t5_2 t =
+  let (_, _, c, _, _) = t
+  c
+t5_3 t =
+  let (_, _, _, d, _) = t
+  d
+t5_4 t =
+  let (_, _, _, _, e) = t
+  e
+
+t6_0 t =
+  let (a, _, _, _, _, _) = t
+  a
+t6_1 t =
+  let (_, b, _, _, _, _) = t
+  b
+t6_2 t =
+  let (_, _, c, _, _, _) = t
+  c
+t6_3 t =
+  let (_, _, _, d, _, _) = t
+  d
+t6_4 t =
+  let (_, _, _, _, e, _) = t
+  e
+t6_5 t =
+  let (_, _, _, _, _, f) = t
+  f
+
+t7_0 t =
+  let (a, _, _, _, _, _, _) = t
+  a
+t7_1 t =
+  let (_, b, _, _, _, _, _) = t
+  b
+t7_2 t =
+  let (_, _, c, _, _, _, _) = t
+  c
+t7_3 t =
+  let (_, _, _, d, _, _, _) = t
+  d
+t7_4 t =
+  let (_, _, _, _, e, _, _) = t
+  e
+t7_5 t =
+  let (_, _, _, _, _, f, _) = t
+  f
+t7_6 t =
+  let (_, _, _, _, _, _, g) = t
+  g

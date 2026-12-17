@@ -2,7 +2,8 @@
 -- O(log n) average insert/lookup, O(n) worst case (unbalanced)
 -- Supports string and integer keys via Rail's polymorphic ==, <, >
 
-type Map = | MapEmpty | MapNode key value left right
+-- a field that holds the type itself names it; key and value are the type's parameters
+type Map = | MapEmpty | MapNode key value Map Map
 
 map_new _ = MapEmpty
 

@@ -8,17 +8,17 @@ import "tools/v5/asm.rail"
 g_nl _ = char_from_int 10
 g_slen s = length (chars s)
 
-g_process lines acc =
+g_process lines labels acc =
   if lines == [] then acc
   else
     let line = head lines
-    if (g_slen line) == 0 then g_process (tail lines) acc
+    if (g_slen line) == 0 then g_process (tail lines) labels acc
     else
       let parts = asm_split_mn_ops (asm_ltrim line)
-      let word = asm_encode_insn (head parts) (head (tail parts)) 0 []
-      g_process (tail lines) (cat [acc, show word, g_nl 0])
+      let word = asm_encode_insn (head parts) (head (tail parts)) 0 labels
+      g_process (tail lines) labels (cat [acc, show word, g_nl 0])
 
 main =
   let content = read_file "/tmp/gate_insns.txt"
-  let _ = write_file "/tmp/gate_rail.txt" (g_process (str_split (g_nl 0) content) "")
+  let _ = write_file "/tmp/gate_rail.txt" (g_process (str_split (g_nl 0) content) (arr_new asm_nbuckets []) "")
   print "assembled /tmp/gate_insns.txt -> /tmp/gate_rail.txt"

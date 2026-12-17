@@ -273,8 +273,7 @@ ob_score_loop codes pairs acc =
   else if length pairs == 0 then reverse acc
   else
     let code = head codes
-    let pair = head pairs
-    let out = head (tail pair)
+    let (ec, out) = head pairs
     ob_score_loop (tail codes) (tail pairs) (cons (ob_score_one code out) acc)
 
 oracle_compile_batch codes max_conc =

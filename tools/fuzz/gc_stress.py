@@ -108,14 +108,13 @@ def tree_programs():
 EXPECTED_SKIP = {
     'bare_import': 'imports a module file only the suite run writes',
     'bare_import_as': 'imports a module file only the suite run writes',
-    'import': 'imports a module file only the suite run writes',
-    'qual_import': 'imports a module file only the suite run writes',
     'generate_ct': 'reads /tmp/rail_gen_code.rail, which only the suite run writes',
     'examples/error_test.rail': 'shows a compile error on purpose',
     'tools/fuzz/known/concat_in_let.rail': 'a known case that must not compile',
     'tools/fuzz/known/ctor_typo_in_pattern.rail': 'a known case that must not compile',
     'tools/fuzz/known/over_application.rail': 'a known case that must not compile',
     'tools/fuzz/known/under_application.rail': 'a known case that must not compile',
+    'tools/fuzz/known/x86_many_params.rail': 'an x86-64 case: more than 18 parameters is a compile error on ARM64',
 }
 
 

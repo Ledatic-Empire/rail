@@ -1,4 +1,4 @@
--- repl.rail — Interactive REPL for Rail
+-- repl.rail: Interactive REPL for Rail
 --
 -- Reads expressions, wraps them in a main function, compiles + runs.
 -- Usage: ./rail_native run tools/repl.rail
@@ -14,59 +14,93 @@
 --                     every top-level decl as if you'd typed it in
 --                     (skips comment lines and the trailing main = ...)
 
--- Accumulated definitions across lines
-repl_loop defs n =
-  let _ = write_str "rail> "
+-- Accumulated definitions across lines. dir is the session's own directory under /tmp (made by
+-- main, removed when the session ends), where every file the REPL writes lives (2026-12-11: they
+-- were fixed /tmp names, so two sessions, or two test suites, shared them).
+repl_loop dir defs n =
+  let _ = write_str dir "rail> "
   let line = read_line 0
   if line == "" then 0
   else if line == ":q" then 0
   else if line == ":quit" then 0
   else if line == ":reset" then
     let _ = print "  (cleared)"
-    repl_loop "" 0
+    repl_loop dir "" 0
   else if line == ":defs" then
     let _ = if defs == "" then print "  (no definitions)"
             else print defs
-    repl_loop defs n
+    repl_loop dir defs n
   else if str_sub line 0 6 == ":load " then
     let path = str_sub line 6 (length (chars line) - 6)
     let new_defs = repl_load defs path
-    repl_loop new_defs n
+    repl_loop dir new_defs n
   else if str_sub line 0 4 == "let " then
     -- `let x = 5` is kept as the top-level definition `x = 5`
-    let new_defs = join "\n" [defs, str_sub line 4 (length line - 4)]
-    if defs_compile new_defs then
+    let new_defs = repl_define defs (str_sub line 4 (length line - 4))
+    if defs_compile dir new_defs then
       let _ = print "  (defined)"
-      repl_loop new_defs n
+      repl_loop dir new_defs n
     else
       let _ = print "  (not defined)"
-      repl_loop defs n
+      repl_loop dir defs n
   else
     -- Classify: definition (a bare = outside a string) or expression
     let is_def = is_definition line
     if is_def then
-      let new_defs = join "\n" [defs, line]
-      if defs_compile new_defs then
+      let new_defs = repl_define defs line
+      if defs_compile dir new_defs then
         let _ = print "  (defined)"
-        repl_loop new_defs n
+        repl_loop dir new_defs n
       else
         let _ = print "  (not defined)"
-        repl_loop defs n
+        repl_loop dir defs n
     else
       -- Expression: wrap in main, compile, run
       let src = make_program defs line n
-      let _ = write_file "/tmp/rail_repl.rail" src
-      let result = shell "./rail_native run /tmp/rail_repl.rail 2>&1"
+      let _ = write_file (cat [dir, "/expr.rail"]) src
+      let result = shell (cat ["./rail_native run ", dir, "/expr.rail 2>&1"])
       let _ = print_result result
-      repl_loop defs (n + 1)
+      repl_loop dir defs (n + 1)
 
--- :load file.rail — read every line and append it to the session defs.
+-- A later definition of a name replaces the earlier one (2026-12-11): the compiler refuses a name
+-- defined twice, so the session drops the old definition (its first line and the indented lines
+-- under it) before it adds the new one.
+repl_define defs line =
+  let key = def_key line
+  let kept = if key == "" then defs else join "\n" (drop_def (str_split "\n" defs) key false)
+  join "\n" [kept, line]
+
+-- what a definition line defines: its leading name, or `type T` and `foreign f`; "" for a line
+-- that starts with a space (the body of the definition above it)
+def_key line =
+  let w = lead_word (chars line) ""
+  if w == "type" || w == "foreign" then cat [w, " ", lead_word (chars (trim_left (str_sub line (length w) (length line - length w)))) ""]
+  else w
+
+lead_word cs acc =
+  if length cs == 0 then acc
+  else if is_name_char (head cs) then lead_word (tail cs) (cat [acc, head cs])
+  else acc
+
+is_name_char c = c == "_" || c == "'" || str_contains c "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+
+drop_def lines key dropping =
+  if length lines == 0 then []
+  else
+    let l = head lines
+    let k = def_key l
+    if k == key then drop_def (tail lines) key true
+    else if dropping && k == "" && length l > 0 then drop_def (tail lines) key true
+    else cons l (drop_def (tail lines) key false)
+
+-- :load file.rail: read every line and append it to the session defs.
 -- Skips bare comments (`-- ...`) and the trailing `main = ...` if any
 -- (a REPL session has its own implicit main from each expression line).
 repl_load defs path =
   let raw = read_file path
-  if str_starts_with "_NOT_FOUND" raw then
-    let _ = print (cat ["  (file not found: ", path, ")"])
+  let why = if length raw > 0 then "ok" else repl_unreadable path
+  if why != "ok" then
+    let _ = print (cat ["  (", why, ": ", path, ")"])
     defs
   else
     let lines = str_split "\n" raw
@@ -74,6 +108,14 @@ repl_load defs path =
     let new_defs = if defs == "" then join "\n" kept else join "\n" (cons defs kept)
     let _ = print (cat ["  (loaded ", show (length kept), " line(s) from ", path, ")"])
     new_defs
+
+-- Why a file that read_file gave "" for cannot be loaded, or "ok" when it is there and readable
+-- (an empty file loads no line). read_file answers "" for a file that is not there; until
+-- 2026-12-17 this looked for the old "_NOT_FOUND" text instead, so a missing file was reported as
+-- "(loaded 0 line(s) from ...)" (t521).
+repl_unreadable path =
+  let q = cat ["'", str_replace "'" "'\\''" path, "'"]
+  head (split "\n" (shell (cat ["if [ ! -e ", q, " ]; then echo 'file not found'; elif [ -d ", q, " ] || [ ! -r ", q, " ]; then echo 'cannot read'; else echo ok; fi"])))
 
 -- Filter: drop comment-only lines, drop the main = ... block.  in_main
 -- toggles to true once we hit `main =` and stays true until EOF (a
@@ -114,9 +156,9 @@ starts_loop p xs =
   else false
 
 -- Write string without newline (prompt)
-write_str s =
-  let _ = write_file "/tmp/rail_prompt.txt" s
-  let _ = shell "printf '%s' \"$(cat /tmp/rail_prompt.txt)\""
+write_str dir s =
+  let _ = write_file (cat [dir, "/prompt.txt"]) s
+  let _ = shell (cat ["printf '%s' \"$(cat ", dir, "/prompt.txt)\""])
   0
 
 -- A line is a definition when it starts like a name and holds a bare `=` outside a string:
@@ -152,9 +194,9 @@ bare_eq cs prev inq =
 
 -- A definition is kept only when the session still compiles with it, so one bad line
 -- cannot poison the lines after it.
-defs_compile defs =
-  let _ = write_file "/tmp/rail_repl_chk.rail" (join "\n" [defs, "main = 0\n"])
-  let out = shell "./rail_native --out-prefix /tmp/rail_repl_chk run /tmp/rail_repl_chk.rail 2>&1; echo \"rc=$?\""
+defs_compile dir defs =
+  let _ = write_file (cat [dir, "/chk.rail"]) (join "\n" [defs, "main = 0\n"])
+  let out = shell (cat ["./rail_native --out-prefix ", dir, "/chk run ", dir, "/chk.rail 2>&1; echo \"rc=$?\""])
   if str_contains "rc=0" out then true
   else
     let _ = print_result out
@@ -190,5 +232,8 @@ print_meaningful lines =
       print_meaningful (tail lines)
 
 main =
-  let _ = print "Rail REPL v0.1 — type :q to quit, :defs to show definitions"
-  repl_loop "" 0
+  let _ = print "Rail REPL v0.1: type :q to quit, :defs to show definitions"
+  let dir = head (split "\n" (shell "mktemp -d /tmp/rail_repl_XXXXXX"))
+  let rc = repl_loop dir "" 0
+  let _ = shell (cat ["rm -rf ", dir])
+  rc

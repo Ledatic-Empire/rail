@@ -50,7 +50,7 @@ refuses them.
 | `dotted_ops_real` | `+.` on let-bound floats | ee1608f |
 | `toplevel_const_sub` | `period - dt` with top-level consts | 2026-05-14 |
 | `filter_lambda` | `filter (\x -> ...)` | 2026-05 |
-| `wide_mixed_params` | 22-param self-loop, int next to float | passes in this shape; original was inside a training loop |
+| `wide_mixed_params` | 18-param self-loop, int next to float (22 until more than 18 became a compile error on ARM64, 2026-12-11) | passes in this shape; original was inside a training loop |
 | `float_params_callsite` | float params inferred from call sites: arithmetic, int-into-float, arity 5 | t137, t139 |
 | `float_result_compose_bare`, `float_result_square_bare` | `mul2 a b = a * b` (float only from call sites), result composed into a second bare-operator fn | 2026-09-07, t193: a second call-site round after the param-aware float-return pass |
 | `selfloop_bigconst`, `selfloop_addbig` | constants above 65535 (`*`, `/`) or 4095 (`+`, `-`) as tail self-call arguments; the first was silently wrong, the second refused by the assembler | 2026-09-07, t194: every constant through the register loader, no bail to the fallback |
@@ -74,9 +74,9 @@ of 32767 and their negatives, in tail, comparison, and argument positions.
 |---|---|
 | `and_or_short_circuit` | `&&` and `||` short-circuit (since 2026-11-18; both sides ran before) |
 | `div_mod_truncate` | `/` truncates toward zero; `%` takes the dividend's sign |
-| `split_single_char` | `split` uses only the first character of its delimiter |
+| `split_single_char` | `split` uses only the first byte of a delimiter computed at run time; a string literal that is not one byte is a compile error (2026-12-11) |
 | `concat_in_let` | `++` is not an operator anywhere in Rail; strings concatenate with `+` or `join "" [..]`; since 2026-09-07 the parser says exactly that |
-| `head_on_string` | `head`/`tail` walk cons cells only; a string, tuple, or other heap object yields 0 / `[]` like an empty list (was SIGSEGV before 2026-09-07, t195) |
+| `head_on_string` | `head`/`tail` walk cons cells only; a string, tuple, or other heap object yields 0 / `[]` like an empty list (was SIGSEGV before 2026-09-07, t195). Since 2026-12-05 the type gate refuses `head "abc"` at compile time; the case reaches the run-time rule through `dyn` |
 
 Also: ints are 63-bit tagged (`n * 2 + 1`); overflow wraps at 63 bits, which
 `semantic.py` excludes by bounding values at 2^40. `head []` is 0 and `tail []`

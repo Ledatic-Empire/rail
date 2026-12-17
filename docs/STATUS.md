@@ -8,13 +8,13 @@
 | Fact | Value | Verify it yourself |
 |---|---|---|
 | Release | v5.6.0 | `git describe --tags` |
-| Compiler | 8679 lines of Rail | `wc -l tools/compile.rail` |
-| Seed binary | 1156744 bytes | `wc -c rail_native` |
-| Seed sha256 | `f612ecb8ee5a3c99812846af35893dbb4cb6b83320d9e81b132758ce2bb8cecb` | `shasum -a 256 rail_native` |
-| Stdlib | 61 modules | `ls stdlib/*.rail \| wc -l` |
+| Compiler | 12885 lines of Rail | `wc -l tools/compile.rail` |
+| Seed binary | 1569176 bytes | `wc -c rail_native` |
+| Seed sha256 | `0552127b4095110cd7ae9d15ec3c8f0e917d1e6a7d4b9d85fb891cb8bfbea60e` | `shasum -a 256 rail_native` |
+| Stdlib | 65 modules | `ls stdlib/*.rail \| wc -l` |
 | Non-Rail surface | 31 in-tree files | `SHIMS.md` |
 | Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |
-| Self-host | byte-identical fixed point | `RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self` |
+| Self-host | byte-identical fixed point | `./rail_native self && cmp rail_native /tmp/rail_self` |
 
 ## Dependency boundary
 
@@ -31,6 +31,12 @@ non-Rail files, each named in [`SHIMS.md`](../SHIMS.md).
 ARM64 macOS (native) - Linux ARM64 - Linux x86_64. WebAssembly left on 2026-10-21 (tag
 `archive/tier3-step5-precut-2026-10-21`); Cortex-M4 and RISC-V rv32imc on 2026-10-19 (tag
 `archive/tier1-precut-2026-10-19`).
+
+## Runtime environment
+
+Variables every compiled program reads at start (`runtime/arm64/data.s`, the one source): `RAIL_ARENA_MB` `RAIL_ARENA_TRACE` `RAIL_GC_STRESS`.
+`RAIL_ARENA_MB` sets where the first collection happens (the arena grows past it; nothing needs it); `RAIL_GC_STRESS=N` forces one every Nth allocation.
+Other `RAIL_*` names in the tree belong to one tool each and are read by that tool only.
 
 ## Known surprising behaviors
 

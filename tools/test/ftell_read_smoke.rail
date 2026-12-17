@@ -8,7 +8,10 @@ import "stdlib/socket.rail"
 
 main =
   let path = "rail_native"
-  let bytes = read_file_bytes path
+  -- the bare read_file_bytes builtin returns a string, not an array (this test read it as an
+  -- array and died by signal from 2026-11-18, when stdlib/file.rail's array-returning
+  -- definition of that name was removed, until the type gate refused it on 2026-12-05)
+  let bytes = read_file_bytes_open (fopen path "rb") path
   let n = arr_len bytes
   let _ = print (cat ["read_file_bytes n=", show n])
   -- v5.0.0 rail_native is 1084896 bytes. Any value < 100000 is the old

@@ -5,9 +5,11 @@
 cat parts = join "" parts
 trim s = head (split "\n" s)
 
--- Extract value for a key from a simple JSON object fragment
+-- Extract value for a key from a simple JSON object fragment (str_split: the delimiter is the
+-- whole `"key":"`; split would read its first byte only, and the compiler does not judge a
+-- delimiter computed at run time)
 json_val fragment key =
-  let parts = split (cat ["\"", key, "\":\""]) fragment
+  let parts = str_split (cat ["\"", key, "\":\""]) fragment
   if length parts < 2 then ""
   else
     let after = head (tail parts)
@@ -27,7 +29,7 @@ poll_node name host token =
 
 -- Parse nodes.json and poll each
 poll_all nodes_str token =
-  let entries = split "},{" nodes_str
+  let entries = str_split "},{" nodes_str
   poll_all_acc entries token []
 
 poll_all_acc entries token results =
@@ -37,7 +39,7 @@ poll_all_acc entries token results =
     let name = json_val entry "name"
     let host = json_val entry "host"
     let result = if length name > 0 then poll_node name host token else ""
-    let new_results = if length result > 0 then fold (\\acc x -> append acc [x]) results [result] else results
+    let new_results = if length result > 0 then fold (\acc x -> append acc [x]) results [result] else results
     poll_all_acc (tail entries) token new_results
 
 main =

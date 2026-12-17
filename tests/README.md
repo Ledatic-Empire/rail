@@ -30,12 +30,12 @@ the collector's stress knob). The runner tests its own judge (`runner_judges_evi
 After modifying codegen, also verify the byte-identical self-compile:
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 cmp rail_native /tmp/rail_self      # silent: the committed seed is what its source builds
 ```
 
-CI does the same at `RAIL_ARENA_MB=3000` on a GitHub runner and then compiles the result
-once more for the fixed point. `docs/COMPILER_BOOTSTRAP.md` has the cycle rules.
+CI does the same on a GitHub runner and then compiles the result once more for the fixed
+point. `docs/COMPILER_BOOTSTRAP.md` has the cycle rules.
 
 ## What the cases cover
 
@@ -83,7 +83,7 @@ In the order they appear in `run_tests`:
 | Runtime copy | `./rail_native run tools/gen_runtime.rail check` | `runtime/arm64/*.s` and the compiler's embedded copy agree |
 | Seed format | `bash tools/independence/seed_format_gate.sh` | a Python writer written from `docs/SEED_FORMAT.md` produces the bytes the Rail linker writes |
 | Every example | `./rail_native run tools/verify/examples_check.rail` | every program in `examples/` compiles, runs and prints the output committed under `examples/expected/` |
-| Every stdlib module alone | `./rail_native run tools/verify/stdlib_alone.rail` | each of the 61 modules compiles when it is the only import (a name its own imports do not bring is refused) |
+| Every stdlib module alone | `./rail_native run tools/verify/stdlib_alone.rail` | each of the 64 modules compiles when it is the only import (a name its own imports do not bring is refused) |
 | The reader's path | `./rail_native run tools/verify/tour_check.rail` | `docs/COMPILER_TOUR.md` cites symbols and paths that exist, in the compiler's banner order, and every quoted test count is the suite's |
 | The whole kit | `tools/verify/check.sh --quick` | the quick suite, the grammar, the live status matrix (`VERIFY.md`) |
 

@@ -18,6 +18,19 @@ _gc_mark_top:
     .quad 0
 _gc_mark_cap:
     .quad 0
+// The start map (_rail_gc, gc_4.s): one bit per 8 heap bytes, set where a block starts, found
+// by walking the block headers; its capacity in bytes; the address where the walk stopped (the
+// heap pointer; the next collection walks on from there, or from where arena_reset lowered it;
+// 0 until the first collection); and how many of its bytes may hold a set bit. _gc_try_mark
+// marks only an address the map names.
+_gc_start_map:
+    .quad 0
+_gc_start_map_cap:
+    .quad 0
+_gc_walk_end:
+    .quad 0
+_gc_map_dirty:
+    .quad 0
 //@ piece
 _rail_malloc_ptr:
     .quad 0
@@ -114,6 +127,10 @@ _rail_arena_grow_msg:
     .asciz "rail_arena_grow\n"
 _gc_mark_msg:
     .asciz "rail: gc mark stack exhausted\n"
+_gc_map_msg:
+    .asciz "rail: gc start map: no memory\n"
+_gc_walk_msg:
+    .asciz "rail: gc: the heap walk stopped short of the heap pointer: a bug in the collector of the Rail runtime (or a foreign call wrote over the heap), please report it\n"
 .text
 
 // rail_free_list_alloc: x0=size, returns ptr or 0
@@ -201,9 +218,20 @@ _rail_free_list_alloc:
     mov x0, #0
     ret
 
-// rail_free_list_clear
+// rail_free_list_clear: arena_reset's (its only caller), which has just stored the mark in
+// _rail_heap_ptr. Blocks bumped from there will not have the old boundaries; the blocks below it
+// keep theirs (a mark is a block boundary). So the start map's walk end is lowered to the heap
+// pointer, and the next collection clears the bits above it and walks on from there (_rail_gc).
+// Until the first collection _gc_walk_end is 0 and stays 0.
 //@ piece
 _rail_free_list_clear:
+    adrp x0, _rail_heap_ptr@PAGE
+    ldr x1, [x0, _rail_heap_ptr@PAGEOFF]
+    adrp x0, _gc_walk_end@PAGE
+    ldr x2, [x0, _gc_walk_end@PAGEOFF]
+    cmp x2, x1
+    csel x2, x1, x2, hi
+    str x2, [x0, _gc_walk_end@PAGEOFF]
     adrp x0, _rail_free_list@PAGE
     str xzr, [x0, _rail_free_list@PAGEOFF]
     adrp x0, _rail_free_rover@PAGE

@@ -1,10 +1,13 @@
--- Conformance: `split` takes a SINGLE-character delimiter. If the delimiter
--- string has more than one char, only the FIRST is used (it is NOT a set, and
--- NOT a substring). Use str_split for multi-char delimiters.
+-- Conformance: `split` takes a SINGLE-character delimiter. Of a longer delimiter only the FIRST
+-- character is used (it is NOT a set, and NOT a substring); a string literal that is not one byte
+-- is a compile error since 2026-12-11, so the longer one here is computed. Use str_split for
+-- multi-char delimiters.
 main =
   let a = length (split "," "a,b,c")     -- 3  (single-char delimiter)
   let b = length (split " " "x y z")     -- 3
-  let c = length (split "ab" "xaybz")    -- 2  (splits on 'a' only -> [x, ybz])
-  let ok = if a == 3 then (if b == 3 then (if c == 2 then 1 else 0) else 0) else 0
+  let ab = "ab"
+  let c = length (split ab "xaybz")      -- 2  (splits on 'a' only -> [x, ybz])
+  let d = length (str_split "ab" "xabyabz")  -- 3  (str_split takes the whole delimiter)
+  let ok = if a == 3 then (if b == 3 then (if c == 2 then (if d == 3 then 1 else 0) else 0) else 0) else 0
   let _ = if ok == 1 then print "PASS" else print "FAIL"
   0

@@ -62,8 +62,9 @@ When you run `./rail_native hello.rail`, the compiler:
 5. Assembles, links and ad-hoc code-signs it into a Mach-O binary, in process, in pure Rail
 6. Writes the binary to `/tmp/rail_out` (or to the path given by `--out-prefix`)
 
-With `run`, it then executes the binary. Two compiles running at once should each use their own
-`--out-prefix`.
+With `run`, it then executes the binary. A `run` without `--out-prefix` builds in a directory of
+its own under `/tmp` and removes it when the program exits, so runs at once never meet; two plain
+compiles at once still share `/tmp/rail_out`, so give each its own `--out-prefix`.
 
 A quoted import such as `import "stdlib/float_hex.rail"` is read relative to the current
 directory, so run the compiler from the repo root or give an absolute path (a bare
@@ -117,13 +118,16 @@ an M4 Pro.
 Rail compiles itself. To verify:
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 cmp rail_native /tmp/rail_self          # silent: the committed seed is what its source builds
 ```
 
 This compiles `tools/compile.rail` (the compiler source) into `/tmp/rail_self`, byte-identical
-to `rail_native` itself. `RAIL_ARENA_MB` sets where the first collection happens; the compiler's
-own source needs at least 2000, and the output is the same at any value from there up.
+to `rail_native` itself. No setting is needed. `RAIL_ARENA_MB` (every compiled program reads
+it, the compiler included) sets where the first collection happens, 1 GB by default; the arena
+grows past it, so it is only a trade of memory for time, and the output is the same bytes at any
+value. Measured 2026-12-11 on a 24 GB Mac, the self-compile took 9.9 s with a 7.4 GB peak
+footprint unset, 9.4 s and 9.1 GB at 3000, 8.7 s and 9.2 GB at 6000.
 
 ## Rebuilding from Source
 
@@ -131,13 +135,13 @@ If you modify the compiler (`tools/compile.rail`):
 
 ```bash
 # Step 1: compile with the old binary
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 
 # Step 2: install the new binary
 cp /tmp/rail_self ./rail_native
 
 # Step 3: compile with the new binary
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self
 
 # Step 4: verify the fixed point (silent when identical)
 cmp rail_native /tmp/rail_self
@@ -165,7 +169,23 @@ cycle rules and the traps.
 ./rail_native run tools/repl.rail # a REPL with persistent definitions
 ./rail_native get json            # install a stdlib package into ~/.rail/packages
 ./rail_native packages            # list installed packages
+./rail_native version             # the sha256 of this compiler's binary
+./rail_native pin main.rail       # pin this compiler and every file main.rail reads in ./rail.toml
 ```
+
+`pin` writes two sections into `./rail.toml`: `[toolchain]`, the sha256 `version` prints, and
+`[checksums]`, the sha256 of every file the program reads through an `import` or a `link` line,
+transitively, keyed by the name as the source spells it; the rest of the file is kept. From then
+on every compile in that directory refuses another compiler, or a file whose bytes changed or
+that has no entry, before writing anything (`x86` reads no `link` file, so it checks the imports);
+`self` is such a compile, and `test` and `quick`
+refuse another compiler and refuse outright under `[checksums]` (the suite's programs import
+files it does not list). Run `pin` again to move the pin on purpose. It
+records what is there when it runs (the signed release records say which seed hash to trust),
+one `[toolchain]` line names one platform's compiler, and it does not cover the x86 and Linux
+runtime files beside the compiler, `#generate` output or what a program reads at run time. Only
+the current directory's `rail.toml` is read, and `get` and `pkg` still verify nothing when they
+fetch: what they fetched is checked when a pinned project compiles it.
 
 ## Project Structure
 

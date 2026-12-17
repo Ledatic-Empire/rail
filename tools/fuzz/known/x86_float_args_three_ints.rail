@@ -1,0 +1,8 @@
+import "stdlib/float_hex.rail"
+foreign fma a b c -> float
+main =
+  let n = 3
+  let _ = print (show_float_hex (fma n n n))
+  let _ = print (show_float_hex (fma 2 n 1.5))
+  let _ = print (show_float_hex (fma 1.5 n n))
+  0

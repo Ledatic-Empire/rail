@@ -21,7 +21,7 @@
 
 type Expr =
   | FLit f
-  | FAdd l r
+  | FAdd Expr Expr
 
 evalf e = match e
   | FLit f -> 3.14

@@ -114,7 +114,7 @@ Rail was here
 ```
 
 - `cat` concatenates a list of strings
-- `split` splits on each character in the delimiter (single-char delimiter is most common)
+- `split` splits at a one-character delimiter (`str_split` takes a longer one)
 - `shell` runs a command and returns stdout
 
 ---
@@ -440,7 +440,7 @@ main =
 ## 14. Pattern Matching with Guards
 
 ```rail
-type Expr = | Num n | Add a b | Mul a b
+type Expr = | Num n | Add Expr Expr | Mul Expr Expr
 
 eval expr = match expr
   | Num n -> n

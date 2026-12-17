@@ -28,8 +28,8 @@ Rebuilds the committed seed (`rail_native`) from *this checkout's* source using
 Rail's own pure-Rail toolchain (its AArch64 assembler, Mach-O linker and ad-hoc
 signer, with **no external `as`, `ld` or `codesign`**), then confirms the rebuilt
 binary is byte-for-byte identical to the committed one. A match proves the binary
-you run is exactly what the source you read produces. Apple Silicon macOS; the seed
-is the same at any `RAIL_ARENA_MB` from 2000 up (6000 is the default, CI uses 3000).
+you run is exactly what the source you read produces. Apple Silicon macOS; no environment
+variable is needed.
 
 ## 2. The tests pass, and the runner reports its own count
 
@@ -47,7 +47,7 @@ Mac: since 2026-10-21 nothing in the suite needs a GPU.
 ## 3. The self-compile reaches a byte-identical fixed point
 
 ```bash
-RAIL_ARENA_MB=6000 ./rail_native self && cmp rail_native /tmp/rail_self   # silent = identical
+./rail_native self && cmp rail_native /tmp/rail_self   # silent = identical
 ```
 
 The compiler's own source is its regression suite. CI does this twice: the seed from source,
@@ -68,7 +68,7 @@ x86-64 Linux runner, seven tests each, all passing since 2026-10-29.
 ## 3c. Every stdlib module stands on its own imports
 
 ```bash
-./rail_native run tools/verify/stdlib_alone.rail      # import each of the 61 modules alone; the last line is PASS
+./rail_native run tools/verify/stdlib_alone.rail      # import each of the 64 modules alone; the last line is PASS
 ```
 
 [`tools/verify/stdlib_alone.rail`](tools/verify/stdlib_alone.rail) compiles `import "stdlib/<m>.rail"`
@@ -114,6 +114,19 @@ the site's TLS, nothing more. A verifier passes only when it exits 0 AND
 prints `ok`, and the file's digest equals the digest inside the signed witness; the unsigned `artifact.sha256`
 field in the sidecar must agree with both (until 2026-09-06 the shell verifier
 compared only the unsigned field, see `verify_selftest.sh`).
+
+**Post-quantum witness (not yet in use).** A witness block may carry a second signature over the
+same message: ML-DSA (FIPS 204), made by a Rail program (`tools/attest/pq_sign.rail`,
+`stdlib/mldsa.rail`), in three added fields (`pq_alg`, `pq_sig`, `pq_pk_fp`). A verifier that
+knows only Ed25519 reads such a block as before. These verifiers require both signatures
+whenever either field is present. Because the fields are an addition, removing them leaves a block
+that passes as Ed25519 alone; `RAIL_ATTEST_REQUIRE_PQ=1` makes both verifiers refuse any block
+without the second signature. Every release to date is Ed25519 only, which a signature-forging
+quantum computer would break, and under that switch they are refused: they are records from
+before the second signature existed. No ML-DSA witness key is published yet.
+`verify_selftest.sh` builds a doubly signed attestation with throwaway keys and holds both
+verifiers to it; the ML-DSA code itself is held to NIST and OpenSSL answers by
+`tools/verify/mldsa_kat.rail` and `tools/verify/mldsa_sign_kat.rail`.
 
 ---
 

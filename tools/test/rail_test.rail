@@ -54,7 +54,7 @@ parse_int_acc cs acc =
 -- parse_int is a builtin: a definition here never ran (the builtin answers the call), removed 2026-11-18
 
 -- ---------- argv parsing ----------
--- argv[0] is the rail_out binary; argv[1] is the dir; subsequent are flags.
+-- argv[0] is the runner's own binary; argv[1] is the dir; subsequent are flags.
 
 dir_arg argv =
   let rest = tail argv
@@ -98,8 +98,9 @@ filter_nonempty xs =
 
 -- ---------- single-test execution ----------
 -- Two-step so we get a REAL exit code (./rail_native run swallows it):
---   1. Compile to a per-test binary path so parallel calls don't trample
---      /tmp/rail_out.  Compile errors are caught here as ec != 0.
+--   1. Compile to the binary path with --out-prefix (2026-12-11; it read
+--      /tmp/rail_out, which every compile without the flag shares).
+--      Compile errors are caught here as ec != 0.
 --   2. Run the binary under a perl-based timeout (BSD has no `timeout`).
 -- Captures: stdout -> /tmp/rail_test_out.txt, stderr -> /tmp/rail_test_err.txt,
 -- exit code -> stdout of the wrapper.
@@ -110,13 +111,12 @@ run_one file timeout_s =
   let bin_path = "/tmp/rail_test_bin"
   let compile_log = "/tmp/rail_test_compile.log"
   let _ = shell (cat ["rm -f ", stdout_path, " ", stderr_path, " ", bin_path, " ", compile_log])
-  -- Step 1: compile (./rail_native produces /tmp/rail_out, no flag to redirect).
+  -- Step 1: compile to bin_path.
   let compile_ec_s = trim (shell (cat [
-    "./rail_native ", file, " > ", compile_log, " 2>&1; echo $?"]))
+    "./rail_native --out-prefix ", bin_path, " ", file, " > ", compile_log, " 2>&1; echo $?"]))
   let compile_ec = parse_int compile_ec_s
   if compile_ec != 0 then (compile_ec, cat ["[COMPILE FAILED]\n", shell (cat ["cat ", compile_log])])
   else
-    let _ = shell (cat ["cp /tmp/rail_out ", bin_path])
     -- Step 2: run with perl-based wall-clock timeout.
     let perl_prog = cat [
       "perl -e '",

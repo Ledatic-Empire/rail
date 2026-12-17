@@ -1,13 +1,13 @@
-# string_processing — split, join, reverse, append, shell
+# string_processing: split, chars, join, reverse, append, shell
 
-The basics of working with strings: `split " "` (per-character delimiter — see CLAUDE.md for the `str_split` multi-char variant), `join`, `reverse` (on the resulting list), `append`, and dropping into `shell` for OS-level transforms.
+The basics of working with strings: `split " "` (a one-character delimiter; `str_split` takes a longer one), `chars`, `join`, `reverse` (on the resulting list), `append`, and dropping into `shell` for OS-level transforms.
 
 **Source** (`examples/string_processing.rail`):
 
 ```rail
--- string_processing.rail — string manipulation
+-- string_processing.rail: string manipulation
 --
--- Demonstrates: split, join, reverse, length, append, shell for transforms
+-- Demonstrates: split, chars, join, reverse, length, append, shell for transforms
 
 main =
   let sentence = "the quick brown fox"
@@ -29,13 +29,14 @@ main =
   let greeting = append "hello" " world"
   let _ = print greeting
 
-  -- Split on characters
-  let chars = split "" "abcdef"
-  let _ = print (show (length chars))
+  -- The characters of a string (an empty delimiter is a compile error: split never splits on it)
+  let letters = chars "abcdef"
+  let _ = print (show (length letters))
 
-  -- Use shell for more string ops
-  let date = shell "date +%Y-%m-%d"
-  let _ = print date
+  -- Use shell for more string ops (nothing that reads the clock: the output is a committed
+  -- expectation, examples/expected/string_processing.txt, and a date failed it at midnight UTC)
+  let upper = shell "printf hello | tr a-z A-Z"
+  let _ = print upper
 
   0
 ```
@@ -46,7 +47,7 @@ main =
 ./rail_native run examples/string_processing.rail
 ```
 
-**Output (date will vary):**
+**Output** (`examples/expected/string_processing.txt`, which `tools/verify/examples_check.rail` holds the example to):
 
 ```
 Words:
@@ -56,8 +57,8 @@ fox brown quick the
 Dashed:
 the-quick-brown-fox
 hello world
-1
-2026-05-11
+6
+HELLO
 ```
 
-`split " "` on `"the quick brown fox"` produces 4 words. `split ""` is the edge case — empty delimiter gives one element. The trailing `2026-05-11` is `shell "date +%Y-%m-%d"` — Rail's `shell` returns the command's stdout as a string.
+`split " "` on `"the quick brown fox"` produces 4 words. `chars "abcdef"` gives its 6 characters (an empty delimiter is a compile error: `split ""` never split). `shell` returns the command's stdout as a string.

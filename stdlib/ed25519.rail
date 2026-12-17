@@ -200,27 +200,33 @@ ed_decode_sign_and_build x y sign_bit =
       let _ = ed_gf_neg x2 x
       ed_build_point x2 y
 
+-- A point is five arrays: X, Y, Z, T (field elements, written in place) and a one-cell array
+-- that holds 1 for a decoded point and 0 for a failed decode. Until 2026-12-06 the fifth slot
+-- held the int itself, which made the point an array of two types.
+ed_flag v = arr_new 1 (v + 0)
+ed_flag_of p = arr_get (arr_get p 4) 0
+
 ed_build_point x y =
   let Z = x25519_gf_new 0
   let _ = x25519_gf_set1 Z
   let T = x25519_gf_new 0
   let _ = x25519_gf_mul T x y
-  let r = arr_new 5 0
+  let r = arr_new 5 (x25519_gf_new 0)
   let _ = arr_set r 0 x
   let _ = arr_set r 1 y
   let _ = arr_set r 2 Z
   let _ = arr_set r 3 T
-  let _ = arr_set r 4 1
+  let _ = arr_set r 4 (ed_flag 1)
   r
 
 ed_decode_fail _ =
   let z = x25519_gf_new 0
-  let r = arr_new 5 0
+  let r = arr_new 5 (x25519_gf_new 0)
   let _ = arr_set r 0 z
   let _ = arr_set r 1 z
   let _ = arr_set r 2 z
   let _ = arr_set r 3 z
-  let _ = arr_set r 4 0
+  let _ = arr_set r 4 (ed_flag 0)
   r
 
 ed_gf_is_zero a =
@@ -277,12 +283,12 @@ ed_pow_bytes_iter out base e bit_total =
 -- Uses a = -1.
 
 ed_point_new _ =
-  let r = arr_new 5 0
+  let r = arr_new 5 (x25519_gf_new 0)
   let _ = arr_set r 0 (x25519_gf_new 0)
   let _ = arr_set r 1 (x25519_gf_new 0)
   let _ = arr_set r 2 (x25519_gf_new 0)
   let _ = arr_set r 3 (x25519_gf_new 0)
-  let _ = arr_set r 4 1
+  let _ = arr_set r 4 (ed_flag 1)
   r
 
 ed_point_copy dst src =
@@ -290,7 +296,7 @@ ed_point_copy dst src =
   let _ = x25519_gf_copy (arr_get dst 1) (arr_get src 1)
   let _ = x25519_gf_copy (arr_get dst 2) (arr_get src 2)
   let _ = x25519_gf_copy (arr_get dst 3) (arr_get src 3)
-  let _ = arr_set dst 4 (arr_get src 4)
+  let _ = arr_set dst 4 (ed_flag (ed_flag_of src))
   dst
 
 ed_point_identity out =
@@ -356,7 +362,7 @@ ed_point_add out P Q =
   let _ = x25519_gf_mul (arr_get out 1) G H
   let _ = x25519_gf_mul (arr_get out 3) E H
   let _ = x25519_gf_mul (arr_get out 2) F G
-  let _ = arr_set out 4 1
+  let _ = arr_set out 4 (ed_flag 1)
   out
 
 -- Scalar-mult: out = k*P where k is a LE byte array of len n_bytes.
@@ -426,7 +432,7 @@ ed25519_verify pub_bytes msg_bytes msg_len sig_bytes =
   let R_enc = arr_new 32 0
   let _ = sha_copy_bytes sig_bytes R_enc 0 0 32
   let R = ed_decode R_enc
-  if arr_get R 4 == 0 then 0
+  if ed_flag_of R == 0 then 0
   -- R-canonicality check (RFC 8032 §5.1.7): non-canonical y encodings
   -- (y >= p) must be rejected. ed_decode silently masks the sign bit
   -- and parses y mod p; re-encode and compare to detect this.
@@ -443,7 +449,7 @@ ed_r_canonical R R_enc =
 ed25519_verify_step2 pub_bytes msg_bytes msg_len sig_bytes R_enc R =
   -- Parse A.
   let A = ed_decode pub_bytes
-  if arr_get A 4 == 0 then 0
+  if ed_flag_of A == 0 then 0
   -- Small-subgroup check (RFC 8032 §5.1.7): compute 8*A and reject if
   -- it is the identity point. Identity encodes as y=1, x=0 (so byte 0
   -- = 1 and bytes 1..31 = 0 with sign bit clear).
@@ -493,7 +499,7 @@ ed25519_verify_step4 pub_bytes msg_bytes msg_len R_enc R A S =
   -- Decode base point B.
   let B_enc = ed_b_bytes 0
   let B = ed_decode B_enc
-  if arr_get B 4 == 0 then 0
+  if ed_flag_of B == 0 then 0
   else ed25519_verify_final R A S k B
 
 ed25519_verify_final R A S k B =

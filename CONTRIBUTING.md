@@ -9,7 +9,7 @@ git clone https://github.com/Ledatic-Empire/rail
 cd rail
 
 ./rail_native test                          # the suite: the last line is N/N tests passed, exit 0 only then
-RAIL_ARENA_MB=6000 ./rail_native self       # self-compile -> /tmp/rail_self (about 6 s)
+./rail_native self                          # self-compile -> /tmp/rail_self (about 10 s)
 cmp rail_native /tmp/rail_self              # silent: the committed seed is what its own source builds
 ```
 
@@ -23,9 +23,8 @@ If any of those three fails on `master`, that is a bug: please open an issue.
 - Apple Silicon Mac (ARM64 macOS) is the primary development target.
 - No other dependencies. The compiler assembles, links and code-signs itself in
   process (`tools/v5/link_lib.rail`); no Xcode `as`, `ld` or `codesign` runs, and
-  since Tier 3 step 6 there is no other link path. Below `RAIL_ARENA_MB=2000` the
-  self-compile refuses (the compiler's own source thrashes there); 6000 is the usual
-  setting, CI uses 3000.
+  since Tier 3 step 6 there is no other link path. No environment variable is needed:
+  `self` runs at the runtime's default arena.
 
 Linux ARM64 and Linux x86_64 work as cross-compile targets. See `./rail_native linux` and `./rail_native x86`.
 
@@ -37,7 +36,7 @@ The compiler is `tools/compile.rail` (one file; the measured line count is in `d
 # 1. Edit tools/compile.rail.
 
 # 2. Compile the compiler with the OLD binary.
-RAIL_ARENA_MB=6000 ./rail_native self                        # → /tmp/rail_self
+./rail_native self                                          # → /tmp/rail_self
 
 # 3. Install the new binary.
 cp /tmp/rail_self ./rail_native
@@ -46,8 +45,8 @@ cp /tmp/rail_self ./rail_native
 ./rail_native test                        # every case: N/N tests passed, exit 0
 
 # 5. Verify the fixed-point property (≥2 cycles).
-RAIL_ARENA_MB=6000 ./rail_native self && cp /tmp/rail_self ./rail_native
-RAIL_ARENA_MB=6000 ./rail_native self
+./rail_native self && cp /tmp/rail_self ./rail_native
+./rail_native self
 cmp rail_native /tmp/rail_self            # must be silent
 ```
 
@@ -70,7 +69,7 @@ The full list lives in `CLAUDE.md`. The top five:
 1. **No hex literals.** `0xFF` silently parses as `0`. Use `hex_to_bytes "ff"` for crypto constants.
 2. **Leading `+` on a continuation line is a parse error.** Keep multi-line arithmetic on one physical line or parenthesise: `(a + b)\n(+ c)` fails, `(a + b) + c` on one line works.
 3. **Deeply-nested `if / else` with side-effecting `let`s** between them can trigger an "expected decl" parse error or a multi-minute compile hang. Factor the deep arms into separate helper functions.
-4. **`split` is single-character.** `split "abc" s` splits on `a`, `b`, `c` individually. Use `str_split` for multi-char delimiters.
+4. **`split` reads only the first byte of its delimiter.** A string literal that is not one byte (`split "abc" s`, `split "" s`) is a compile error naming the fix; a delimiter computed at run time still splits at its first byte. Use `str_split` for multi-char delimiters, `chars` for the characters.
 5. **`to_int` is float-only.** For string → int use `parse_int` (walks `chars` via `char_to_int`).
 
 ## Code style (soft)

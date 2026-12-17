@@ -17,6 +17,1380 @@ All notable changes to Rail are documented here.
   remote), 44 of those are rename-only. Nothing in a past record was edited.
 
 ### Changed
+- **A file is a module for its function names** (2026-12-13; approach 1a of
+  `docs/NAMESPACES_DESIGN.md`, built in two stages and four rounds of fixes, one after each of
+  four reviews, section 8 there). Tests t491 to t518, 501/501; t270, t470, t471 and t473 changed
+  with them. A
+  program may define a function an import also defines, and two imports may each keep a helper
+  of one name: with `import "stdlib/sha256.rail"` and the program's own `hex_digit c = 7`,
+  `sha256_hex "abc"` prints `ba7816bf...` and the program's `hex_digit 48` prints 7, whether the
+  definition is above the import line or below it; two imports whose `helper` differs print 6
+  and 50. From 2026-12-11 each was refused (`dup_defs`); before that the later definition
+  replaced the other everywhere (the digest `a74bc638...`; 50 and 50).
+  - **The rules** (`docs/language-reference.md`, Import System). A use means its own file's
+    definition, else the one the files it imports (directly or through theirs) bring when
+    exactly one does. A use two of them could mean is refused, once per function, at the
+    expression it sits in (the start of the innermost expression that carries a position, as
+    for a type error: `map helper [1, 2]` is reported at `map`, t513): `<file>:<line>:<col>:
+    error: 'helper' could be the one in <a> or the one in <b>: this file's imports bring in both
+    and it defines neither; define your own 'helper' here, or import only one of them`; and one
+    in a file that imports neither of two definitions: `<file>:<line>:<col>: error: 'helper' is
+    defined in <a> and in <b>, and this file imports neither; define your own 'helper' here, or
+    import the one you mean`. A name with one definition is seen from every file, as before. A
+    file defines a name once (the guard's message, unchanged, t483, said once even when the file
+    is reached under two spellings, t503). One file under two spellings is one module (its
+    device and inode). One text in two files is one definition, unless its body uses a name that
+    needs a file's view: then each file keeps its own copy. Never renamed: the compiled file's
+    `main` (an import's `main` is its own), foreign names (a function another file defines
+    under one is that file's own), locals (a parameter, a `let`, a tuple `let`, a lambda's
+    parameter and a match arm's name shadow a renamed name exactly where code generation lets
+    them, t497, t514), builtin names (still refused at top level, t292). Refused with the files
+    named, because code the compiler generates refers to the name by its spelling, and only
+    where that code is generated (the generators' own gates, `auth_gen_on` and `grad_gen_on`,
+    which the resolver calls too, t516): a `#grad` target two files define (`error: 'f' is
+    marked #grad in <file> and is also defined in <b>; a derivative is named after its function
+    ('f__grad'), so the name needs one definition: rename one of them`); in a program that has
+    an authenticated type and defines `sha256_hex` (the programs provers and verifiers are made
+    for), a function two files define, one of whose definitions has the traversal shape
+    `match unauth <param>` (`error: 'fetch' is defined in <a> and in <b>, and one of them walks
+    an authenticated type; its prover and verifier are named after it ('fetch__prove',
+    'fetch__verify'), so the name needs one definition: rename one of them`, t502), and
+    `sha256_hex`, `unauth` and `auth_make`; in a program with a `#grad` mark, `float_arr_map`,
+    `float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and
+    `float_outer` (`error: '<n>' is defined in <a> and in <b>; code the compiler generates for
+    authenticated types refers to '<n>' by name, so it needs one definition: rename one of them`
+    for the first three, and `... generates for #grad refers to ...` for the seven, each of the
+    ten t509); such a refusal ends `N error(s) found`.
+    Unchanged: types and constructors (the guard's rule, t472, t484), `import ... as M` (t60,
+    t72) and the `_` rule (t60's library has a `_private`; no test reads it), both known
+    defects (Not claimed, below), the runtime-label refusal (t481), import cycles.
+  - **How.** Stage 1 (`08a5e1f`) put one resolver, `mod_resolve`, before every pass at every
+    entry point and gave it the import lines (`DImport`) and the merge's copies (`DCopy`), with
+    no change in behaviour. Stage 2 renames only on a clash: the definitions of a name two files
+    define differently become `<name>.mod<K>` (K the file's place in the order of first
+    declaration, t507), and each body's references are rewritten to the definition they mean
+    (`mod_rw`: one arm per syntax-tree constructor and none for the rest; the code generator's
+    scope). Whether a body uses such a name (the one-text rule) is asked of the same walk, in a
+    view where each such name is a use it records (`mod_body_uses`): one walk, one scope rule. A
+    program in which no name has two different definitions takes the walk the guard took and
+    nothing more: no shell call, the same list; any other goes to the slow path, whose
+    `mod_defs` is the one judge of a file's own duplicates (since the third review). Messages
+    print the source spelling (`demangle`, `tools/v5/demangle.rail`, which `tools/ast.rail`
+    imports; it takes out every `.mod<digits>`, so a name derived from a renamed function,
+    `g.mod0__grad`, prints
+    `g__grad`): the type gate's "in <fn>" and call text, `rail types` and `infer`, arity,
+    pattern and argument-count errors, did-you-mean (which can now suggest such a name), the
+    frame note, the linker's duplicate report, the x86 undefined report, the `#grad` refusal's
+    callee, the undefined-name error, the link refusal's list, and the symbols GNU ld quotes on
+    the Linux path (`ld_demangle`). One message prints the internal spelling on purpose: a
+    linked file that defines a renamed function's label is told the label it defines and whose
+    it is (t512).
+  - **The review.** Two reviewers worked on `23c52e2`: one tried to make the resolver give a
+    wrong answer (860 generated import graphs against an oracle written from the rules, no
+    mismatch; no crash, no hang), one looked for what the tests and documents miss (14 mutants
+    of the resolver, 13 of which the suite let through, two with a silent wrong answer). The
+    fixes came in one round, tests first: t500 to t505, the new texts of t493 and t498, and t509
+    and t513 (which carry the new texts) failed on the compiler before the fixes, each for its
+    finding (487 of 497). What was found, and what was done:
+    - `mod_uses` was a second copy of `mod_rw`'s scope walk, and a mutant that made the two disagree
+      (an application's argument not read) gave a silent wrong answer: deleted, and
+      `mod_body_uses` asks `mod_rw_body` itself (t514). It costs a copy of each body it asks
+      about, on the slow path only: a program that imports the TLS stack and clashes compiles in
+      3.67 s, against 3.66 s before the round (mean of 3 each, alternating), to the same assembly.
+    - Dead code, removed: `mod_rename`'s exemption of foreign names (`mod_out_decl` writes a
+      spelling into a function only, so it changed nothing; the reviewer's mutant of it built
+      the same bytes), `mod_res`'s arm for a name with one class, and the same test in
+      `mod_gen_check`, `mod_grad_one` and `mod_cls_without`: every name that needs a file's view
+      has two classes or more (two texts give two, and one text joins only when its body uses
+      such a name, which gives each of its files a class of its own; a foreign text never uses
+      a name).
+    - The `#grad` refusal named its callee `sq.mod0`, and the derivative helper of a renamed
+      function printed as `g.mod0__grad` (`demangle` took off only a final `.mod<digits>`) in the
+      undefined-name error, its did-you-mean, the link refusal and the Linux linker's lines
+      (t500, t501, which also holds `demangle` to nine spellings).
+    - A function two files define, one of them an authenticated traversal, was refused with an
+      untrue `'fetch__prove' is not defined`: now refused by name (t502; the same program with
+      the import's function renamed by hand prints `charlie 3`).
+    - A name a file defines twice was said twice on the slow path when the file is reached under
+      two spellings, the second time with an untrue clause about imported names: `mod_defs` says
+      a second text of a file once (t503, which also holds the case where the merge's copy is
+      the only carrier of the second text, in both import orders).
+    - A match's scrutinee, which the parser copies into each variable arm, was reported twice,
+      once at the `match` keyword: a name that cannot be resolved is said once per function, at
+      its first place (t504; two names in one body are still two errors).
+    - A function named like a constructor kept the collision and lost the resolver's messages
+      for its body: both are said and counted (t505).
+    - Wording: "this file imports both" was untrue when one definition arrives through the
+      other; "import the one you mean" alone could point at the compiled file, and that import
+      is a cycle; two of the ten generated-code names are recognized, not called (t493, t498,
+      t509).
+    - Position: an error is at the start of the expression the use sits in, not at the name
+      (the parser gives a position to an expression, not to a name inside one): documented and
+      pinned (t513); the parser is not changed.
+    - Gaps the suite let through, each now a test that fails on the reviewer's mutant: reach
+      through an import's import (t506), K in order of first appearance (t507: the labels are in
+      the assembly and a Linux binary's symbol table, so they must not move by accident), an
+      identical copy on the slow path (t508), each generated-code name (t509), the type gate's
+      call text and the wide-parameter error (t510), the count line of a slow-path program whose
+      only error is the guard's (t511), the linker's branch for a renamed label (t512), and every
+      place and binder of the walk (t514, one table: 17 places, 15 binders, 17 one-text splits).
+    - Documents: `docs/site/quickstart.md` said 473/473 (`tools/verify/tour_check.rail` now reads
+      it); CLAUDE.md said only a name two files define differently is renamed (one text that
+      uses such a name is too) and left two names out of the list above; the comment of
+      `tools/verify/stdlib_alone.rail` gave "one flat space" as the reason for its naming rule
+      (the rule stays: types and constructors are one space, and a function two stdlib modules
+      defined would make a use from a program that imports both an error); the COMPILER_TOUR
+      sentence on `demangle` was not true.
+  - **Mutation proof** (each mutant planted in the compiler, built by the new seed, installed as
+    `rail_native`, the real suite run, then the files restored and compared byte for byte): 40
+    mutants, none survived; the count each left is in parentheses.
+    - The reviewer's twelve survivors, planted again on the new source: reach through direct
+      imports only (496, t506); K in the reverse order (496, t507); an identical copy flagged on
+      the slow path (496, t508); a let's value in its own binder's scope, a tuple let's body
+      outside its binders' scope, a guard outside its arm's binders (496 each, t514); an
+      application's argument not walked, now the one walk for both the rewrite and the question
+      (482: t492, t493, t514 and twelve more); `float_dot` left off the generated-code names (496,
+      t509); the type gate's call text and the wide-parameter error in the internal spelling (496
+      each, t510); every flag counted as a resolve error (495, t503 and t511); the linker's branch
+      for a renamed label switched off (496, t512).
+    - The walk, one mutant per arm that carries a subterm or a binder, each failing t514 at least:
+      an operator's left (492) and right (495); an application's head (478); a lambda's body (495)
+      and binder (495, t497 too); a list and a tuple (496 each); a let's value (484), body (490)
+      and binder (495); a tuple let's value and body (496 each); an if's condition and two branches
+      (496, 496, 493); a match's scrutinee (495, t504 too) and arms (496); an arm's body, guard (496
+      each) and binders (495); the position and file wrappers (476, 481); the parameters' scope
+      (495); the head and the tail of the list and of the arms walks (496 each); a variable's
+      scope test (495). A revert of each of F3 to F7 alone was not run: the new tests on the
+      compiler before the round failed one per finding (above).
+  - **The second review.** One more reviewer worked on `d50f820` (twelve findings, sixteen
+    mutants, five of which changed what a program prints or is told and passed the suite), and
+    one more defect was found beside it. The fixes came in one round, tests first: on `d50f820`
+    with the new tests, t503, t504, t515, t516 and t518 failed, each for its finding (496 of
+    501); t517 and the new cases of t501 and t502 close gaps (they pass there and fail on their
+    mutants). What was found, and what was done:
+    - The two paths judged a file's own duplicates differently: three definitions of `g` whose
+      second and third texts are equal were two errors alone and one beside an unrelated clash
+      (the first round's once-per-text rule). `mod_defs` judges each declaration of a module
+      against its first and reads a module once (the rule the follow-up below settled on; the
+      fast path's `mod_go` judged alike only a declaration that is not the merge's copy, which
+      the third review found, so `mod_defs` is now the only judge, below): t515 compiles 29
+      troubles of one file alone and beside a clash, in the program and in an import, and wants
+      the same lines; t503 holds the file reached under two spellings.
+    - A refusal for generated code was made where none is generated: a function of the
+      traversal's shape (`pick unauth t = match unauth t`) in a program with no authenticated
+      type was refused with an untrue sentence, and the ten names in any program. Each refusal
+      now asks the generator's own gate, of the program as parsed (`auth_gen_on`, `grad_gen_on`,
+      which `inject_auth_fns` and `inject_grad_fns` call): t516 runs the reviewer's three
+      programs, a program's own `sha256_hex` beside the stdlib's with no authenticated type and
+      its own `float_dot` with no `#grad` mark (each file's callers reach their own), and holds
+      the gates to read through `DCopy` and past `DImport`; t498, t502 and t509 moved with the
+      rule and keep their refusals (ten in t509, each text in full). `run`, a compile, `x86` and
+      `linux` judge a program alike.
+    - A name in an arm's guard and its body was reported at the body: the walk took the guard
+      first. t504 has a row for each form with two parts (an operator, an application, a let,
+      an if, a match, an arm). The others were in text order already but for the pipe, which
+      the parser builds as `f x` (the third review found it; not fixed, below).
+    - No test held the fixed point (mutants R12 and R16 printed `6 6 500` for `6 7 500`), the
+      two files a refusal names (R07, R08) or the did-you-mean of a derived name (R14): t517
+      (chains two and three levels down), t502's three-file cases, t501's full text.
+    - Foreign declarations that disagree were judged with the functions of their name: with
+      `foreign abs x -> int` and `foreign abs x y -> int` in two imports and the program's own
+      `abs x = 7`, the program's function was a second error, though with either import alone
+      it runs. The flat judgement compares foreign declarations only (t518: one error; with one
+      import it prints `5 7`).
+    - The once-key of a name that cannot be resolved is the name alone (one view gives a name
+      one kind; the old key, planted back, passes the suite: equivalent).
+    - Not fixed, by decision, and now in the documents (Not claimed, below, and the language
+      reference): `import ... as M` and the `_` rule, a linked file that names a Rail
+      function's label, the constructor-named function's one or two errors. "The `_` rule (t60,
+      t72)" was a wrong citation: both test `import ... as`.
+    - A follow-up, after the round (found by the round's builder and by a probe of the round):
+      a foreign declaration said twice was still judged differently by the two paths.
+      `foreign g x -> int`, `foreign g x y -> int` and the second again were two errors alone
+      and one beside a clash, and so were `g x = 2` and one foreign line twice. The round said
+      a declaration once by a key (its module, line and text), and a foreign declaration
+      carries no line, so the third was taken for the merge's copy of the second. The key is
+      gone. A module is read once: an entry that came through another spelling of the file
+      than the module's first is a second reading of the same file and is passed over, and
+      every declaration of the first reading is judged against the first, whether or not its
+      text is another file's too (`mod_go` passed such a declaration over, below). Tests
+      first: t515's rows f122 and gff failed on the round's compiler (500 of 501), and t503's
+      fourth case on the key with its copy test (a file's foreign line said twice that is also
+      another file's line: one error where the file alone gets two; 500 of 501).
+    - Mutation proof (as in the first round): 25 mutants, 24 killed and one equivalent, the
+      count each left in parentheses. The reviewer's five planted again: R07 and R08 (500,
+      t502), R12 and R16 (500, t517), R14 (500, t501). Per fix: the round's key without the
+      line (499, t503 and t515; the follow-up replaced the key, its own mutants are at the end),
+      no test of identity with the first (499, t508 and t515); the auth gate
+      without its type test, without its `sha256_hex` test (499, t141 too), either gate not
+      opening `DCopy`, the resolver's three auth names, seven float names or traversal refusal
+      ungated, the resolver given both gates on (500 each, t516); the arm's body walked before
+      its guard, and the operator's right side, the application's argument, the let's body, the
+      if's branch and the match's arms before the part the text has first (500 each, t504);
+      the flat judgement over every definition, or without the function's own flags (500 each,
+      t518); one once-key for every name (500, t504). The once-key of the first round
+      (`kind:name`), planted back, passes 501 of 501: equivalent, as above. The follow-up's
+      own four, each on the real suite with the source restored from git after: its first
+      version (the key kept, a declaration passed over only when it is a copy) with no copy
+      passed over and with every copy passed over (500 each, t503); the rule as built with a
+      second reading judged again (500, t503) and without its test of identity with the first
+      (499, t508 and t515).
+  - **The third review.** One more reviewer worked on `d4f754d` (ten findings, eight mutants):
+    no crash, no wrong answer and no wrong refusal. Seven of the eight mutants changed a message
+    or a count and passed the suite (the eighth is equivalent), and three older message defects
+    fell inside the round's claims. The fixes came in one round, tests first: on `d4f754d` with
+    the new tests, t498, t509, t515 and t518 failed, each for its finding (497 of 501; the two
+    rows of the place rule, written first and withdrawn with it, below, failed t504 there too);
+    the new cases of t502, t508 and t516 close gaps (they pass there and fail on their
+    mutants). What was found, and what was done:
+    - Two pieces of code judged "this file defines a name twice, differently", `mod_enter` on
+      the fast path and `mod_defs` on the slow one, and had disagreed four times. Two files of
+      one text, each `g x = 1` then `g x = 2`, were one error alone (the fast path never judged
+      the merge's copies) and two beside an unrelated clash. Now there is one judge: `mod_go`
+      asks only whether a declaration differs from the first of its name, from the same file
+      or another, and any difference sends the program to `mod_slow`, whose `mod_defs` alone
+      says a duplicate (two errors, each file's own). A program in which no name has two
+      different definitions still comes out as it went in: one walk, no shell call, the same
+      bytes. t515's second table holds the reviewer's twins (two imported files of one text,
+      with functions, with foreign lines, with both, and the program's own text after an
+      import of it), each alone and beside a clash, the same lines.
+    - Foreign declarations that disagree were compared only when each file's first definition
+      of the name was a foreign line: with `foreign g x -> int` in one file and `g x = 1` then
+      `foreign g x y -> int` in another, the second file's foreign line was said against its
+      function only, and with the files imported in the other order the first file's line was
+      not said at all. The flat judgement is now chosen from every foreign declaration of the
+      name (the reviewer's mutant mH as the rule). As the round first built it, to the lead's
+      ruling, a foreign line that differs from its own file's function kept that message beside
+      the flat judgement's: two errors at one line, and for one file with `g x = 1` and two
+      differing foreign lines three errors where the guard says two. The follow-up below takes
+      that back: a declaration is said once.
+    - The refusal of a generated-code name said "(for #grad and for authenticated types)",
+      though each list has its own gate: it names its generator, `code the compiler generates
+      for authenticated types refers to '<n>'` for `sha256_hex`, `unauth` and `auth_make`, and
+      `... for #grad ...` for the seven float names (t498; t509, three of one and seven of the
+      other, each in full).
+    - Gaps the suite let through, each now a test that fails on the reviewer's mutant: either
+      gate opening both lists (t516: an authenticated program with its own `float_dot` and no
+      `#grad` mark prints 42 and 18; a `#grad` program with its own `sha256_hex` and no
+      authenticated type runs, each file's callers reaching their own), the walker refusal lost
+      when both gates are open (t502, with a `#grad` mark too), an identical later definition
+      that is a merge's copy refused (t508: a file with `g x = 1` twice beside another file's
+      `g x = 1` and an unrelated clash prints 1), and three in the flat judgement (t518 above).
+    - A follow-up to the round (the lead's, on its own ruling): a declaration is said once,
+      and a file's own rule speaks first. What `mod_defs` says of a file is what it says of that
+      file alone, whatever the other files hold (so one file's refusal is the guard's, line for
+      line, but for a name that is also a constructor: the fourth review, below); the flat
+      judgement adds only the foreign declarations their own files accept, each
+      against the program's first foreign declaration. Tests first, on the round's compiler
+      (499 of 501): a row of t515 (`g x = 1` and two differing foreign lines: two errors, alone,
+      beside a clash, in the program and in an import; it said three) and t518, whose cases are
+      now: (a) the review's case, one error, the file's own; (b) a file with two differing
+      foreign lines beside a file with a third, each said once (2); (c) a file's two differing
+      foreign lines after another file's, the first against that file's and the second against
+      its own file's first; (c2) a file's foreign line written twice the same way, each against
+      the first file's; (d) the program's function above its import lines, never what a foreign
+      line clashes with; (e) one file with a function and two differing foreign lines, the
+      guard's two errors alone and beside a clash; (f) the files of (a) in the other order, two
+      errors: the file's own and the other file's line.
+    - Not built: the place rule. A name on both sides of a pipe is said at its later place
+      (`(helper z) |> (helper)` at 3:22, not 3:8: the parser builds `x |> f` as `f x`, walked `f`
+      first). The rule asked for (each name at its smallest position, the names in order of
+      position) moves t504's scrutinee case back to the `match` keyword (3:7 for 3:13): the
+      parser's copy of the scrutinee in each variable arm has no position of its own and takes
+      the match's. A further line (a match's arms inherit the scrutinee's position) gave every
+      t504 row and both pipe rows as wanted on the round's probes, without a suite run. It is
+      not built, by decision: a place taken from positions holds only while every node carries
+      its own, which the parser does not promise (the scrutinee's copies are the case found),
+      and the walk is wrong for the pipe alone. The walk and t504 are as before; the sentences
+      that said the walk takes every node in text order now name the pipe, and so does
+      `docs/language-reference.md`.
+    - Documents: the sentences that said the two paths judge alike, that `mod_defs` judges
+      "as `mod_go` does", that the walk is in text order and that the flat judgement covers
+      foreign lines wherever they sit now say what is built; `docs/NAMESPACES_DESIGN.md`
+      section 8 no longer counts commits.
+    - Not done, by decision: `import ... as M`, the `_` rule, a linked `.s` naming a Rail
+      function's label, the constructor-named function's one or two errors, `types`, `infer`
+      and `parse-check` printing none of the resolver's errors, the x86 path's count wording,
+      an import cycle. The did-you-mean that suggests the name itself (`'fetch__prove' is not
+      defined; did you mean 'fetch__prove'?`) appears only under the reviewer's mutant mG and
+      cannot be reached on the real compiler.
+    - Mutation proof (as before): 13 mutants, 12 killed and one equivalent, the count each
+      left in parentheses. The reviewer's mA (499: t518, a file's foreign line said twice, the
+      count 3; t515 too), mB, mC and the inverse of mH, the flat judgement chosen from each
+      file's first entry again (500 each, t518), mD (500, t516: both new programs refused), mF
+      (500, t508) and mG (500, t502: the program reached the link with `'fetch__prove' is not
+      defined`). mE (another spelling passed over only for a copy) passes 501 of 501:
+      equivalent, since a later reading of a file under another spelling always finds the first
+      in the merge's index, so each of its declarations is a copy (the reviewer's reasoning, not
+      proved for every import graph). Per fix: the fast path judging a file's own duplicates
+      again (`d4f754d`'s `mod_go` and `mod_enter` put back: 499, t515's twins and t518), the two
+      generator sentences swapped (499, t498 and t509), a foreign line's message against its
+      file's function dropped where the flat judgement says the line too (500, t518; that
+      line is gone with this round's follow-up). This round's follow-up, five on its own
+      commit: the flat judgement's flags kept and the file's own dropped where both speak (the
+      second round's rule: 500, t518 (a), (c) and (e)); both said (the round's first version,
+      and the reviewer's mA on the new code: 499, t518 and t515's new row and a twin); the
+      flat judgement chosen from each file's first entry (the inverse of mH: 500, t518 (f));
+      the judgement over each file's first entry only (mB: 500, t518 (c2) and (f)); a
+      declaration of any kind as the one judged against (mC: 500, t518 (d) and (f)). The second
+      round's follow-up's two that still apply: a second reading judged again (500, t503), and no test
+      of identity with the first (499, t508 and t515). The second round's six walk-order
+      mutants stand as they were (t504 is unchanged, the place rule not built).
+  - **The fourth review.** One more reviewer worked on the third round and its follow-up alone
+    (`d4f754d` to `9510412`): 4,428 generated programs (lines drawn from two functions and two
+    foreign declarations of one name, in one to three files and wrapper files, every order,
+    repeated imports, diamonds, a second spelling, with and without an unrelated clash) against
+    an oracle written from the rules and the merge, and each file with a trouble of its own
+    against the stage-1 seed's refusal of that file alone. No crash, no hang, no wrong answer
+    and no wrong acceptance; the 1,025 programs that compile give the same bytes as on
+    `d4f754d`; no program with differing foreign declarations compiles. One message defect,
+    two gaps in the tests, one older count. The fixes are the lead's, tests first (499 of 501
+    on `9510412`: t503 and t518):
+    - A file read twice under one spelling, with a file between the two readings that holds
+      one of its lines, had its duplicate said twice (79 of the 4,428, all of this shape: the
+      same import line twice, or a diamond). The merge drops a second reading declaration by
+      declaration, each against an identical one from the same file; a merge between the two
+      readings had already made a copy of the shared line on one side, and a copy was neither
+      dropped nor looked up, so it reached `mod_defs` as a second definition. It was in the
+      slow path since the second round's follow-up (which took out the key that hid it), and
+      the one judge made it the answer without a clash too. Now `import_merge` reads a file
+      once: the index holds what a copy copies, and a copy in the later list is looked up like
+      any declaration, so a second reading is dropped whole (t503 (e): the import line twice,
+      a diamond, foreign lines, and the other file before both readings, one error each).
+    - Choosing the flat judgement from every foreign declaration had also taken the name out
+      of the files' views, so a use two files' functions could mean was no longer said beside
+      their foreign lines' errors (three errors on `d4f754d`, two after the round). What a file
+      means by a name is its first definition: the kind is read from those again, "flat" only
+      when two files' first definitions are foreign declarations that differ, and the flat
+      judgement only adds its errors (t518 (g): each file's own error and the use; (h): two
+      files that begin with differing foreign lines and a use, the one error).
+    - No test held that a program with one definition of each name makes no shell call (a
+      mutant that sends every program to the slow path passed 501 of 501): t515 compiles one
+      of its rows with a `stat` that logs its calls first on PATH, none alone and some beside
+      a clash.
+    - Not fixed (older than the range, and of the constructor family below): one file with a
+      type's constructor, a function and a foreign declaration all of one name gets three
+      errors where the stage-1 seed says two.
+    - The reviewer's generator and oracle, run again by the lead: on `9510412` they report
+      the defect again (14 of 400 programs with repeated imports, 21 of 400 with wrapper
+      files); on this seed all 4,428 programs agree with the oracle, and each of the 5,176
+      files with a trouble of its own is refused as the stage-1 seed refuses that file alone.
+    - Mutation proof (as before), five on this round's commit, the count each left in
+      parentheses: the merge's index without what the copies copy (500, t503 (e), the other
+      file before both readings); a copy in the later list never dropped (500, t503 (e), the
+      other three); the kind "flat" whenever foreign declarations differ, as the third round
+      had it (500, t518 (g)); never "flat" (500, t518 (h)); and the reviewer's mutant that
+      sends every program to the slow path (500, t515's shell-call case). The reviewer's six:
+      two that blind the walk to foreign declarations fail four tests each, one that drops
+      every flag the flat judgement adds fails t518, two passed 501 of 501 on `9510412` (every
+      program sent to the slow path, and a "flat" name given the files' views: the last two
+      above are their like on this round's code), and one (the copies judged on the walk as
+      well) is equivalent, as the comment above `mod_resolve` argues.
+  - **Measured.** At the first round of fixes: a program with no clash still compiled to the
+    same bytes and text as at stage 1 (the stage-1 seed against that round's, the corpus below:
+    1,350 of 1,350 the same,
+    1,304 built by both and 46 refused by both with the same text; 62 of 62, 54 and 8); the
+    reviewer's two generated families, run again against this seed, agree with their oracle on
+    every case (400 import graphs; 460 with one text in several files, 222 of them accepted), the
+    oracle that finds 14 mismatches in the first 40 graphs against the stage-1 seed. The seed
+    before it (`23c52e2`) and this one compile one source (this one) to the same bytes in 15.50 s
+    and 15.53 s (mean of 3, alternating); the tree's self-compile went from 15.17 s to 15.65 s
+    with its source (824,710 to 850,406 characters of `tools/compile.rail`); `asm
+    stdlib/https_strict.rail` 3.49 s and 3.47 s, and a program that imports the TLS stack without
+    a clash 3.47 s and 3.46 s, each to the same assembly. At stage 2: a program with no clash
+    compiled to the same bytes and text as at stage 1, over the 225 programs of the tree in six
+    modes (`bin`, `asm`, `x86`, `types`, `parse-check`, `infer`), 1,350 of 1,350 the same (1,304
+    built by both, 46 refused by both with the same text), and over 31 out-of-tree programs
+    (`bin`, `asm`), 62 of 62 (54 and 8); it makes no shell call (a logging `stat` first on PATH:
+    none for a program importing `sha256`, two files' worth for a clash). On one source the
+    stage-1 and stage-2 seeds self-compiled to the same bytes in 15.05 s and 15.10 s (mean of 3,
+    the runs overlapping); `asm stdlib/https_strict.rail`: 3.40 s before and after. A program that
+    imports the TLS stack and clashes takes the slow path: 3.64 s against 3.43 s.
+  - **Planted defects** (stage 2; each in the compiler, built by the seed, installed as
+    `rail_native`, the real suite run, then the compiler's files and the seed were restored and
+    compared byte for byte): each test failed, and the run counted 469 to 481 of 482. t270:
+    every body read in the main file's view (bytes' `hex_to_bytes` reached the program's
+    `hex_digit`: `ff` read as 119). t470: no flag for a second different definition in one file
+    (two `hex_digit.mod0` labels, refused at link, not by the guard). t471: the guard's walk
+    never hands over (the two helpers refused as defined twice). t473: the x86 back end labels a
+    function by its source spelling (`as` refused `_hex_digit` defined twice). t491: a module's
+    own definition not preferred (`could be the one in stdlib/bytes.rail or the one in input`).
+    t492: an application's argument not rewritten (`map helper xs`: `undefined identifier(s):
+    helper`). t493: a use that cannot be resolved not reported (`'helper' is not defined` at
+    link). t494: no fixed point (`fb 5` printed 6). t495: a file's spelling taken for its
+    identity (`'from_d' could be the one in .../md_d.rail or the one in ..././md_d.rail`). t496,
+    twice: the compiled file's `main` renamed (`defines no main`), and a foreign name given a
+    module's spelling (`'abs.mod1' is not defined`). t497: locals rewritten as globals (`in p4:
+    \`helper + 1\` mixes int -> int and int`). t498, twice: no check of the generated-code names
+    (the `sha256_hex` program printed `mine`), and none of `#grad` targets (`'f__grad' is not
+    defined`). t499: `demangle` returning its argument (`in helper.mod0`, `'helper.mod0' takes 1
+    argument(s)`, no did-you-mean).
+  - **Not claimed.** `export`; types and constructors per module; a label prefix for user
+    functions (the `strlen` program is still refused at link); a function named like a C import
+    the runtime calls but does not define (`getenv`) still links and dies; a function named like
+    a runtime label that two files define is renamed and runs, where one alone is refused at
+    link; the place of a use that cannot be resolved is the start of the expression it sits in,
+    not the name (an argument, an operand or a use on a continuation line is reported where its
+    expression starts); two imports that each define `main`, with none in the compiled file,
+    are refused by `run` as a file with no `main`; `rail types`, `infer` and `parse-check`
+    report no use that cannot be resolved (they never ran the duplicate check either); the
+    native-Linux perl rule, an x86 link and a run on Linux of a program with a renamed function
+    (not run here; the x86 assembly was assembled, the Linux binary built); gc_stress does not
+    stress t491's two programs (it reads `let tN = run_test` only, and skips t476b the same
+    way). Two exceptions to the module rule, known defects with no message, measured the same
+    on the stage-1 seed and documented with their programs in `docs/language-reference.md`
+    (Import System): after `import "ql.rail" as M`, the library's own call to `helper` reaches
+    the program's `helper` (`M_pub 5` prints 500 where a plain import's `pub 5` prints 6); a
+    library's function named with a leading `_` is dropped from the library itself, so its call
+    reaches the program's `_p` (7 where a name without the `_` gives 5) or is refused as not
+    defined. A linked `.s` that names a Rail function's label (`b _helper`) links and dies at
+    load (`dyld: Symbol not found: _helper`) when two files define `helper`: a linked file must
+    not name a Rail function's label (the language reference says so; nothing checks it). A
+    function two imports define, named like a constructor of the compiled file, gets one
+    collision error when the type line follows the imports and two when it precedes them; one
+    file with a constructor, a function and a foreign declaration of one name gets three errors
+    where two were said before.
+    Found and not fixed (they predate this): a program's identical copy of an imported
+    function written above the import line is judged twice by the type gate; an import cycle
+    hangs the parser; the x86 path refuses the compiler's own source.
+
+### Fixed
+- **A closure that only a fiber holds lives until `fiber_await` runs it** (2026-12-17). Test
+  t522 (t494 when it merged), 477/477. `spawn` keeps the closure in a fiber record (`runtime/arm64/fiber.s`) whose
+  first word was a state, 0, so the collector took the record for a raw block and never traced
+  it: a closure the program held nowhere else (`spawn (\x -> total xs 0)` returned from the
+  function that built `xs`) was swept before the await ran it. Measured on master `1307845`:
+  exit 139 under `RAIL_GC_STRESS=50` and `=7`, while the same churn with the list held by a
+  local printed 499500. The record is now a tuple (tag 3) of the stack top, the closure and the
+  result, written whole before the stack's allocation can collect, so the closure and the result
+  are marked while the record is reachable; the state word, which nothing read, is gone. The
+  stack top lies at a block end, never a block start, so the mark passes it by. t522 runs the
+  fiber case and its control under `RAIL_GC_STRESS=50`; on the compiler before the fix it is the
+  one failing case of 477 (segmentation fault). The fiber now prints 499500 at N=50, 7 and 3.
+- **The REPL's `:load` says when a file is not there** (2026-12-17). Test t521 (t493 when it merged), 476/476.
+  `read_file` answers `""` for a file that is not there, and `:load` (`tools/repl.rail`) looked
+  for the old `_NOT_FOUND` text instead, so a missing file and a directory were each reported as
+  `(loaded 0 line(s) from ...)` (measured on master `1307845`). Now an empty answer is checked:
+  a path that is not there says `(file not found: PATH)`, a directory or an unreadable file
+  `(cannot read: PATH)`, and an empty file still loads no line. The REPL's banner and two of its
+  comments lose their em-dash (`Rail REPL v0.1: type :q to quit, ...`), and t521 pins the banner.
+  On the old `tools/repl.rail` t521 is the one failing case of 476.
+- **A source with a NUL byte is refused** (2026-12-17). Test t520 (t492 when it merged), 475/475. `read_file` stops at
+  the first NUL byte, and the compiler compiled the bytes before it and said nothing: a program
+  whose text went on past a NUL ran what came before it with exit 0 (measured on master
+  `1307845`: a 54-byte file compiled as its first 40 bytes and printed `before NUL`; an import
+  with a NUL at byte 16 lost every definition after it, silently). Now the program's own file
+  (`read_source`, every command that compiles: compile, `run`, `asm`, `x86`, `linux`, `types`,
+  `deploy`, `self`) and every file an `import` or `link` line reads (`pin_read`) is refused when
+  the file is longer than the text read, naming the file and the byte offset of the NUL, and the
+  build writes nothing. `fmt` keeps its own refusal (t456). t520 runs a NUL in the main file and
+  in an import, each with its control without the byte; on the compiler before the fix it is the
+  one failing case of 475 (`m=0:1:0`, `top=0:1:0`: exit 0, `before NUL` printed, no error).
+- **The compiler finds its own binary when `/usr/sbin` is not on PATH** (2026-12-14). Test t519
+  (t491 when it merged), 474/474. `compiler_exe`, the identity that `version`, `pin` and a `[toolchain]` pin hash, asked
+  macOS for the running file through `lsof` by its bare name, and macOS keeps `lsof` in
+  `/usr/sbin`. Under a PATH without it (measured with
+  `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`, what a launchd job that sets its own PATH
+  has) `rail_native version` answered `error: cannot read this compiler's own binary ()` with
+  exit 1, `pin` wrote nothing, a pinned build was refused, and the suite on master `b08abc7`
+  was 462 of 473: the eleven cases were t430 to t435, t437, t440 to t442 and t489. CI was green
+  throughout, because its runner has `/usr/sbin` on PATH. It was found the evening the pin
+  merged, by a measure that runs under such a PATH. `compiler_exe` now calls
+  `/usr/sbin/lsof`, and the bare name only when that file is not there. A build with no pin
+  table never asked and is unchanged. t519 runs `version`, `pin` and a pinned build under
+  `PATH=/usr/bin:/bin`; on the compiler before the fix it is the one failing case of 474
+  (`version=[error: cannot read this compiler's own binary ()]`).
+- **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305
+  changed with them. Where two parts of the toolchain disagreed and nothing compared them, and the
+  compiler holds the fact, the program is refused with the fix named: each refused program was
+  certainly wrong, so a warning would have left it reachable.
+  - **Root causes, measured on the seed before.** (1) `split` reads byte 0 of its delimiter
+    (`runtime/arm64/closure.s`, `ldrb w2, [x0]`; `tools/x86_rt.s` the same) while its type is
+    `(str, str) -> [str]`: `split "::" "a::b::c"` gave `[a, , b, , c]` and `split "" "abc"` gave
+    `[abc]`. (2) A call passes its arguments in x0 up and spills none to the stack: a
+    20-parameter function called from a loop that should print 504500 hung it, the 19th
+    argument rides in x18 (the platform register, which macOS clears at a context switch), and a
+    16-parameter lambda linked a call to `_RAIL_ERROR_closure_takes_at_most_15_arguments` and
+    died at load in dyld. (3) `cg2` answers a call by a builtin's name (`cg_bi`), a
+    constructor's or a declared foreign function's (the arity map) before it looks at the
+    locals, while `hm_app_ty` (`tools/types.rail`) types it as the local: `twice length x =
+    length (length x)` gave 0 for `twice inc 5`, and with `foreign abs x` declared `twice abs x
+    = abs (abs x)` gave 5. A local named like a top-level function answers its own calls. (4)
+    Imports are spliced into one flat list; of two definitions of a name `get_arities` took the
+    first and the type gate and the assembler the last: a program's own `hex_digit n = 7`
+    changed `sha256_hex "abc"` from `ba7816bf...` to `a74bc638...` with only a WARNING, which
+    `warn_shadowed` found by reading the main file's text (`n= 7`, a collision between two
+    imports and a type defined twice were never seen). (5) `asm_insert` (`tools/v5/asm.rail`)
+    consed every definition of a label onto its bucket and the lookup took the newest (issue
+    #200). (6) `to_int "42"` was refused without naming `parse_int`. (7) `relocate_import_errs`
+    placed a parse error inside an imported function's body at a line and column of the
+    importing file (issue #197).
+  - **Now.** (1) The type gate (`hm_call_traps`, beside `hm_lost_write`) refuses a `split` whose
+    string literal delimiter is not exactly one byte, at its line and column, naming
+    `str_split` or, for the empty one, `chars`; the decoded literal is judged, so `"\n"`, `"\t"`,
+    `"\\"` and `"\""` pass, and a delimiter computed at run time is not judged. (2)
+    `wide_errors` in `compile_checked` (the ARM64 paths: macOS and Linux) refuses a function
+    with more than 18 parameters and a lambda or a call through a closure with more than 15, at
+    the function's file and line (a 16-parameter lambda applied in place is bound, not called,
+    and stays accepted). The x86-64 back end is unchanged. (3) The type gate refuses a call to
+    a local (parameter, `let`, lambda parameter, pattern variable) named like a builtin
+    (`call_first_names`: `builtin_call_names` and the float builtins; `send` and `recv` at the
+    counts `cg_bi` takes), a constructor or a declared foreign function, the program's or an
+    import's (`hm_first_kind`, in `cg2`'s order); a local named like a builtin or a foreign
+    function and used as a value is accepted. (4) `dup_defs` replaces `warn_shadowed` in
+    `compile_checked` and the x86-64 driver, so every compile path runs it: a function, value,
+    foreign function, constructor or type defined by two declarations that are not the same,
+    and a constructor written twice in one type, is an error naming both files (a type or a
+    foreign declaration now carries its file as an imported body carries `NSrc`; a function's
+    line is where its body starts) and the fix; the advice about imports only when the two are
+    in different files. Two identical declarations are one (`dedup_decls` keeps the first, as
+    `import_merge` did across an import). The REPL replaces a name's earlier definition. (5)
+    `lk_link_file` refuses a text label, data or bss symbol defined twice. A Rail function's
+    three labels are one line naming the function: the program defines it and so does the
+    runtime or the module `parse_float` brings (`str_unwrap`, a `d64_` name), which `dup_defs`
+    cannot see; rename it, or prefix a linked file's labels. `linked_asm` carries a linked file
+    once by its device and inode, so `link "k.s"` in an import and `link "./k.s"` in the
+    program are one file. (6) The message adds `parse_int reads an int from a string`. (7) Such
+    an error names the import's own file, line and column, through a quoted or a bare import.
+    In-repo programs the refusals hit, fixed in the same change: the four `split` calls in
+    `tools/compile.rail`'s LLM helpers (the "answer" was the response's first quoted word; now
+    `str_split`; the `generate` path needs a local model server and was not run here), the
+    header parsers of `pi_sign_server`, `fleet_agent` and `fleet_agent_v3` and the node list and
+    `json_val` of `poll_nodes` (each meant its whole delimiter: `str_split`; `json_val`'s is
+    computed, so no refusal found it: every node came out named `name` at host `name`, t486),
+    `examples/string_processing.rail` (`chars`), `tools/lsp_server.rail`'s `json_escape` (now
+    `lsp_escape`). The demonstrations were rewritten to stay compilable (a computed delimiter;
+    18 parameters); `tools/fuzz/known/x86_many_params.rail`, an x86-64 case of 20 parameters, is
+    refused on ARM64 and joins gc_stress's expected skips.
+  - **Considered.** A warning tier first and errors later: new plumbing, and a warning on a
+    certain miscompile leaves it reachable. Making the local win in code generation, and
+    spilling arguments to the stack, remove traps (3) and (2) but change generated code; a
+    refusal changes none: every program still accepted compiles to the same assembly
+    (measured with `asm`, the seed after against the seed before, over the 236 tracked `.rail`
+    files other than the compiler's own source: on the tree before this change 220 of the 220
+    both accept, and the 11 more the seed after refuses there are the programs fixed above; on
+    the tree after 230 of 230, and the one more refused is `x86_many_params.rail`; 20 of 20
+    out-of-tree programs). The arity walk for (3) was rejected: its bound names are per function, not
+    per scope, so it would refuse a builtin called outside a local's scope. One linked file is
+    known by its device and inode, not its spelling or a resolved path: that folds `./`, an
+    absolute path, a symlink and a hard link alike with one `stat`.
+  - **Stays documented.** `show` of a function prints nothing (sound only after inference
+    settles, and its noise is unmeasured). Foreign calls: a float where C wants an int
+    (`sleep 1.0`), a pointer returned as int, a runtime-built string or an odd pointer reaching
+    C (a foreign parameter has no type; they need typed foreign parameters or a code generation
+    fix). `char_from_int 0` dropped by `join`, 63-bit wrap, `error` outside `try` continuing
+    (t90): run-time properties. `length xs == 0` being linear: performance, far too many sites.
+    `filter` with a lambda no longer misbehaves (re-measured: `[2, 3]` and, with a capture,
+    `[3, 4]`).
+  - **Not claimed.** A stack-spill calling convention; local-over-builtin precedence in code
+    generation; names that belong to their module (a separate design); programs outside the
+    repository the refusals reject (each was certainly wrong). A delimiter or a name computed at
+    run time is not judged. A foreign call with more than 8 arguments is not judged. A local
+    named like a constructor with fields and used as a value reads the constructor
+    (`ctor_values` saturates the name whatever is in scope): not refused. A program that
+    defines one name twice the same way now compiles one copy (two bodies under one label
+    before; none in the repository). Found here and not fixed: `_rail_length`
+    (`runtime/arm64/list.s`) reads a one-byte string built at run time whose byte is a tab as a
+    tagged string and answers 0 (`length (append "" "\t")`), which is why the delimiter test
+    does not call `length`. `asm stdlib/https_strict.rail` used to depend on the output path's
+    length (on this change's first seed, a false type error or SIGSEGV at 8 lengths in a row of
+    110): that was the collector defect repaired in "The collector marks block starts only"
+    (under Fixed), and on this seed it compiles at every output-path length from 3 to 110 (exit 0
+    at all 108).
+  - **Moved onto the pin, the collector and the compiler's own names** (2026-12-11, t487 to
+    t490). The head `ast_flat` gives an application of an expression is `.expr` since the
+    compiler's own names took a `.`, and `wide_errors` still compared with `_expr`: after the
+    move a call through an expression with 16 arguments and a 16-parameter lambda in such a head
+    compiled (both exit 0) and are refused again (t487). `hm_call_traps` compared the same old
+    spelling, where it only skipped a lookup that finds nothing. A label of a function the
+    compiler makes up (`#grad`'s `f.grad_elt`) defined again by a linked file was reported as a
+    function the program defines; such a name has a `.`, which no program writes, so the line
+    now says the compiler makes it up and a linked file defines it too (t488). A file linked
+    under two spellings is carried once and still read through `pin_read` under each: pinned, it
+    links once and runs; with one spelling's entry gone from `rail.toml` it is refused (t489, a
+    guard that passed before the change too). `driver_expect_error` compiled each case with no
+    `--out-prefix`, so a case that compiled after all wrote `/tmp/rail_out.s` or
+    `/tmp/rail_x86.s`, which every build without a prefix shares; each case now compiles in the
+    suite's own directory (t490: a planted program that compiles goes through the helper for
+    `asm` and `x86`). Measured again after the move with `asm`, the base's seed against this
+    one, over the 236 tracked `.rail` files other than the compiler's own source: 230 of the 230
+    both accept compile to the same assembly, and the one outcome that changed is
+    `tools/fuzz/known/x86_many_params.rail`, refused for its 20-parameter `f20` (it printed the
+    right sums on the seed before, 3 runs of 3, with its 19th argument in x18); out of tree, 20
+    of 20 accepted alike and the other 3 refused alike. That refusal is meant: the file is an
+    x86-64 fixture, on ARM64 its 19th argument travelled in x18, and the x86-64 path still
+    accepts it.
+- **No name the compiler makes up can be written in a program** (2026-12-11). Tests t445 and
+  t446, 429/429. Every name the compiler makes up for itself now has a `.`, which the lexer never
+  puts in an identifier: the binder of a match on an expression (`.m<N>`), the markers code
+  generation reads (`.int.x`, `.float.x`, `.float_ret.f`, `.float_const.f`, `.bool.x`,
+  `.bool_ret.f`, `.argbool.f.i`, `.argf.f.i`, `.rt.f`, `.self.f`, `.self_lbl`, `.nregs`,
+  `.if_float`, `.ret_raw`, `.prog_float`, tools/types.rail's included), the labels `_lambda.N`,
+  `_x86_lambda.N`, `_f.gen`, `_memo.f` and `_RAIL_UNDEFINED_IDENT.f`, the head `.expr` that
+  `ast_flat` (tools/ast.rail) gives an application of an expression, the map-fusion parameter
+  `.fx`, the constructor-value binders `.ca<i>` and `.c<i>`, the `auth` binders and helpers (`.t`,
+  `.f<i>`, `.x`, `.v`, `.pbuf`, `.exp`, `.pj`, `.vbuf`, `.parts`, `auth.enc`, `auth.fields`; the
+  helpers' text still spells identifiers, and `auth_rename_toks` turns each `__auth_x` into
+  `auth.x` after the tokenizer) and the `#grad` binders and helpers (`.d`, `.go`, `.gi`,
+  `.rbar<i>`, `.radj.`, `.wrt`, `.gy`, `.gys`, `.vx`, `.vc` and the rest). The did-you-mean search
+  skips a name with a `.`. tools/v5/link_lib.rail reads a `.` in the symbol before `@PAGE` and the
+  Linux rewrite takes one before `@PAGEOFF`, so `_memo.f` links on both. An import found nowhere
+  is the empty string, which no path that was found can be; it was `_NOT_FOUND`.
+  - **Root cause.** The parser and the passes after it spelled each name they made up as an
+    identifier, with a `__` or `_` a program can also write, so a program that wrote one was
+    captured. `mk_match_bound` named the binder `__m<N>`, N the count of the tokens after the arms
+    with newlines counted: `mb_f __m19 x = match x + 0` with the arm `| y -> __m19` printed 2, not
+    1 (t445), and adding or deleting blank lines moves N onto or off such a name. t446 holds one
+    program per name, each spelling it; on the seed before this change: the float marker
+    (`__float_x` as a parameter) read x as a double and the program died with signal 11; so did
+    the register count marker (`__nregs`); the self-call marker (`__self_in_s`) sent the loop to
+    label -1, which the assembler refused; the lambda's label `_lambda_2` was the function
+    `lambda_2`'s, so `lambda_2 2` printed 3, not 200; the fused map's parameter took the program's
+    `_fx` (`[3, 6]`, not `[102, 104]`); the gradient's selector and output took the program's
+    constants `__gi` and `__go` (0, and the bits of a pointer read as a double, a denormal that
+    differs from run to run, not 3 and 3); the prover's buffer took the program's `__pbuf`
+    (`charlie charlie!`, not `charlie! charlie!`); and a call to the undefined `in_u` reached the
+    program's `RAIL_UNDEFINED_IDENT_in_u` and ran (42), where it is now refused at link. A path
+    was met the same way: `resolve_quoted_import` and `resolve_bare_import` answered `_NOT_FOUND`
+    for an import found nowhere and `pprog_pin` read any path that began with it as that, so
+    `import "_NOT_FOUND_lib.rail"` and `import _NOT_FOUND`, both files present, were "cannot open
+    import" (t446's last case; both print their value now).
+  - **Considered.** A count that skips newlines, for the binder, against a spelling no program can
+    write: the count would fix that one name and leave the class, so the spelling, for every name
+    the compiler makes up. A `.`, because the lexer never puts one in an identifier and the
+    in-process linker, GNU as and GNU ld accept it in a symbol. For an import found nowhere, the
+    empty string against a separate flag: a path that was found is never empty, so no second
+    value has to travel with it.
+  - **Measured.** The names do not reach a macOS binary, whose symbol table holds `_main` and the
+    imports: the self-compile reached its fixed point in one cycle (the base's seed and the new one
+    build the same 1321752 bytes from this source), and examples/fibonacci, closures,
+    pattern_matching, lists and hello, a memoized `fib`, a `#grad` and an `auth` program compile to
+    the bytes they did on the base's seed (cmp exit 0 for each). Linux ARM64: the `.text` of
+    closures and of the `#grad` program is the same; in the memoized program's, two `adrp` lines
+    differ because the memo table now follows `_rail_young_a` in the bss. x86-64: closures'
+    assembly differs only in the spelling `_x86_lambda.`, and GNU as makes objects that
+    disassemble the same.
+  - **Not claimed.** The names a program calls stay identifiers on purpose (`f__grad`, `f__rgrad`,
+    `f__prove`, `f__verify`, `proj_of_T`, `digest_T`, an import's `M_name`), and a function named
+    like a runtime label (`rail_alloc`) still meets the runtime's, which is not a name the compiler
+    makes up.
+- **The collector marks block starts only** (2026-12-11). Tests t423 to t429; 412/412. A program
+  importing `stdlib/https_strict.rail` was refused with a false type error, or died with exit 139,
+  at some output-prefix lengths and not at others; nothing in it was wrong.
+  - **Root cause.** `_gc_try_mark` (`runtime/arm64/gc_2.s`) took any 8-aligned heap address whose
+    word read 1 to 9 for an object: it set bit 63 in that word and traced it. A word that points
+    inside a live object reaches it from a stack frame (a slot is skipped only when its function's
+    descriptor says int or float), from any field `_gc_drain` (`gc_3.s`) traces, and from the
+    stale tail of a reused block: the drain counts a tuple's and a constructed value's fields
+    from the block's size header, and a block the free list hands out again keeps its first
+    size. The sweep (`gc_4.s`) clears mark bits only at block starts, so the bit stayed in the
+    object's data. The traced chain: a 32-byte block held a parser pair, then a one-character
+    string whose bytes rewrote the low bytes of the pair's stale pointer (now 8 bytes into a
+    live node), then a 16-byte constructed value; the drain read the stale word and set bit 63 in
+    the node's constructor index, and the type gate's match took the node for another
+    constructor. On the base seed an int array's element 4, pointed at from a list, a frame or
+    the stale tail of a reused block, reads back as -4611686018427387900 (t423, t424, t426).
+  - **Now.** Before anything is marked, `_rail_gc` walks the blocks by their headers (the sweep's
+    conditions and step) and sets one bit per block start (the address `_rail_alloc` returned) in
+    a map, one bit per 8 heap bytes; `_gc_try_mark` refuses a heap address whose bit is not set.
+    The guarantee is about blocks, not objects: an address inside a block (an object's interior,
+    the stale tail of a reused block) is never marked or traced; at a block start the tag test
+    still decides, so a block that is not an object must not begin with a word 1 to 9 (a free
+    block begins with its size, 16 or more; a raw block, since the follow-up below, with 0). The
+    map comes from `_malloc` at the first collection, sized for the whole reservation (1 GB of
+    address space for the 64 GB one; a page is touched only when the heap reaches it), and is
+    kept. Blocks are never split, merged or moved, so each collection walks on from where the
+    last walk stopped. No memory for the map is fatal and said on stderr through `_write` and
+    `_exit`, which `tools/linux_libc.s` also defines. t255 (`mark_stack_kept`) and t253
+    (`f32_staging_buffer_freed`) count address space from after a first collection, which now
+    takes the map once. Every program's bytes change, since each carries the runtime.
+  - **After review** (t428, t429). (1) A walk that stopped short of the heap pointer went unnoticed:
+    the sweep stops at the same header, and past the walk's end `_gc_try_mark` fell back to the tag
+    test, so a walk cut after 64 blocks, or one that never recorded the last block, passed t423 to
+    t427 (the review's planted builds, run again here). The blocks tile the heap from the base to
+    `_rail_heap_ptr` (`_rail_alloc_core` writes each header as it bumps), so the walk now compares
+    its end with the heap pointer and anything else stops the program on stderr (`rail: gc: the heap
+    walk stopped short of the heap pointer ...`, exit 1, the no-memory path); the fallback in
+    `_gc_try_mark` is gone, as nothing lies past the end. t428 overwrites a header with `memset`;
+    the program printed 100002 and exited 0 before. (2) `_rail_free_list_clear` (`gc_1.s`, called by
+    `arena_reset` after it stores the mark in `_rail_heap_ptr`) zeroed the walk's end, so the next
+    collection walked the whole heap again: the review's reset loop ran 13.7% slower than on the
+    base seed (below). A mark is a block boundary (`arena_mark` returns the heap pointer, and a
+    block below it keeps its header), so the reset now lowers the walk's end to the mark; the
+    collection clears the bits from there to the last walk's extent and walks on. A heap pointer
+    below the walk's end at a collection is lowered the same way. (3) A raw block whose first word
+    reads as a tag was swept as an object: a fiber's 64 KB stack (`_rail_spawn`, `fiber.s`), bumped
+    after `arena_reset` over old blocks, began with a stale tag, and the sweep freed it under the
+    running fiber (exit 139 under `RAIL_GC_STRESS=50` on the base seed and on this item's first
+    commit, t429). Of the 19 ARM64 sites that call `_rail_alloc` (12 in `runtime/arm64`, 7 in the
+    code generator), 17 write a tag before anything else can allocate, the fiber record wrote 0, and
+    the fiber stack wrote nothing: it now writes 0 first.
+  - **Measured** (the final seed against the base 0884921b, a 24 GB Mac with other work running,
+    median of 5 interleaved runs, `/usr/bin/time`): `self` 10.40 s against 10.11 s (+2.9%), peak
+    footprint 7.54 GB against 7.47 GB (+0.9%); a two-line program importing the TLS stack 4.22 s
+    against 4.13 s (+2.2%), peak 5.12 GB against 5.08 GB (+0.7%); the review's reset loop (1,000,000
+    pairs held while 200 `arena_mark`/`arena_reset` rounds each build 100,000 three-element lists,
+    `RAIL_GC_STRESS=200000`) 6.18 s against 6.06 s (+2.0%; 6.89 s, +13.7%, on the first commit);
+    2,000,000 pairs held while 40 rounds build 600,000 each, `RAIL_GC_STRESS=300000`, 11.03 s
+    against 10.76 s (+2.5%); 2,000,000 pairs held while 60,000,000 three-element lists go by at
+    `RAIL_ARENA_MB=16`, 2.13 s against 2.14 s. The x86 text of `examples/fibonacci.rail` is the same
+    bytes; `linux` of it and of `tools/compile.rail` writes an ELF. A two-line program importing
+    `stdlib/https_strict.rail`, compiled from a directory holding a fresh copy of the seed with an
+    `--out-prefix` of each length from 1 to 120 (`abcd/` and s's): the base seed exits 139 at 63,
+    69, 87, 89 and 94 and refuses it at 86 (a false type error in `rsa_pkcs1_v15_verify_sha256`),
+    the final seed builds it at all 120. `tools/verify/stdlib_alone.rail` passes; `gc_stress.py
+    --jobs 3 --budget 30`: 0 DIFF (357 ok, 3 slow, 7 expected skips).
+  - **Considered.** Removing the stale words instead (clearing a reused block's tail, or tracing
+    only the fields an object has) is smaller and stops the traced chain, but a stale or interior
+    word in a frame still corrupts a live object (t424), and a guess such as "the word before it
+    looks like a size header" is wrong for ordinary data (in the tuple (20, 1) the second field
+    follows the word 41 and reads as 3). The map makes the test exact. A full rebuild of the map
+    at every collection, and then walking on from the last walk's end alone, were built first
+    and cost more than the 5% this change allowed itself; holding the map word in a register and
+    writing the step as (pos + 15 + size) & -8 brought it under. A short walk that warned and
+    went on would keep a corrupt heap running and hide a collector bug; one that fell back to
+    the tag test is what the review caught passing. After a reset, lowering one walk end is
+    exact because a mark is a boundary; a list of reset points would be more state for the same
+    answer. Making the fiber stack a tagged object would change the drain and the tag set; one
+    store of 0 makes the rule (a block start holds a tag or a word that is not one) hold.
+  - **Not claimed.** A stale word can still keep a dead object alive until it is overwritten; it
+    can no longer damage a live one (field counts from the header, precision, is a separate
+    change). An object reached only through an interior pointer was never kept alive and still
+    is not. An `arena_reset` given a value that did not come from `arena_mark` was already
+    undefined and is not made safe here. The x86_64 collector (`tools/x86_rt.s`) is unchanged.
+    The Linux ARM64 build links and was not run (no Linux host here); by reading, its `_malloc`
+    serves the 16 MB map with one mmap. A program that defines a function named `write` has it
+    called by the two fatal paths, as one named `exit` already is by the runtime's others.
+- **Defaults that just work** (2026-12-11). Tests t402 to t422; t205 is retired; 405/405. A bare
+  `./rail_native self` compiles the compiler with no setting; the compiler finds its own files
+  from any directory; the driver refuses what it does not understand and names the fix.
+  - **Root cause.** `self_compile` (`tools/compile.rail`) refused below `RAIL_ARENA_MB=2000`
+    (`rail_self_min_mb`, `rail_link_arena_mb`, t205), a floor added 2026-09-10 when the arena
+    could not grow and a full one fell into a first-fit free-list scan; the arena has grown in
+    place since 2026-09-23 and the scan is next-fit since 2026-10-29, and every doc and script
+    copied the floor. "Beside the compiler" was `dirname argv[0]` at each site
+    (`resolve_quoted_import`, `resolve_bare_import`, `x86_compile_checked_x86`), which is the
+    current directory for a compiler started through PATH; `self_compile` read
+    `tools/compile.rail` from the current directory only; `build_linux` looked for
+    `linux_libc.s` in `tools/`, `~/tools` and a path naming one home layout, and handed the
+    word MISSING to `cat`. `parse_out_prefix` read `--out-prefix` in the first slot only, and
+    `main` compiled any other word as a source: `--version` compiled a file that does not exist
+    and exited 0, a source that cannot be read compiled as an empty program, `run --out-prefix P
+    f.rail` read `--out-prefix` as the file. A bare import found nowhere printed a line and the
+    compile went on (`pprog_at`). `run_binary` pasted the binary's path bare into its shell line:
+    `run --out-prefix P` exited 127 for a P with a space or no slash, and 0 after a shell syntax
+    error for a P with a quote. `x86_compile_checked_x86` appended an empty runtime when neither
+    place had `x86_rt.s`, and the build said `as: OK` and exited 0. Each measured on the base seed
+    before the change. The review of this change found five more, each reproduced: the not-found
+    branch of `pprog_at` left an import's `as M` to be parsed as a declaration (a second, false
+    error; `rail types` listed a function named `as`); `types_src` (`tools/types.rail`) drops the
+    parse's errors, so a missing import, now one of them, passed `rail types` with no word;
+    `self` read `compile.rail` beside the compiler and `resolve_quoted_import` took its imports
+    from the current directory first, a mix of two trees; an `--out-prefix` that starts with `-`
+    reached `mktemp` as an option (`write_named`, `stdlib/macho.rail`); an empty one read as
+    none (`argv_refused` counted words), so the build went to the shared default name. A second
+    review found six more, each measured on the seed before it: `compiler_dir` took a symbolic
+    link's own directory, so through a link on PATH both stdlib imports were "cannot open
+    import"; `--out-prefix=P` was refused before the command only as an unknown option, and after
+    it was ignored or taken for asm's output path; a word after the source of a one-file command
+    was ignored (`rail_native a.rail b.rail` compiled a.rail); `self_compile_src` linked the empty
+    assembly of a refused source after "Compiled to assembly" and the linker died (exit 139);
+    `run` of a file with no main linked a binary with no entry, which died of a bus error (exit
+    138); and a source on a pipe arrives cut short, where this entry said a pipe is read once.
+  - **Now.** The refusal, its comment and `foreign getenv` are gone. `compiler_dir` is the one
+    place the compiler's directory is derived: argv[0]'s, else the directory `command -v` finds
+    argv[0] in (one shell call, only then). `self` reads its source here, else beside the
+    compiler (below), else says which path it could not read and exits 1; `tools_file` finds
+    `linux_libc.s` (and on Linux `linux_data.s`) in `tools/` here, beside the compiler, then
+    `~/tools`, and a missing one names the places searched and fails before anything is written;
+    `test` outside the repository root says so and exits 1. `argv_refused` refuses an unknown
+    option with the usage (`rail_usage`, which `--help`, `-h` and `help` print, exit 0) and an
+    `--out-prefix` with no path, with no command after it, or anywhere but first, showing the
+    form; the words after `run <file>` are the program's and are not read, nor are `generate`'s.
+    `read_source` reads the source of every command that takes one (compile, `run`, `asm`, `x86`,
+    `linux`, `types`, `infer`, `parse-check`, `deploy`): one it cannot read is `error: cannot read
+    <path>`, exit 1, nothing written; an empty file still reads as empty. A source on a pipe
+    arrives cut short (`read_file`; 29 of 54,830 bytes through `cat f | rail_native run
+    /dev/stdin`); a redirect is read whole. A bare import found nowhere is a compile error naming
+    the module and the places searched, and an import found nowhere skips its `as Name` as a
+    found one does (`import_after_as`).
+    `rail types` prints what the parse refused (that import, any parse error) at file:line:col
+    and exits 1, where it said nothing and exited 0. `x86_runtime` finds `x86_rt.s` in `tools/`
+    here or beside the compiler; found nowhere, `x86` says where it looked, exits 1 and writes
+    nothing. With no `tools/compile.rail` here, `self` runs itself again from the compiler's
+    directory (`self_beside`: the output path made absolute, the child's words and exit status
+    handed back), so the source and its imports come from one tree. `compiler_bin` is the
+    compiler's path (argv[0] when it names a directory, else what `command -v` finds, its links
+    followed in that shell call) and `compiler_dir` its directory; a lookup that misses beside an
+    argv[0] that names a directory tries beside the link's target inside its own shell call
+    (`link_target_try`), so a compiler that is no link, or whose files are beside the link, makes
+    no extra shell call, and `self_beside` runs the target. `--out-prefix=P` is refused with the
+    form wherever `--out-prefix` is read; `extra_words_refused` refuses a word after the source of
+    a compile, `x86`, `linux`, `types` and `parse-check` (after the output of `asm`) with the
+    usage. `self` stops after a refused source's errors, exit 1, nothing written. `run` of a
+    program with no `main` says so and exits 1; a compile and `asm` still accept one. The suite's
+    `probe_dir` makes a hard link, so a probe's compiler keeps a directory with no `tools/`.
+    `run_binary` quotes the path and runs a path with no directory as `./P`; `parse_out_prefix`
+    hands on a path that starts with `-` with `./` in front, and an empty `--out-prefix` is
+    refused with the form. No script in
+    the tree refuses below a floor or sets the arena for a self-compile, the suite, `verify.rail`,
+    `gen_status`, the examples, the stdlib modules or `ddc_int.py`; the suite's small-arena tests
+    keep theirs (the arena is what they test). CI's self-compile runs with the variable unset.
+  - **Measured** (this seed, a 24 GB Mac, `/usr/bin/time -l`): `self` 10.3 s and 7.4 GB peak
+    footprint unset, 9.8 s and 9.2 GB at 3000, 9.1 s and 9.3 GB at 6000, all three byte-identical
+    to the seed; a program importing the TLS stack compiles in 3.5 s with a 3.9 GB peak at the
+    default (quoted as 1.9 s and 2.73 GB until now). `self` started through PATH from a directory
+    whose `tools/ast.rail` does not parse writes the seed byte for byte (it compiled that file in
+    and crashed). Every example, `repl`, `verify`, `gen_status` and `tour_check` link to the same
+    bytes as with the base seed, and an x86 assembly is the same text (a driver-only change).
+  - **Considered.** Keeping a floor and having `self` meet it itself (growing the arena through
+    the runtime's internal grow label, or re-running itself with the variable set) keeps the
+    0.5 to 1.2 s the larger arenas save, at about 1.8 GB more peak, but keeps code whose reason is
+    gone and leans on a label that is not an interface. Removing the refusal and keeping the
+    runtime default was chosen: the default measured the lowest peak. For a `self` started
+    elsewhere, threading a root directory through `pprog_at` and `resolve_quoted_import` keeps one
+    process and streams its lines, but touches the parser every compile goes through and covers
+    the imports only; running again from the compiler's directory makes the run the one started
+    there, by construction. For a path that starts with `-`, mending each `mktemp` line instead
+    touches `stdlib/macho.rail`, which programs import. For a link, resolving argv[0] up front is
+    simpler but adds a shell call to every compile started by a path; the fallback runs in the
+    lookup's own shell call, after a miss.
+  - **Not claimed.** CI's self-compile at the default arena is not run here (GitHub's runner is
+    not this machine): this change's own CI run is its test. A failed arena reservation still
+    exits 1 with no message (a runtime assembly change: every binary's bytes would move; it waits
+    for the next runtime change). The Linux ARM64 target keeps its fixed 1 GB heap (no Linux host
+    here to measure on). A bare `./rail_native` with no arguments still runs the suite and then
+    self-compiles. `generate` and its cache file are untouched. Older seeds in other clones still
+    refuse a bare `self`. A piped source is still cut short (`read_file` is unchanged). `linux`
+    and `deploy` do not report a parse error, a missing import included, and build without it
+    (measured: exit 0 and an ELF), as before. `get` still finds a stdlib file through `dirname`
+    of argv[0]. The Linux-host branch of `tools_file` (`linux_data.s`) was changed by reading and
+    not run. A `self` started elsewhere prints the child's lines when it
+    ends, not as they come. The output named after `asm <file>` is not an `--out-prefix`: one that
+    starts with `-` still fails.
+- **No shared output path** (2026-12-11). Tests t386 to t401, 385/385. A path the caller did not
+  name is private to the invocation; a path the caller named is written whole or not at all, and
+  a failed write fails the build.
+  - **Root cause.** `parse_out_prefix` (`tools/compile.rail`) chose `/tmp/rail_out` for every
+    caller without `--out-prefix`, and `compile_and_run` built there, ran it and kept it, so two
+    runs at once ran one binary: measured on the seed before, two simultaneous runs of two
+    programs through one output path ran the same binary in 30 of 30 rounds, one reporting the
+    other's output and exit code. `macho_write_file` (`stdlib/macho.rail`) wrote `path.hex` and
+    `path.new`, names every writer of a path shared, ignored the result of its one shell line and
+    returned 0, so `lk_link_file` printed "wrote" and `build` "link: OK" after a failed write.
+    `self`, `x86`, `linux` and `asm` ignored `--out-prefix`; `build_linux` wrote eight fixed
+    `/tmp` names and returned 0 whatever `as` and `ld` did; `build` kept the assembly
+    of every refused program; the suite wrote fixed `/tmp` data files and probe prefixes (two
+    through a `mktemp` template whose X's do not end it, which macOS takes as a fixed name: two
+    suites at once failed t291 on this branch until those moved), and the
+    REPL it runs fixed `/tmp/rail_repl*` files.
+  - **Found in review, same day.** The shell `compile_and_run` hands the program to wrote its
+    status line before its EXIT trap ran; when rail_native itself is killed (the house's alarm
+    idiom, `tools/run_with_timeout.sh`) that write into a pipe nobody reads killed the shell by
+    SIGPIPE, and each such run left its directory for good (three kill styles, three
+    directories). `mv -f` moves a file into a directory, so a directory given as the output got
+    the temporary and the build said it wrote (`macho_write_file_via`, `write_named`, the `ld`
+    step of `build_linux` and `compile_x86`). `write_named` refused `/dev/stdout` and a writable
+    file in a directory that takes no new file, which `asm` wrote before. `build_linux` could not
+    tell an output it could not make from a failed link: "ld: FAILED", every intermediate kept.
+    `cv_now_yyyymmddhhmmss` (`stdlib/tls13_cert_verify.rail`), which t333 reaches through
+    `stdlib/cert_chain.rail`, read the time through `/tmp/rail_now.txt`, one file for every
+    caller (four callers at once read 0 in 1,185 of 8,000 calls); t397 read only the suite's own
+    text and did not see it.
+  - **Now.** Each invocation makes one `mktemp -d` directory under `/tmp` (`scratch_dir`; it
+    replaces `build`'s `mktemp -u`, so a compile makes no more shell calls) for every
+    intermediate, removed when the invocation ends. A `run` without `--out-prefix` builds there
+    under the source's stem; the shell that runs the program removes the directory as soon as it
+    exits, before the status line, and its EXIT trap covers HUP, INT or TERM; exit code, output,
+    argument quoting and stdin are as before, and `run --out-prefix P` is unchanged. The writer
+    names its temporary with `mktemp` beside the path, checks the write and refuses a directory
+    at the rename; a failure names the path and the build exits 1. A text output that exists and
+    is not a regular file, or whose directory takes no new file, is written in place as before
+    (the open refuses a directory). `ld_named` tells a failed link from an output it cannot
+    make. Every command honors `--out-prefix P` (`self`: P and P.s; `x86`, `asm`: P.s; `linux`:
+    P); without it the products keep their names. A refused program leaves nothing; a line the
+    assembler cannot encode keeps the assembly and names it. A suite program writes its data
+    beside its own binary, and the suite and the REPL keep their other files in a directory of
+    their own; `cv_now_yyyymmddhhmmss` reads `date`'s output and `append_line`
+    (`stdlib/file.rail`, compiled into t252) names its temporary with `mktemp`. t397 reads every
+    file the suite reaches (the stdlib it imports, the tools it runs, and their imports to the
+    end) and fails when it finds no suite between its markers. `tools/test/rail_test.rail` and
+    `tools/fuzz/diff_fuzz.rail` compile with `--out-prefix` instead of reading `/tmp/rail_out`.
+  - **Considered.** Moving every product to a per-invocation or input-derived name would also end
+    the sharing of `/tmp/rail_out`, `/tmp/rail_self`, `/tmp/rail_x86.s` and `/tmp/rail_linux`,
+    but out-of-tree callers read those names after a compile and cannot move in the same change;
+    so only what no caller names became private. For the killed run, a shell that ignores
+    SIGPIPE would also live to run its trap, but the program inherits an ignored signal and would
+    no longer die writing to a closed pipe; removing the directory first changes nothing the
+    program sees.
+  - **Not claimed.** The default product names are still shared by callers that pass no
+    `--out-prefix` (each gets a complete file); two callers that pass one prefix still replace
+    each other's product; the `generate` command's `/tmp` files and the `#generate` cache are
+    unchanged; the Linux-host build path was changed by reading and was not run, nor was the
+    rename of an `x86` link (a Mac has no x86-64 libc to link). A text written in place is not
+    whole or nothing. A run whose shell is killed by KILL leaves its directory. t397 reads text:
+    a fixed path assembled at run time, or a name that ends in `_` in the suite's own text, is
+    not seen. A program that crashes under a `run` without `--out-prefix` leaves no binary to
+    debug, and the shell's crash line names a path already removed: `--out-prefix P` keeps it
+    (kept as is: a kept directory per crash would fill `/tmp` under a fuzzer, and an exit status
+    above 128 does not tell a signal from a program's own code, so a hint would misfire). A
+    named text output replaces a symlink at its path instead of writing through it, as the
+    binary writer has since 2026-11-19.
+- **Three defects that compiled in silence** (2026-12-07; found by rail-lab's Qwen 4 engine, each
+  reproduced there in a program of a few lines). Tests t383 to t385, 369/369.
+  - **A write into a function with no parameters is a type error.** `g = arr_new 4 0` is a function
+    with no parameters, evaluated again at every use, so `arr_set g 0 7` wrote into an array
+    nothing else could reach and `arr_get g 0` was 0. `arr_set` and `float_arr_set` on such a name
+    are refused at `file:line:col` with the remedy (make it once with `let` and pass it). The
+    language is unchanged: a name with no parameters is still a function (`docs/TYPES.md`).
+  - **The assembler's `subs` takes every form `sub` does.** Only the plain immediate was read:
+    `subs x2, x2, x4` was encoded as `#0` and `subs x2, x2, #4, lsl #12` lost its shift. Ten
+    lines in `tools/verify/neon_enc.cases` hold the forms to clang (5,077 lines; 8 of the 10
+    differ on the old assembler).
+  - **`fwrite` and `fread` answer in whole items, as C's do.** The runtime's own
+    (`runtime/arm64/syscall.s`) answered in bytes, so `fwrite b 2 3 f` was 6, and a failed write
+    answered its errno. Both now return bytes / size, 0 on a failure or a size of 0, and a write
+    is repeated until every byte is out. A caller with a size of 1 sees no change.
+- **CI keeps to five macOS jobs** (2026-12-11). Master's run of 2026-12-09 (07ed2b1) failed with
+  `neon` and `semantic` cancelled after 15 minutes without running a step: GitHub's annotation on
+  each says "The job was not acquired by Runner of type hosted even after multiple attempts", with
+  a notice that macOS arm64 runners were short of capacity. The checks did not time out; they never
+  started. The same commit had passed both jobs on its pull request that morning. The cause on our
+  side: the workflow asked for seven macOS jobs and the organization's plan (free) runs five at
+  once, so in every run two jobs waited for a second runner assignment (measured in three passing
+  runs of 12-06 and 12-09: five or six jobs start within four seconds, the rest only when one
+  finishes), and on 12-09 that second assignment never came. `neon` (13 s) is now the first step
+  of `numerics` and the `semantic` steps follow `examples`, so every macOS job is assigned in the
+  first wave. Every `run:` step of the old workflow is in the new one (compared line for line);
+  only the two jobs' own checkouts are gone. Not claimed: that GitHub always has capacity for five
+  jobs, or that two runs at once (a pull request and master) stay within five.
+
+### Added
+- **One canonical form for Rail source: `rail_native fmt`** (2026-12-11). Tests t447 to t459,
+  442/442. `rail_native fmt <file.rail> ...` puts each file in the canonical form and prints the
+  name of each one it changed; `fmt --check` writes nothing, prints the name of each file that is
+  not canonical and exits 1 if there is one. No option changes the form. Version 1 changes only
+  whitespace the lexer drops or counts as one column: LF line ends, no space, tab or CR at the end
+  of a line, a tab outside a string or comment becomes one space, a run of blank lines becomes
+  one, no blank line at the start, one newline at the end. A string literal's bytes never change;
+  a comment changes only at the end of its line. Before writing, `fmt` compares the compiler's own
+  tokens for the old and the new text (`fmt_same_tokens`: `tc`, both layout passes, positions
+  dropped, newline runs read as one) and on any difference writes nothing and says the formatter
+  is at fault. It writes through its own path (`fmt_replace`): a temporary made by `mktemp` beside
+  the file starts as a copy of it (`cp -p`, or `cp --preserve=all` where cp is GNU's), must have
+  its owner, group and mode by `stat` before the new text goes in, and is renamed over the file
+  once its size and `stat` are checked again. So the file keeps its owner, group, mode, ACL and
+  extended attributes, and is replaced only when this user may write it (`[ -w ]`, access(2)).
+  Through a symbolic link the file the link names is replaced and the link kept. A file with a NUL
+  byte (`--check` too), a second hard link, one this user cannot write, one beside which `mktemp`
+  makes no file (its message is shown) and one whose owner or group no copy this user makes can
+  have is named, with what to do, and left untouched. CI runs `fmt --check` over every tracked
+  `.rail` file, the generated files and the decimal64 text the seed embeds included, with no
+  exemption list.
+  - **Root cause.** No formatter existed. The Rust `rail fmt` (src/fmt.rs, v0.6.0, 2026-03-14)
+    left with the Rust code the next day, and its indent rounding would now change meaning. Layout
+    is read in three places in `tools/compile.rail`, written down nowhere else: `tc` (`is_space`:
+    a tab is one column; a CR outside a string is dropped), `strip_nl_pp_loop` (a `(` or `[` line
+    continues the line before when it starts right of that logical line, and a blank line ends
+    that) and `layout_match` (an arm left of a nested match's arms closes it, t290). Only t290 was
+    pinned; t451 to t453 pin the other three facts `fmt` relies on. The review of the first
+    version found four defects, each reproduced and failing its test before the fix. A fourth
+    place read layout: `mk_match_bound` named the binder of a match on an expression `__m<N>`, N
+    the tokens after the arms with newlines counted, so deleting blank lines renamed it onto a
+    parameter of that spelling and the program printed 2, not 1, while the token check, which
+    reads a newline run as one, passed (t454). That binder, and every other name the compiler
+    makes up, now has a spelling no program can write ("No name the compiler makes up can be
+    written in a program", under Fixed, t445 and t446). `write_named`, which fmt wrote through,
+    turned a symbolic link into a copy and left its target as it was, parted hard links, gave the
+    file 0644 less the umask (a 0600 file became readable by all) and replaced a file with no
+    write bit (t455, t457). `read_file` stops at a NUL byte, and fmt wrote back the part before it
+    (t456). The second review found the write path still changed who may read or write a file,
+    each reproduced on the seed before the fix and failing its test: a new file given only the
+    mode took the directory's group (a 0640 file of group staff came back wheel) and lost its ACL
+    and extended attributes, and `fmt_replace` read the owner write bit, so a file an ACL forbade
+    this user to write was replaced and came back writable (t458); every `mktemp` failure was
+    blamed on the directory, a 245-byte name included, whose temporary's name is too long (t459);
+    the hard-link refusal advised moving a copy over the file, which parts the links (t455). t445
+    and t454 named a parameter after a hand-counted N; they read it with the parser now
+    (`binder_n`), so an edit to their programs cannot move it off the parameter.
+  - **Considered.** A full pretty-printer (parse keeping comments, print one style for indentation,
+    spacing and line breaks) against a whitespace normaliser that checks itself. Chosen: the
+    normaliser. It is the mechanism any later rule needs (the command, the self-check, the CI step,
+    the pinned layout facts), and its safety is measured: the formatted compiler sources reproduce
+    the committed seed byte for byte. A printer would rewrite thousands of lines and needs a
+    comment-keeping parser, and which style it prints is the owner's decision; that decision is
+    left open. `fmt` lives in the compiler so its check uses the tokenizer that compiles. For the
+    write, a temporary that starts as a copy of the file and is checked by `stat`, against a new
+    file given the owner and group by chown and chgrp (it keeps no ACL or extended attribute, and
+    chgrp gives only a group the user is in) and against writing the file in place (keeps
+    everything, but a failed write leaves part of it): the copy keeps the rename, so a file is
+    whole or untouched, and lets cp carry what no portable tool lists.
+  - **Measured** (this seed, a 24 GB Mac with other work running, three runs each, the range
+    given). `fmt --check` over the 237 tracked `.rail` files: 1.93 to 1.96 s and 1.57 GB peak
+    resident before the tree was formatted (15 files named, each through the token check), 1.19 s
+    and 0.35 GB once it is (none named). `fmt` of `tools/compile.rail` alone, unformatted: 0.76 s,
+    1.39 GB.
+  - **Not claimed.** Canonical indentation, spacing within a line, line breaks or blank lines
+    between declarations; anything about files that are not Rail source. The compiler still reads
+    a source only up to a NUL byte; fmt refuses such a file, a compile does not. A text that ends
+    inside an unterminated string keeps its end as written, a file with no line that is not blank
+    becomes empty, a CR that does not end a line is kept. A killed `fmt` can leave its temporary,
+    `name.rail.XXXXXX`, beside the file (a SIGKILL cannot be caught). Not run: Linux (GNU
+    `cp --preserve=all` and GNU `stat`, and what each keeps there) and a file of another owner (no
+    second account here; the `stat` check refuses one by its owner, untested). The ACL and the
+    extended attributes are carried by cp and held by t458 on macOS; fmt compares only the
+    owner, group and mode after the copy, so an attribute cp drops without failing would be lost.
+    Peak memory grows with the file, about 1,700 bytes per byte (one run each: 1.19 GB for a
+    0.70 MB file, 2.39 GB for 1.42 MB, 4.79 GB for 2.90 MB of 120,000 lines), and an error line
+    goes to stdout with the names fmt prints, as every compiler error does.
+- **The compiler and every file a build reads, pinned in rail.toml** (2026-12-11). Tests t430 to
+  t444, 427/427. `rail_native version` (and `--version`) prints the sha256 of the running
+  compiler's binary, the value `shasum -a 256` gives and docs/STATUS.md prints for the seed.
+  `rail_native pin <file.rail> ...` writes it to `./rail.toml` as `[toolchain]`, and the sha256 of
+  every file those programs read through `import` and `link` lines, transitively, as
+  `[checksums]`, keyed by the name as the source spells it. In a directory whose rail.toml has
+  either table, every command that compiles a program refuses another compiler, or a file whose
+  bytes do not hash to its entry or that has none, and writes nothing.
+  - **Root cause.** Nothing checked what a build read. The import branches of `pprog_at` read
+    whatever `resolve_quoted_import` and `resolve_bare_import` found, and `linked_asm` whatever a
+    `link` line named, and kept no record; no compile read rail.toml; `rail get`
+    (`dispatch_get`) clones, pulls or copies with no check, and `rail pkg` exits 0 whatever
+    happened (measured: two of three `[dependencies]` not found, exit 0). The one identity Rail
+    has, the seed's sha256, was nowhere a build could compare it. The review of this change
+    found five more, each reproduced on its seed: `dispatch_pin` read the old rail.toml with
+    `read_file`, which gives "" for a file it cannot read as for none, and renamed a new file
+    over it (a mode-000 rail.toml lost `[package]` and `[dependencies]`, exit 0); `self`,
+    `quick` and `test` read no rail.toml (under a pin of another compiler `self` linked a tree
+    whose import had no entry); `pin_gate` looked for the text `[toolchain]` anywhere, so a
+    comment naming it refused a file with neither table while `[ toolchain ]` and
+    `["toolchain"]`, which TOML reads as that table, switched the pin off; `compiler_bin` is
+    argv[0] or what `command -v` finds for it, so through a shell's remembered path or `exec -a`
+    `version` printed, and `[toolchain]` accepted, another file's sha256; `self_compile_src`
+    went through `compile_program`, which reads past a parse error and an import found nowhere
+    (both linked, exit 0), and wrote P.s before the link, kept when a name nothing defines
+    refused it.
+  - **Now.** `pin_read` is the one place an imported or linked file is read: unpinned (`PinOff`,
+    what `pprog_at` passes) it is `read_file` behind one tag test; under `PinCheck` the bytes
+    read are hashed (`sha256_hex`, already in the compiler through the signer) and compared with
+    the entry; under `PinRecord` they are collected for `pin`. `pprog_pin` threads the pin through
+    every import, nested ones included, and `DLink` carries the name as written beside the path,
+    so `linked_asm` reads through the same door. `pin_gate` reads `./rail.toml` once per compile,
+    run, `asm`, `x86`, `linux`, `deploy` and `self`; `test`, `quick` and the bare invocation go
+    through it too (`suite_pin_ok`) and refuse outright under `[checksums]`, since the suite's
+    programs import files it does not list. A text without `toolchain`, `checksums` or a
+    backslash is `PinOff` with no more reading and no hash. A table is a header line as TOML
+    spells it (`toml_header`: spaces and tabs inside the brackets, `""` or `''` quotes, a CR, a
+    `# comment` after it), read by `toml_table`; a comment opens none; a line that starts with
+    `[` and names either table but is not read as it (`[toolchain.x]`, `[[toolchain]]`, an escape
+    in a quoted name) refuses the build by its text. `[toolchain]` compares the sha256 of
+    `compiler_exe`, the file the kernel runs as this process, asked of the shell's parent
+    (`/proc/$PPID/exe` on Linux, lsof's first text file on macOS); `compiler_bin` still finds the
+    compiler's own files. A refused import is an error at its file:line:col, a refused link names
+    the program. `linux` and `deploy` go through the file driver, pinned or not (since the review
+    below), as `compile_program` reports no parse error. `pin` parses each program as a compile does and
+    reads its link lines' files, refuses a program the parse refuses, one name read as two files,
+    a rail.toml that is here and cannot be read (`pin_old_toml`, one shell call after an empty
+    read) and one with a header line `pin_gate` would refuse; it keeps every other line byte for
+    byte, replaces the two tables whole in any spelling (sorted by name), and writes through
+    `write_named`. `rail pkg` reads `[dependencies]` through `toml_section`, unchanged: a section
+    ends at the next line that starts with `[`, so the pin's lines were never dependencies (t437).
+    `self` compiles `tools/compile.rail` through `compile_program_with_file` with the pin (the
+    same assembly, measured: `asm tools/compile.rail` and the seed's own `self` wrote the same
+    text), writes P.s once the link took it or the assembler failed on it, and leaves nothing
+    when a name is undefined; with `[checksums]` here and no `tools/compile.rail` here it refuses.
+  - **Measured** (ten runs each, interleaved, a busy 24 GB Mac). A compile of `main = 0` with no
+    rail.toml: median 0.097 s on the starting seed (e5bc48f's) and on this one. The t431-style
+    project (five files pinned): median 0.475 s with both tables, 0.187 s with no rail.toml,
+    0.472 s with only `[toolchain]`, 0.192 s with only `[checksums]`: the toolchain check is the
+    cost (it hashes the 1.31 MB binary). The pinned and unpinned binaries are the same bytes;
+    eleven examples, a program with a `link` line, an `asm` text and an `x86` text are the same
+    bytes from the starting seed and this one. `linux tools/compile.rail` still writes an ELF (a
+    foreign `proc_pidpath` in the compiler failed that link: `tools/linux_libc.s` has none).
+  - **CI's `stdlib` job.** `tools/verify/stdlib_alone.rail` died (exit 139) on this change's
+    first seed because of the collector defect repaired in "The collector marks block starts
+    only" (under Fixed above), and passes on this one (`PASS stdlib_alone: 65 modules compile
+    when imported alone`, exit 0).
+  - **After review** (t444; cases added to t419, t431 and t435, each failing on the seed before:
+    423/427). `rail_native --out-prefix --out-prefix=b run f.rail` took `--out-prefix=b` for the
+    path and wrote a file of that name: a path given to `--out-prefix` that begins with
+    `--out-prefix` is refused with the message `--out-prefix=P` gets (`argv_refused`). `pin`
+    dropped a comment between a table it rewrites and the next header (`# deps for prod, do not
+    remove` before `[dependencies]`): the comment and blank lines just before a header belong to
+    the table it opens and are kept, unless that table is `[toolchain]` or `[checksums]`
+    (`pin_leads_to_kept`, so a second pin adds no blank line). A link file with no entry was said
+    to be "imported but not pinned"; it is "linked but not pinned". Unpinned, `linux` and
+    `deploy` compiled through `compile_program`, so a source importing a file found nowhere was
+    an ELF, exit 0, and a parse error reached the assembler; both go through
+    `compile_program_with_file` always (`compile_for_linux` is gone). The ELFs of
+    `examples/fibonacci.rail`, `examples/closures.rail` and `tools/compile.rail` built by the
+    seed before this and by this one are the same bytes (`cmp`). `docs/COMPILER_TOUR.md` says
+    so too: `compile_program` now serves only the suite's in-process cases.
+  - **Considered.** Checking only when `rail pkg` runs is smaller, but a swapped compiler or an
+    edited file goes unnoticed until someone runs it, and `pkg` would first have to install where
+    the resolver reads. Checking at every compile, where the file is read, covers local files,
+    the stdlib beside the compiler and fetched packages alike and needs nothing from `get` and
+    `pkg`: chosen. Rail has no mutable global (a definition with no parameters is evaluated at
+    every use, t383), so the pin rides through the parser as a parameter. The bytes are hashed as
+    read, once, rather than reread from disk by `sha256_hex_file`. For the suite under
+    `[checksums]`, threading the pin through `run_test`'s in-process compiles would fail test by
+    test on the suite's own imports; one refusal says why. For the identity, a foreign
+    `proc_pidpath` is exact and costs no process, but the Linux build of the compiler cannot link
+    it, and a definition in `tools/linux_libc.s` changes every Linux program.
+  - **Not claimed.** That the first pin records good bytes: `pin` records what is there (the
+    signed release records say which seed hash to trust; a project can copy it from them). One
+    `[toolchain]` line names one platform's compiler, so a project built on two cannot share it.
+    The files a cross target reads beside the compiler (`x86_rt.s`, `linux_libc.s`,
+    `linux_data.s`), `#generate` output and what a program reads at run time are not covered;
+    `types`, `infer` and `parse-check` read without a pin. A rail.toml that is here and cannot be
+    read is no pin for a compile (`read_file` gives "" as for no file); only `pin` refuses it.
+    Where neither /proc nor lsof answers, `version` says it cannot read the binary and a
+    `[toolchain]` pin refuses every build. Only the current directory's rail.toml is read. `get`
+    and `pkg` still verify nothing when they fetch, `pkg` still exits 0 on failure, `get` still
+    takes a name with `..` (measured: `get ../x` made `~/.rail/x`, outside the packages
+    directory, before saying the package was not found), and a repository `get` clones to
+    `~/.rail/packages/<user>/<repo>` is still not where a bare import looks
+    (`~/.rail/packages/<name>/<name>.rail`, `resolve_bare_import`): defects left for the owner
+    (delete the commands or repair them); what they fetched is verified when a pinned project
+    compiles it. `deploy`'s gate and its driver were changed by reading and not run (it needs a
+    host), and the Linux branch of `compiler_exe` was not run (no Linux host here). A refusal
+    inside a module imported by bare name gets a wrong position, as every error inside such a
+    module does (the bare branch of `pprog_pin` does not relocate them; measured:
+    `main.rail:5:17` for an import on line 1 of the module); the message itself names the file.
+
+- **A type checker that gates the build** (2026-12-05). The inference in `tools/types.rail`
+  decided representations and gave advice; now a clash between two concrete types is a compile
+  error at `file:line:col`, in the file that holds it, through every driver (ARM64, Linux,
+  x86-64, the suite, the self-compile). Written in Rail; the compiler checks itself on every
+  self-compile and is at its fixed point. What it took:
+  - **Positions.** A token is `(tag, text, position)`. The parser wraps each expression in its
+    position (`NAt`) and an imported function's body in its file (`NSrc`); `pprog_at` returns
+    that tree for the gate and `pprog_ast` the stripped one every other pass reads.
+  - **Rules** (`docs/TYPES.md`). Refused: a value of one type where another is taken,
+    arithmetic or ordering on what is not a number or string, a float where an int is taken, an
+    equality that can never hold, a non-bool condition, guard or side of `&&`/`||`, branches of
+    different types, a list or array of mixed types, a non-int index, a call of a non-function,
+    a closure given the wrong count. Accepted because the language defines it: an int where a
+    float is expected, a comparison with a literal 0 (null), strings under `+` and the
+    orderings. A type variable carries a class where an operator needs a number without saying
+    which, so `sq x = x * x` refuses `sq "ab"`.
+  - **`dyn x`**, a new builtin that compiles to nothing: the one way to say a value is
+    dynamically typed. Nothing becomes `dyn` in silence any more.
+  - **Declared types are parametric** (2026-12-06). A placeholder name among a type's fields
+    is a parameter of the type: `type Opt = | Some v | None` is `Opt a`, `Some 3` is
+    `Opt int`, `unwrap : (Opt a, a) -> a`, and `unb (B "a") - 1` is refused (the field was
+    `dyn` and it printed a number). A field that holds its own type names it
+    (`| Node Tree v Tree`); as a placeholder it would make a type that contains itself, which
+    is refused with that advice, as is a field type nothing declares. In this tree that meant
+    naming the recursive fields of `Map` (`stdlib/map.rail`) and of three `Expr` types
+    (`examples/calculator.rail`, `tools/fuzz/diff_fuzz.rail`, one fuzz repro).
+  - **The last unchecked boundaries.** A `foreign` call refuses a list, a tuple, a closure or
+    a constructed value (C cannot read one). `channel`, `spawn`, `mutex_new` and `rc_alloc`
+    return `ptr` handles and `send`, `recv`, `fiber_await`, `mutex_lock`, `mutex_unlock`,
+    `rc_retain`, `rc_release` take one; what a channel or a fiber hands back stays `dyn`.
+  - **Tests** t340 to t382 (366/366): 34 programs that compiled before, each refused with its
+    message, line and column pinned; the promotions, `dyn` and one declared type at several
+    parameters accepted; the x86 driver; an import's own file. With the gate switched off 40
+    tests fail (measured).
+  - **Removed**: the forward checker that printed `WARNING [typecheck]` (`tc_infer`,
+    `tc_check_decls`) and the literal-evidence check (`check_literals`), both subsumed.
+  - **Programs that compiled and are now refused in this tree, fixed in the same change**:
+    `tools/lsp_server.rail` called its own parameter `json_str` (a string);
+    `tools/test/ftell_read_smoke.rail` read `read_file_bytes`' string as an array and had died
+    by signal since 2026-11-18; `asm_ranges_bad`, `tools/verify/neon_enc.rail` and
+    `tools/v5/asm_gate.rail` passed the assembler `[]` for its label table;
+    `tools/v5/elf_asm.rail` kept labels as a flat list of names and numbers (now pairs, output
+    byte-identical on a sample). Eleven suite tests that relied on a clash say `dyn` now
+    (t90, t195, t221, t224, t243, t310) or expect the gate's message (t227, t295, t297, t320,
+    t321).
+  - **The standard library is typed throughout: no `dyn` in `stdlib/`** (2026-12-06). It built
+    60 records in arrays of mixed types. They are tuples now (`stdlib/tuple.rail`, new, has
+    `tN_K` for field K of an N-tuple), and four records that are written in place are
+    single-typed arrays behind accessors: the Ed25519 point (its flag is a one-cell array),
+    the ServerHello scan, the chunked-body state and the HTTPS session (`hs_valid`, `hs_fd`,
+    `hs_err`, `hs_host` as before). A JSON value is the declared type `Json` (`JObj`,
+    `JArr`, `JStr`, `JNum`, `JBool`, `JNull`) with `json_kind`, `json_pairs`, `json_bool` and
+    `json_num_text` added; `json_get` answers `JNull` for a value that is not an object.
+    `ht_get` is for tables of strings and `ht_get_or ht key default` reads any table.
+    `parallel_shell` returns `(exit_code, stdout)` pairs. Checked beyond the suite: a live
+    TLS 1.3 request and a two-request session against a public host return the same
+    statuses and sizes as master's stack; `tools/attest/verify_selftest.sh` 63 of 63;
+    `tools/verify/check.sh` passes its attestation and known-answer sections.
+    **This changes what stdlib functions return**: a caller that read a result with
+    `arr_get r 0` reads it with `t2_0 r` or `let (a, b) = r`, and a caller that took a JSON
+    value apart as a list uses the accessors. The compiler says where, by line and column.
+
+- **The ML-DSA signature is added to the witness block, not a new format** (2026-12-05). The
+  version 2 block of the entries below is withdrawn before any release used it. Reason, measured
+  by reading every consumer: one script on the witness feeds the fleet status, the frames, the
+  reports and the releases, and the public verifiers (two browser pages, the proof tray, the
+  site's `verify.sh`, the receipts SDK) rebuild "attest|v1|..." and have no ML-DSA, so a version
+  2 block would have read as a bad signature on live data in each. Now the witness signs the
+  same "attest|v1|..." message with both keys and the block gains `pq_alg`, `pq_sig` and
+  `pq_pk_fp`; a verifier that knows only Ed25519 passes it unchanged. `verify.rail` and
+  `verify.sh` require both signatures when either field is present, and refuse a `version` that
+  is not 1. The price, stated: with the three fields removed the block passes as Ed25519 alone.
+  `RAIL_ATTEST_REQUIRE_PQ=1` refuses any block without the second signature (exit 7), which is
+  how the price is closed once producers sign both. `sign_attestation_v2.sh` is renamed
+  `sign_attestation_pq.sh`. `verify_selftest.sh`: 63 checks, among them the stripped block
+  passing by default and refused under the switch, in both verifiers. Three planted defects
+  each fail it (the Rail verifier skipping ML-DSA, the shell ignoring the switch, the shell
+  judging only `pq_sig`).
+- **Review pass on attestation version 2: the two verifiers judge alike** (2026-12-04). An
+  independent read before the PR found no way to pass on one signature, and these. `verify.sh`
+  never compared `pq_alg` with the pinned key and printed the attestation's own label; it now
+  takes the level from the key, refuses a mismatch (exit 6) and prints the key's computed
+  fingerprint, as `verify.rail` does. `verify.rail` died on an empty or short `sig` (array index
+  out of bounds); it now answers BAD, exit 6. Both refuse a duplicated key, a `version` that is
+  not the integer 1 or 2, and a `pulse_id` or `witnessed_at` that is not an integer, where
+  before they disagreed (2.9, "2", 1.0, first key against last). `verify.sh` reads the
+  attestation once, into a private `mktemp -d` removed on exit, in place of fixed `/tmp` names
+  and attestation paths spliced into python source. `sign_attestation_v2.sh` refuses a pulse id
+  with a leading zero, a digest that is not 64 hex characters and a witness name outside
+  `[A-Za-z0-9._-]`, each of which printed a block no verifier read as signed.
+  `verify_selftest.sh` grows from 29 to 61 checks, every variant through both verifiers with
+  exact exit codes. `mldsa_kat` grows to 57 cases (a z exactly on its limit, per level) plus the
+  hint section read on its own, the 255-byte context limit and wrong lengths on every valid
+  case. Planted defects that passed before and fail now: `>=` to `>` on the z limit, a hint
+  count above omega, a hint count running backwards, the context limit, the signature length.
+  One guard stays unreachable by test: with the public-key length check removed no input
+  changes its verdict, because a wrong length already changes the key hash and the last
+  coefficient. Known difference left: a key spelled with a JSON escape (`pq\u005fsig`) is read
+  by `verify.sh` and not by `verify.rail`, which refuses the block.
+- **`tools/verify/check.sh` step 9: the post-quantum known answers** (2026-12-04). The umbrella
+  runs `keccak_kat`, `mldsa_kat` and `mldsa_sign_kat` and passes each only on exit 0 and a last
+  line of PASS. `check_selftest.sh` gains controls D and E: a known-answer test that prints PASS
+  then dies, and one that exits 0 without PASS, each fail the umbrella. Measured: 11 passed,
+  0 failed, suite 323/323, seed reproducible.
+- **Attestation witness format version 2: Ed25519 plus ML-DSA, both required** (2026-12-04).
+  `tools/attest/pq_sign.rail` is the witness's post-quantum signer in pure Rail (its PEM, key
+  fingerprint and signatures are accepted by or equal to OpenSSL 4.1.1's at all three levels);
+  `tools/attest/sign_attestation_v2.sh` signs "attest|v2|..." with both keys and prints nothing
+  if either fails. `tools/attest/verify.rail` and `verify.sh` take a fourth argument, the pinned
+  ML-DSA public key, read the level from that key and never from the attestation, and require
+  both signatures for version 2. Version 1 still verifies; `RAIL_ATTEST_REQUIRE_PQ=1` refuses it
+  (exit 7). `verify_selftest.sh` grows from 12 to 29 checks: a version 2 attestation built end
+  to end with throwaway keys, and ten broken variants (either signature changed, the ML-DSA one
+  removed, the block cut down to version 1, another key, another level, a missing or wrong
+  pubkey). Three planted verifier defects each fail it. Nothing signs version 2 yet: no ML-DSA
+  witness key exists and the Pi's signer is unchanged.
+- **`stdlib/mldsa.rail`: ML-DSA key generation and signing (FIPS 204), levels 44, 65 and 87**
+  (2026-12-04). The private key is the 32-byte seed; `mldsa_keygen` expands it, `mldsa_sign`,
+  `mldsa_sign_internal` and `mldsa_sign_mu` sign, deterministic or hedged by the caller's 32
+  random bytes. `tools/verify/mldsa_sign_kat.rail` holds it to 36 cases: 9 NIST ACVP keyGen
+  vectors (all 75 pass; the file keeps 9) and 27 signatures that must equal OpenSSL 4.1.1's byte
+  for byte from the same seed, each then verified. Planted defects that each fail it: the z limit
+  loosened, the r0 check skipped, the hint count unchecked, rnd ignored, the eta sampling, the
+  Power2Round edge, the kappa step. Not exercised: the retry for c*t0 past gamma2 (not reached in
+  18,954 searched messages). Not constant time. Measured on an M4 Pro: 50 signatures plus one
+  key generation in 0.85 s at level 65 and 1.36 s at level 87.
+- **`stdlib/mldsa.rail`: ML-DSA signature verification (FIPS 204) at all three levels, 44, 65 and
+  87** (2026-12-04). `mldsa_verify` is the external interface (message plus a context string),
+  `mldsa_verify_internal` and `mldsa_verify_mu` the internal ones. One code path over a table of
+  parameters; arithmetic mod 8380417 in plain 63-bit ints. `tools/verify/mldsa_kat.rail` holds it
+  to 54 cases in `mldsa_kat.vectors` (NIST ACVP, OpenSSL 4.1.1, and crafted signatures whose one
+  defect is a z past its limit or a malformed hint list), flips a bit in the body, key and
+  signature of every valid case, and checks the hint rounding at 60 edge values. All 135 pure
+  ML-DSA cases of the NIST file pass too (the file keeps 36 to stay under 1 MB). Planted defects
+  that each fail it: the z limit dropped or loosened by 20, hint order unchecked, a repeated hint
+  allowed, the hint tail unchecked, a wrong root of unity, both rounding edges, the context
+  length. Measured: the 54 cases and their mutants in 3.6 s wall including the compile. Signing
+  is not in yet.
+- **`stdlib/keccak.rail`: Keccak-f[1600], SHAKE128 and SHAKE256 (FIPS 202)** (2026-12-04), the first
+  piece of a pure-Rail ML-DSA (FIPS 204) for post-quantum attestation signatures. 64-bit lanes as
+  two 32-bit halves; one int array carries the sponge, absorbed and squeezed in any number of calls.
+  `tools/verify/keccak_kat.rail` holds it to 19 known answers (CPython hashlib) around the rate
+  boundaries and across split absorbs and squeezes; a planted wrong rho count fails all 19.
+  Measured: 1 MB through SHAKE256 in 0.85 s wall including the compile, digest equal to hashlib's.
+
+### Removed
+- **Eight unreferenced v5 prototype programs** (2026-11-27, `docs/entropy/PROGRESS.md` round 1):
+  `tools/v5/{audit_1page_sign,audit_npage_sign,rail_emit_arith,rail_emit_exit,compile_macho,asm_to_macho,ffi_sqlite_demo,compile_elf}.rail`.
+  Each was a standalone `main` that nothing imported, ran or named outside comments; the in-process
+  linker (`link_lib.rail`, one link path since Tier 3 step 6) replaced them, and `dyld_macho.rail`
+  stays as the reference `link_lib.rail` cites. The assembler gates and `.s` fixtures stay (SHIMS.md
+  says never). Measured after: 323/323, seed fixed point byte-identical, `check.sh` 8 passed 0 failed.
+  Recoverable from git history.
+
+### Fixed
+- **Three float arguments that are not statically float reach the callee whole**
+  (2026-12-05, t363). `norm_float_reg` saved x0 in x3 and let `_rail_fval` overwrite x2, so
+  converting one argument destroyed the third or fourth: `fma32 3 3 3` was 10, and a foreign
+  float function of three arguments given ints read a wrong one. x0 and x2 now wait in x16 and
+  x17. The x86-64 backend converts each argument in its own register and never had the defect;
+  `tools/fuzz/known/x86_float_args_three_ints.rail` holds it to that on an x86-64 host. Found by asking what the gate's "an int is accepted where a float is expected" costs at
+  run time.
+- **`\\x -> ..` is a parse error** (2026-12-05, t362). A second backslash where a lambda's
+  parameter belongs sent `plam` into itself without consuming a token until the stack ran
+  out; `tools/fleet/poll_nodes.rail` had never compiled for that reason.
+- **A refused program fails its suite test instead of ending the suite** (2026-12-05).
+  `run_test` linked the empty assembly of a refused program and the runner died by signal.
+- **Two stdlib names were defined in two modules** (2026-11-27, round 4). `json.rail` carried its own
+  copy of `drop` (identical to `list.rail`'s) and now imports `list.rail`; `tokenizer.rail`'s
+  `contains_char cs c` (a list scan, the opposite argument order and meaning to `string.rail`'s
+  `contains_char c s`) is `tok_has_char`, its only caller being the legacy vocab loop.
+  `stdlib_alone.rail` now fails any top-level name defined in more than one stdlib module (a
+  `foreign` declaration may repeat); seen failing on a planted `drop` in `bytes.rail`, then reverted.
+  `docs/site/stdlib.md` regenerated.
+- **`file_exists`, `is_readable` and `is_writable` read a path cut out of a longer string as missing**
+  (2026-11-27). `access` reads a C string and `str_sub` does not NUL-terminate; `stat.rail` now
+  passes a copy. Found when `tour_check` moved to the stdlib `file_exists` and printed 91 false
+  "path does not exist" findings; with the fix it prints PASS.
+
+### Changed
+- **`docs/ARCHITECTURE.md`: the layers, each layer's public interface and where a change goes**
+  (2026-11-27, round 6), every rule tied to the gate that holds it. `stdlib_alone.rail`'s layering
+  check now also fails a `tools/v5` file that imports anything but stdlib or `tools/v5` (seen failing on
+  a planted `import "tools/verify/lib.rail"` in `arm64.rail`, then reverted).
+- **`stdlib_alone.rail` fails an import cycle** (round 6): `tsort` over every stdlib, `tools/v5` and
+  compiler import edge, run before any module is compiled because the compiler does not terminate on a
+  cycle (a planted `list` to `string` to `list` loop hung the first version of this gate for ten
+  minutes; the reordered gate prints the cycle and exits). Seen failing, then reverted.
+- **`sha256_hex_file` is defined once, in `stdlib/sha256.rail`** (2026-11-27, round 5). `tools/attest/attest.rail`
+  and `tools/attest/verify.rail` each carried the same 19 lines; both now import it. The verifier already
+  imported `sha256.rail`, so its trusted base is unchanged. The seed was rebuilt (1 more rebuild:
+  `sha256.rail` is in the compiler's import tree), gen1 == gen2, `docs/STATUS.md` regenerated; `check.sh`
+  section 5 (the verifier on the signed release) and section 6 (its negative controls) pass.
+- **The verify programs share one copy of their string helpers** (2026-11-27, round 3):
+  `tools/verify/lib.rail` holds `trim`, `rstrip_nl`, `drop_nl` and `nonempty`, and
+  `examples_check`, `stdlib_alone`, `tour_check` and `gen_status` import it. `starts_with` and
+  `file_exists` come from `stdlib/string.rail` and `stdlib/stat.rail`, not local copies.
+  `tour_check` keeps its own `rstrip_nl`: it takes a list of characters, a different function.
+- **`docs/STATUS.md` has a generated Runtime environment section** (round 3): the names come from
+  `runtime/arm64/data.s`, so the list of variables every program reads has one source and the drift
+  gate covers it.
+- **`codebuf.rail` moves from `tools/v5` to `stdlib`, where its importer already was** (2026-11-27,
+  `docs/entropy/PROGRESS.md` round 2). `stdlib/macho.rail` imported `tools/v5/codebuf.rail`, a stdlib
+  module depending on a tool; `asm.rail` and `link_lib.rail` used `cb_emit` and `cb_read` only through
+  that chain and now import it themselves. `make_codebuf`, `cb_size` and `cb_patch` had no caller and
+  are gone. Stdlib is 62 modules (`stdlib_alone.rail` PASS). The seed was rebuilt: 1,156,824 bytes,
+  gen1 == gen2, `docs/STATUS.md` regenerated.
+- **`stdlib_alone.rail` also refuses a stdlib module that imports from `tools/`** (2026-11-27). The
+  layering rule behind the `codebuf` move now fails CI the way a module that does not compile alone
+  does. Seen failing on a planted `import "tools/v5/arm64.rail"` in `stdlib/codebuf.rail`, then reverted.
+- **The float comparisons `<=.` and `>=.` are lexed and compiled** (2026-11-24, t336). `a <=. 0.25`
+  was read as `<=` then an unexpected `.`, so rail-lab's lowbit `l11` (Inkling) did not build on
+  master. Both go through `fcmp` like `<.` and `>.`; `op_base` maps them to `<=` and `>=`.
+- **A dotted op is typed as float** (t337). `d >. 0.5` after `let d = m -. (int_to_float f)` drew
+  a false `WARNING [typecheck]: comparison '>' on mismatched types 'int' and 'float'`; a dotted
+  op converts both sides, so its result is float and a comparison through it never mismatches.
+- **A declaration-level parse error inside an imported file names that file and its own line**
+  (t339): `top.rail:1:18: error: in import sub.rail:2:1: expected decl ...`, anchored at the
+  `import` line; nested imports chain. Before, the imported file's token count was read against
+  the importing file's positions (`l11/test_dot_ink.rail:1:107` for an error in `l11/moe_ink.rail`).
+  An error inside a function body of an imported file still prints at a position in the
+  importing file (issue filed).
+- **The assembler encodes the vector forms lowbit's batched 4-bit and attention kernels use**
+  (t281, from the `lowbit/scalar-fp-forms` branch of 2026-11-08, reconciled onto master
+  2026-11-24): `ldp`/`stp` q, `str q` (scaled, unscaled and post-index), `fadd`/`fmul`/`fdiv .2d`,
+  `dup`, `umov`, `addp`, `sxtl`/`sxtl2`, `scvtf .2d`, `ld2`, `trn1`/`trn2 .2d`, `vN.d[1]`.
+  `tools/verify/neon_enc.cases` grows to 5,067 lines held to Apple clang, now including
+  `lsr`/`lsl`/`asr wD, wN, #n` and the unscaled q forms: the branch had encoded the 32-bit
+  `lsr w14, w14, #1` as `0x5341fdce` (SIGILL; clang `0x53017dce`) and `str q2, [x3, #-32]` as a
+  negative garbage word; master's encodings are kept, and `asm_enc_q_mem` keeps master's
+  immediate range checks (`asm_imm9_ok`, `asm_scaled_ok`) on the new store forms.
+- **A user function named after a float builtin stays refused at compile** (t338 pins it; the
+  lowbit branch let `fabs x = ...` through to a linker with no encoding for `fabs d0, d0`).
+
 - **An error nobody looked at ends the program with exit 1** (2026-11-19, worklist C3). `error
   "boom"` outside `try` is still a value and the next line still runs, but when `main` returns
   with an error that no `is_error`, `err_msg` or `try` settled, the runtime prints `rail:

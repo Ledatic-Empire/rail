@@ -1,4 +1,16 @@
 // rt_fiber: see runtime/arm64/README.md for how this file becomes the compiler's runtime.
+// _rail_spawn: a fiber record and a 64 KB stack, both from _rail_alloc. The record is a tuple
+// (tag 3) of three words, the stack top, the closure and the result, so the collector marks the
+// closure and the result through it as long as the record is reachable (2026-12-17, t522). Until
+// then the record was not an object (its first word was a state, 0, which nothing read): a
+// closure the program held nowhere else, `spawn (\x -> total xs 0)` returned from a function, was
+// swept before fiber_await ran it (RAIL_GC_STRESS poisoned it: exit 139). The stack top lies at a
+// block end, never a block start, so the mark passes it by. The tag and all three words are
+// written before the stack's allocation can collect. The stack is not an object and gets the
+// first word 0 at once: the collector takes a block whose first word reads 1 to 9 for an object,
+// and a block bumped after arena_reset holds whatever lay there. Until 2026-12-11 the stack's
+// first word (its deepest slot, untouched) was not written: a stale tag there, and the sweep
+// freed the stack under the running fiber (exit 139, t429).
 //@ let rspawn
 _rail_spawn:
     stp x29, x30, [sp, #-32]!
@@ -7,12 +19,15 @@ _rail_spawn:
     mov x0, #32
     bl _rail_alloc
     str x0, [x29, #24]
-    str xzr, [x0]
+    mov x1, #3
+    str x1, [x0]
+    str xzr, [x0, #8]
     ldr x1, [x29, #16]
     str x1, [x0, #16]
     str xzr, [x0, #24]
     movz x0, #1, lsl #16
     bl _rail_alloc
+    str xzr, [x0]
     add x0, x0, #16, lsl #12
     and x0, x0, #-16
     ldr x1, [x29, #24]
@@ -43,8 +58,6 @@ _rail_await:
     mov x0, #1
     blr x16
     str x0, [x20, #24]
-    mov x1, #2
-    str x1, [x20]
     mov sp, x19
     ldp x19, x20, [x29, #16]
     ldp x21, x22, [x29, #32]
