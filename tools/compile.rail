@@ -9288,7 +9288,14 @@ run_tests _ =
   let t491 = driver_pin_narrow_path sd
   let t492 = driver_nul_source sd
   let t493 = driver_repl_load_missing sd
-  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0) + (if t492 then 1 else 0) + (if t493 then 1 else 0)
+  -- t494: a closure that only a fiber holds lives until fiber_await runs it (2026-12-17): spawn's
+  -- record is a tuple the collector traces. Until then the record was not an object, the closure
+  -- (returned by spawn from a function that held the list) was swept under RAIL_GC_STRESS=50 and
+  -- the await died with exit 139; the control holds the same list in a local across the same churn
+  let t494a = run_env "gc_closure_held_only_by_a_fiber" "RAIL_GC_STRESS=50" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons i acc)\nchurn i n = if i >= n then 0 else\n  let _ = mk 0 50 []\n  churn (i + 1) n\ntotal xs acc = if xs == [] then acc else total (tail xs) (acc + head xs)\nmk_fiber _ =\n  let xs = mk 0 1000 []\n  spawn (\\x -> total xs 0)\nmain =\n  let f = mk_fiber 0\n  let _ = churn 0 2000\n  let _ = print (show (fiber_await f))\n  0\n" "499500\nrc=0"
+  let t494b = run_env "gc_closure_held_only_by_a_fiber_control" "RAIL_GC_STRESS=50" "mk i n acc = if i >= n then acc else mk (i + 1) n (cons i acc)\nchurn i n = if i >= n then 0 else\n  let _ = mk 0 50 []\n  churn (i + 1) n\ntotal xs acc = if xs == [] then acc else total (tail xs) (acc + head xs)\nmain =\n  let xs = mk 0 1000 []\n  let _ = churn 0 2000\n  let _ = print (show (total xs 0))\n  0\n" "499500\nrc=0"
+  let t494 = t494a && t494b
+  let s_move = (if t487 then 1 else 0) + (if t488 then 1 else 0) + (if t489 then 1 else 0) + (if t490 then 1 else 0) + (if t491 then 1 else 0) + (if t492 then 1 else 0) + (if t493 then 1 else 0) + (if t494 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -9297,7 +9304,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/476 tests passed"]
+  let summary = cat [show total, "/477 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
