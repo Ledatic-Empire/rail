@@ -565,6 +565,92 @@ import "stdlib/math.rail"
 
 The imported file is tokenized, parsed, and its declarations are spliced into the current compilation. Functions whose names start with `_` are considered private and are not exported.
 
+Each file is a module, and a function belongs to the file that defines it (since 2026-12-13):
+
+- A file defines a function name once. Two different definitions in one file are a compile
+  error that names both lines; the same definition written twice is one.
+- A name used in a file means that file's own definition, if it has one. If it has none, the
+  name means the definition in the files it imports, directly or through their imports, when
+  exactly one of them defines it. When two of them do, the use is a compile error that names
+  both files: define your own, or import only one of them. When the file imports none of the
+  files that define it and two files elsewhere in the program do, the use is an error too:
+  define your own, or import the one you mean. Such an error is said once per function, at the
+  expression the use sits in: its line and column are where the innermost expression that
+  carries a position starts (as for a type error), so `map helper [1, 2]` is reported at `map`,
+  `1 + helper x` at the `1`, and a use on a continuation line at the line its expression starts.
+  It is the first such use in the function, but for a pipe: with the name on both sides of a
+  `|>`, the place said is the one on the right (a known defect).
+- A name defined once in the whole program is seen from every file, as before, the files that
+  do not import the one defining it included.
+
+So a program may define `hex_digit` while `stdlib/bytes.rail` defines its own: the program's
+calls reach the program's, and the library's callers (`hex_to_bytes`, and through it
+`sha256_hex`) reach the library's. Two libraries may each keep a helper of one name. One file
+imported under two spellings (`lib.rail`, `./lib.rail`) is one module.
+
+What stays one space for the whole program: types and constructors (a constructor two files
+define differently is a compile error that names both), builtin names (refused as top-level
+names), foreign functions (a C symbol keeps its name; a function another file defines under the
+same name is that file's own) and the `main` of the file you compile (an imported file's `main`
+is that file's own). Some names need one definition where code the compiler generates refers to
+them by their spelling, and only where that code is generated; two definitions there are a
+compile error that names both files. A function marked `#grad` (its derivative is named after
+it). In a program that has an authenticated type and defines `sha256_hex` (the programs for
+which provers and verifiers are made): a function one of whose definitions has the traversal
+shape, a body that is `match unauth <parameter>` (its prover and verifier are named after it,
+`<name>__prove` and `<name>__verify`), and `sha256_hex`, `unauth` and `auth_make`. In a program
+with a `#grad` mark: the `float_arr_map`, `float_arr_map2`, `float_arr_sum`, `float_dot`,
+`float_mat_vec`, `float_mat_vec_t` and `float_outer` that `#grad` uses. In any other program
+these are names like any other: a program may define its own `sha256_hex` beside
+`stdlib/sha256.rail`'s, or its own `float_dot` beside `stdlib/float_arr.rail`'s, and each file's
+calls reach its own. There is no `export` list yet: everything a file defines is visible to the
+files that import it.
+
+### Known defects: two exceptions to the module rule
+
+Each gives a wrong answer with no message. Both were there before function names belonged to
+their file (the compiler of stage 1 prints the same), and whether the two features are rebuilt
+or removed is not decided.
+
+1. **`import ... as M`**: the library's calls inside its own bodies are not prefixed, so they
+   reach the importing program's unprefixed function of that name. With `ql.rail`
+
+   ```rail
+   helper x = x + 1
+   pub x = helper x
+   ```
+
+   this program prints `500` (the program's `helper`), where `import "ql.rail"` and `pub 5`
+   print `6`:
+
+   ```rail
+   import "ql.rail" as M
+   helper x = x * 100
+   main =
+     let _ = print (show (M_pub 5))
+     0
+   ```
+
+2. **A `_` name is dropped from its own file**: a function whose name starts with `_` is removed
+   from the library itself, not only from what its importers see, so the library's calls reach
+   the importing program's function of that name, or nothing. With `up.rail`
+
+   ```rail
+   _p x = 5
+   pub x = _p x
+   ```
+
+   this program prints `7` (the program's `_p`), where a library function named `p` gives `5`;
+   without the program's `_p` it is refused (`'_p' is not defined`):
+
+   ```rail
+   import "up.rail"
+   _p x = 7
+   main =
+     let _ = print (show (pub 1))
+     0
+   ```
+
 ### Qualified Imports
 
 Use `as` to prefix all imported names:
@@ -608,6 +694,11 @@ arrive untagged as the FFI passes them (ints as machine integers, strings as poi
 bytes); the result is retagged by the declared return kind. A file no directory has is a compile
 error naming the path. A string starting with `-` (`link "-lsqlite3"`) is still parsed and not
 acted upon, and the x86-64 backend ignores every link declaration.
+
+A linked file must not name the label of a Rail function (`b _helper`). A function two files
+define is given an internal spelling (`helper.mod1`), so there may be no `_helper`, and a label
+the file uses that nothing defines is not refused at link: the program links and dies at load
+(`dyld: Symbol not found: _helper`), with or without module names.
 
 ## Foreign Function Interface (FFI)
 
@@ -789,6 +880,8 @@ let result = map double (map triple [1, 2, 3])
 
 5. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
 
-6. **No module system**: `import` is textual inclusion, and top-level names are one flat space.
-   A name defined twice with different bodies (by the program and an import, or by two imports)
-   is a compile error that names both files; two identical definitions are one.
+6. **Modules for function names only, and no `export`**: a file is a module for its functions
+   (Import System, above), but everything a file defines is visible to every file that imports
+   it, and types and constructors are one space for the whole program: a constructor or type
+   two files define differently is a compile error that names both; two identical definitions
+   are one.

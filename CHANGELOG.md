@@ -4,9 +4,447 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Changed
+- **A file is a module for its function names** (2026-12-13; approach 1a of
+  `docs/NAMESPACES_DESIGN.md`, built in two stages and four rounds of fixes, one after each of
+  four reviews, section 8 there). Tests t491 to t518, 501/501; t270, t470, t471 and t473 changed
+  with them. A
+  program may define a function an import also defines, and two imports may each keep a helper
+  of one name: with `import "stdlib/sha256.rail"` and the program's own `hex_digit c = 7`,
+  `sha256_hex "abc"` prints `ba7816bf...` and the program's `hex_digit 48` prints 7, whether the
+  definition is above the import line or below it; two imports whose `helper` differs print 6
+  and 50. From 2026-12-11 each was refused (`dup_defs`); before that the later definition
+  replaced the other everywhere (the digest `a74bc638...`; 50 and 50).
+  - **The rules** (`docs/language-reference.md`, Import System). A use means its own file's
+    definition, else the one the files it imports (directly or through theirs) bring when
+    exactly one does. A use two of them could mean is refused, once per function, at the
+    expression it sits in (the start of the innermost expression that carries a position, as
+    for a type error: `map helper [1, 2]` is reported at `map`, t513): `<file>:<line>:<col>:
+    error: 'helper' could be the one in <a> or the one in <b>: this file's imports bring in both
+    and it defines neither; define your own 'helper' here, or import only one of them`; and one
+    in a file that imports neither of two definitions: `<file>:<line>:<col>: error: 'helper' is
+    defined in <a> and in <b>, and this file imports neither; define your own 'helper' here, or
+    import the one you mean`. A name with one definition is seen from every file, as before. A
+    file defines a name once (the guard's message, unchanged, t483, said once even when the file
+    is reached under two spellings, t503). One file under two spellings is one module (its
+    device and inode). One text in two files is one definition, unless its body uses a name that
+    needs a file's view: then each file keeps its own copy. Never renamed: the compiled file's
+    `main` (an import's `main` is its own), foreign names (a function another file defines
+    under one is that file's own), locals (a parameter, a `let`, a tuple `let`, a lambda's
+    parameter and a match arm's name shadow a renamed name exactly where code generation lets
+    them, t497, t514), builtin names (still refused at top level, t292). Refused with the files
+    named, because code the compiler generates refers to the name by its spelling, and only
+    where that code is generated (the generators' own gates, `auth_gen_on` and `grad_gen_on`,
+    which the resolver calls too, t516): a `#grad` target two files define (`error: 'f' is
+    marked #grad in <file> and is also defined in <b>; a derivative is named after its function
+    ('f__grad'), so the name needs one definition: rename one of them`); in a program that has
+    an authenticated type and defines `sha256_hex` (the programs provers and verifiers are made
+    for), a function two files define, one of whose definitions has the traversal shape
+    `match unauth <param>` (`error: 'fetch' is defined in <a> and in <b>, and one of them walks
+    an authenticated type; its prover and verifier are named after it ('fetch__prove',
+    'fetch__verify'), so the name needs one definition: rename one of them`, t502), and
+    `sha256_hex`, `unauth` and `auth_make`; in a program with a `#grad` mark, `float_arr_map`,
+    `float_arr_map2`, `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and
+    `float_outer` (`error: '<n>' is defined in <a> and in <b>; code the compiler generates for
+    authenticated types refers to '<n>' by name, so it needs one definition: rename one of them`
+    for the first three, and `... generates for #grad refers to ...` for the seven, each of the
+    ten t509); such a refusal ends `N error(s) found`.
+    Unchanged: types and constructors (the guard's rule, t472, t484), `import ... as M` (t60,
+    t72) and the `_` rule (t60's library has a `_private`; no test reads it), both known
+    defects (Not claimed, below), the runtime-label refusal (t481), import cycles.
+  - **How.** Stage 1 (`08a5e1f`) put one resolver, `mod_resolve`, before every pass at every
+    entry point and gave it the import lines (`DImport`) and the merge's copies (`DCopy`), with
+    no change in behaviour. Stage 2 renames only on a clash: the definitions of a name two files
+    define differently become `<name>.mod<K>` (K the file's place in the order of first
+    declaration, t507), and each body's references are rewritten to the definition they mean
+    (`mod_rw`: one arm per syntax-tree constructor and none for the rest; the code generator's
+    scope). Whether a body uses such a name (the one-text rule) is asked of the same walk, in a
+    view where each such name is a use it records (`mod_body_uses`): one walk, one scope rule. A
+    program in which no name has two different definitions takes the walk the guard took and
+    nothing more: no shell call, the same list; any other goes to the slow path, whose
+    `mod_defs` is the one judge of a file's own duplicates (since the third review). Messages
+    print the source spelling (`demangle`, `tools/v5/demangle.rail`, which `tools/ast.rail`
+    imports; it takes out every `.mod<digits>`, so a name derived from a renamed function,
+    `g.mod0__grad`, prints
+    `g__grad`): the type gate's "in <fn>" and call text, `rail types` and `infer`, arity,
+    pattern and argument-count errors, did-you-mean (which can now suggest such a name), the
+    frame note, the linker's duplicate report, the x86 undefined report, the `#grad` refusal's
+    callee, the undefined-name error, the link refusal's list, and the symbols GNU ld quotes on
+    the Linux path (`ld_demangle`). One message prints the internal spelling on purpose: a
+    linked file that defines a renamed function's label is told the label it defines and whose
+    it is (t512).
+  - **The review.** Two reviewers worked on `23c52e2`: one tried to make the resolver give a
+    wrong answer (860 generated import graphs against an oracle written from the rules, no
+    mismatch; no crash, no hang), one looked for what the tests and documents miss (14 mutants
+    of the resolver, 13 of which the suite let through, two with a silent wrong answer). The
+    fixes came in one round, tests first: t500 to t505, the new texts of t493 and t498, and t509
+    and t513 (which carry the new texts) failed on the compiler before the fixes, each for its
+    finding (487 of 497). What was found, and what was done:
+    - `mod_uses` was a second copy of `mod_rw`'s scope walk, and a mutant that made the two disagree
+      (an application's argument not read) gave a silent wrong answer: deleted, and
+      `mod_body_uses` asks `mod_rw_body` itself (t514). It costs a copy of each body it asks
+      about, on the slow path only: a program that imports the TLS stack and clashes compiles in
+      3.67 s, against 3.66 s before the round (mean of 3 each, alternating), to the same assembly.
+    - Dead code, removed: `mod_rename`'s exemption of foreign names (`mod_out_decl` writes a
+      spelling into a function only, so it changed nothing; the reviewer's mutant of it built
+      the same bytes), `mod_res`'s arm for a name with one class, and the same test in
+      `mod_gen_check`, `mod_grad_one` and `mod_cls_without`: every name that needs a file's view
+      has two classes or more (two texts give two, and one text joins only when its body uses
+      such a name, which gives each of its files a class of its own; a foreign text never uses
+      a name).
+    - The `#grad` refusal named its callee `sq.mod0`, and the derivative helper of a renamed
+      function printed as `g.mod0__grad` (`demangle` took off only a final `.mod<digits>`) in the
+      undefined-name error, its did-you-mean, the link refusal and the Linux linker's lines
+      (t500, t501, which also holds `demangle` to nine spellings).
+    - A function two files define, one of them an authenticated traversal, was refused with an
+      untrue `'fetch__prove' is not defined`: now refused by name (t502; the same program with
+      the import's function renamed by hand prints `charlie 3`).
+    - A name a file defines twice was said twice on the slow path when the file is reached under
+      two spellings, the second time with an untrue clause about imported names: `mod_defs` says
+      a second text of a file once (t503, which also holds the case where the merge's copy is
+      the only carrier of the second text, in both import orders).
+    - A match's scrutinee, which the parser copies into each variable arm, was reported twice,
+      once at the `match` keyword: a name that cannot be resolved is said once per function, at
+      its first place (t504; two names in one body are still two errors).
+    - A function named like a constructor kept the collision and lost the resolver's messages
+      for its body: both are said and counted (t505).
+    - Wording: "this file imports both" was untrue when one definition arrives through the
+      other; "import the one you mean" alone could point at the compiled file, and that import
+      is a cycle; two of the ten generated-code names are recognized, not called (t493, t498,
+      t509).
+    - Position: an error is at the start of the expression the use sits in, not at the name
+      (the parser gives a position to an expression, not to a name inside one): documented and
+      pinned (t513); the parser is not changed.
+    - Gaps the suite let through, each now a test that fails on the reviewer's mutant: reach
+      through an import's import (t506), K in order of first appearance (t507: the labels are in
+      the assembly and a Linux binary's symbol table, so they must not move by accident), an
+      identical copy on the slow path (t508), each generated-code name (t509), the type gate's
+      call text and the wide-parameter error (t510), the count line of a slow-path program whose
+      only error is the guard's (t511), the linker's branch for a renamed label (t512), and every
+      place and binder of the walk (t514, one table: 17 places, 15 binders, 17 one-text splits).
+    - Documents: `docs/site/quickstart.md` said 473/473 (`tools/verify/tour_check.rail` now reads
+      it); CLAUDE.md said only a name two files define differently is renamed (one text that
+      uses such a name is too) and left two names out of the list above; the comment of
+      `tools/verify/stdlib_alone.rail` gave "one flat space" as the reason for its naming rule
+      (the rule stays: types and constructors are one space, and a function two stdlib modules
+      defined would make a use from a program that imports both an error); the COMPILER_TOUR
+      sentence on `demangle` was not true.
+  - **Mutation proof** (each mutant planted in the compiler, built by the new seed, installed as
+    `rail_native`, the real suite run, then the files restored and compared byte for byte): 40
+    mutants, none survived; the count each left is in parentheses.
+    - The reviewer's twelve survivors, planted again on the new source: reach through direct
+      imports only (496, t506); K in the reverse order (496, t507); an identical copy flagged on
+      the slow path (496, t508); a let's value in its own binder's scope, a tuple let's body
+      outside its binders' scope, a guard outside its arm's binders (496 each, t514); an
+      application's argument not walked, now the one walk for both the rewrite and the question
+      (482: t492, t493, t514 and twelve more); `float_dot` left off the generated-code names (496,
+      t509); the type gate's call text and the wide-parameter error in the internal spelling (496
+      each, t510); every flag counted as a resolve error (495, t503 and t511); the linker's branch
+      for a renamed label switched off (496, t512).
+    - The walk, one mutant per arm that carries a subterm or a binder, each failing t514 at least:
+      an operator's left (492) and right (495); an application's head (478); a lambda's body (495)
+      and binder (495, t497 too); a list and a tuple (496 each); a let's value (484), body (490)
+      and binder (495); a tuple let's value and body (496 each); an if's condition and two branches
+      (496, 496, 493); a match's scrutinee (495, t504 too) and arms (496); an arm's body, guard (496
+      each) and binders (495); the position and file wrappers (476, 481); the parameters' scope
+      (495); the head and the tail of the list and of the arms walks (496 each); a variable's
+      scope test (495). A revert of each of F3 to F7 alone was not run: the new tests on the
+      compiler before the round failed one per finding (above).
+  - **The second review.** One more reviewer worked on `d50f820` (twelve findings, sixteen
+    mutants, five of which changed what a program prints or is told and passed the suite), and
+    one more defect was found beside it. The fixes came in one round, tests first: on `d50f820`
+    with the new tests, t503, t504, t515, t516 and t518 failed, each for its finding (496 of
+    501); t517 and the new cases of t501 and t502 close gaps (they pass there and fail on their
+    mutants). What was found, and what was done:
+    - The two paths judged a file's own duplicates differently: three definitions of `g` whose
+      second and third texts are equal were two errors alone and one beside an unrelated clash
+      (the first round's once-per-text rule). `mod_defs` judges each declaration of a module
+      against its first and reads a module once (the rule the follow-up below settled on; the
+      fast path's `mod_go` judged alike only a declaration that is not the merge's copy, which
+      the third review found, so `mod_defs` is now the only judge, below): t515 compiles 29
+      troubles of one file alone and beside a clash, in the program and in an import, and wants
+      the same lines; t503 holds the file reached under two spellings.
+    - A refusal for generated code was made where none is generated: a function of the
+      traversal's shape (`pick unauth t = match unauth t`) in a program with no authenticated
+      type was refused with an untrue sentence, and the ten names in any program. Each refusal
+      now asks the generator's own gate, of the program as parsed (`auth_gen_on`, `grad_gen_on`,
+      which `inject_auth_fns` and `inject_grad_fns` call): t516 runs the reviewer's three
+      programs, a program's own `sha256_hex` beside the stdlib's with no authenticated type and
+      its own `float_dot` with no `#grad` mark (each file's callers reach their own), and holds
+      the gates to read through `DCopy` and past `DImport`; t498, t502 and t509 moved with the
+      rule and keep their refusals (ten in t509, each text in full). `run`, a compile, `x86` and
+      `linux` judge a program alike.
+    - A name in an arm's guard and its body was reported at the body: the walk took the guard
+      first. t504 has a row for each form with two parts (an operator, an application, a let,
+      an if, a match, an arm). The others were in text order already but for the pipe, which
+      the parser builds as `f x` (the third review found it; not fixed, below).
+    - No test held the fixed point (mutants R12 and R16 printed `6 6 500` for `6 7 500`), the
+      two files a refusal names (R07, R08) or the did-you-mean of a derived name (R14): t517
+      (chains two and three levels down), t502's three-file cases, t501's full text.
+    - Foreign declarations that disagree were judged with the functions of their name: with
+      `foreign abs x -> int` and `foreign abs x y -> int` in two imports and the program's own
+      `abs x = 7`, the program's function was a second error, though with either import alone
+      it runs. The flat judgement compares foreign declarations only (t518: one error; with one
+      import it prints `5 7`).
+    - The once-key of a name that cannot be resolved is the name alone (one view gives a name
+      one kind; the old key, planted back, passes the suite: equivalent).
+    - Not fixed, by decision, and now in the documents (Not claimed, below, and the language
+      reference): `import ... as M` and the `_` rule, a linked file that names a Rail
+      function's label, the constructor-named function's one or two errors. "The `_` rule (t60,
+      t72)" was a wrong citation: both test `import ... as`.
+    - A follow-up, after the round (found by the round's builder and by a probe of the round):
+      a foreign declaration said twice was still judged differently by the two paths.
+      `foreign g x -> int`, `foreign g x y -> int` and the second again were two errors alone
+      and one beside a clash, and so were `g x = 2` and one foreign line twice. The round said
+      a declaration once by a key (its module, line and text), and a foreign declaration
+      carries no line, so the third was taken for the merge's copy of the second. The key is
+      gone. A module is read once: an entry that came through another spelling of the file
+      than the module's first is a second reading of the same file and is passed over, and
+      every declaration of the first reading is judged against the first, whether or not its
+      text is another file's too (`mod_go` passed such a declaration over, below). Tests
+      first: t515's rows f122 and gff failed on the round's compiler (500 of 501), and t503's
+      fourth case on the key with its copy test (a file's foreign line said twice that is also
+      another file's line: one error where the file alone gets two; 500 of 501).
+    - Mutation proof (as in the first round): 25 mutants, 24 killed and one equivalent, the
+      count each left in parentheses. The reviewer's five planted again: R07 and R08 (500,
+      t502), R12 and R16 (500, t517), R14 (500, t501). Per fix: the round's key without the
+      line (499, t503 and t515; the follow-up replaced the key, its own mutants are at the end),
+      no test of identity with the first (499, t508 and t515); the auth gate
+      without its type test, without its `sha256_hex` test (499, t141 too), either gate not
+      opening `DCopy`, the resolver's three auth names, seven float names or traversal refusal
+      ungated, the resolver given both gates on (500 each, t516); the arm's body walked before
+      its guard, and the operator's right side, the application's argument, the let's body, the
+      if's branch and the match's arms before the part the text has first (500 each, t504);
+      the flat judgement over every definition, or without the function's own flags (500 each,
+      t518); one once-key for every name (500, t504). The once-key of the first round
+      (`kind:name`), planted back, passes 501 of 501: equivalent, as above. The follow-up's
+      own four, each on the real suite with the source restored from git after: its first
+      version (the key kept, a declaration passed over only when it is a copy) with no copy
+      passed over and with every copy passed over (500 each, t503); the rule as built with a
+      second reading judged again (500, t503) and without its test of identity with the first
+      (499, t508 and t515).
+  - **The third review.** One more reviewer worked on `d4f754d` (ten findings, eight mutants):
+    no crash, no wrong answer and no wrong refusal. Seven of the eight mutants changed a message
+    or a count and passed the suite (the eighth is equivalent), and three older message defects
+    fell inside the round's claims. The fixes came in one round, tests first: on `d4f754d` with
+    the new tests, t498, t509, t515 and t518 failed, each for its finding (497 of 501; the two
+    rows of the place rule, written first and withdrawn with it, below, failed t504 there too);
+    the new cases of t502, t508 and t516 close gaps (they pass there and fail on their
+    mutants). What was found, and what was done:
+    - Two pieces of code judged "this file defines a name twice, differently", `mod_enter` on
+      the fast path and `mod_defs` on the slow one, and had disagreed four times. Two files of
+      one text, each `g x = 1` then `g x = 2`, were one error alone (the fast path never judged
+      the merge's copies) and two beside an unrelated clash. Now there is one judge: `mod_go`
+      asks only whether a declaration differs from the first of its name, from the same file
+      or another, and any difference sends the program to `mod_slow`, whose `mod_defs` alone
+      says a duplicate (two errors, each file's own). A program in which no name has two
+      different definitions still comes out as it went in: one walk, no shell call, the same
+      bytes. t515's second table holds the reviewer's twins (two imported files of one text,
+      with functions, with foreign lines, with both, and the program's own text after an
+      import of it), each alone and beside a clash, the same lines.
+    - Foreign declarations that disagree were compared only when each file's first definition
+      of the name was a foreign line: with `foreign g x -> int` in one file and `g x = 1` then
+      `foreign g x y -> int` in another, the second file's foreign line was said against its
+      function only, and with the files imported in the other order the first file's line was
+      not said at all. The flat judgement is now chosen from every foreign declaration of the
+      name (the reviewer's mutant mH as the rule). As the round first built it, to the lead's
+      ruling, a foreign line that differs from its own file's function kept that message beside
+      the flat judgement's: two errors at one line, and for one file with `g x = 1` and two
+      differing foreign lines three errors where the guard says two. The follow-up below takes
+      that back: a declaration is said once.
+    - The refusal of a generated-code name said "(for #grad and for authenticated types)",
+      though each list has its own gate: it names its generator, `code the compiler generates
+      for authenticated types refers to '<n>'` for `sha256_hex`, `unauth` and `auth_make`, and
+      `... for #grad ...` for the seven float names (t498; t509, three of one and seven of the
+      other, each in full).
+    - Gaps the suite let through, each now a test that fails on the reviewer's mutant: either
+      gate opening both lists (t516: an authenticated program with its own `float_dot` and no
+      `#grad` mark prints 42 and 18; a `#grad` program with its own `sha256_hex` and no
+      authenticated type runs, each file's callers reaching their own), the walker refusal lost
+      when both gates are open (t502, with a `#grad` mark too), an identical later definition
+      that is a merge's copy refused (t508: a file with `g x = 1` twice beside another file's
+      `g x = 1` and an unrelated clash prints 1), and three in the flat judgement (t518 above).
+    - A follow-up to the round (the lead's, on its own ruling): a declaration is said once,
+      and a file's own rule speaks first. What `mod_defs` says of a file is what it says of that
+      file alone, whatever the other files hold (so one file's refusal is the guard's, line for
+      line, but for a name that is also a constructor: the fourth review, below); the flat
+      judgement adds only the foreign declarations their own files accept, each
+      against the program's first foreign declaration. Tests first, on the round's compiler
+      (499 of 501): a row of t515 (`g x = 1` and two differing foreign lines: two errors, alone,
+      beside a clash, in the program and in an import; it said three) and t518, whose cases are
+      now: (a) the review's case, one error, the file's own; (b) a file with two differing
+      foreign lines beside a file with a third, each said once (2); (c) a file's two differing
+      foreign lines after another file's, the first against that file's and the second against
+      its own file's first; (c2) a file's foreign line written twice the same way, each against
+      the first file's; (d) the program's function above its import lines, never what a foreign
+      line clashes with; (e) one file with a function and two differing foreign lines, the
+      guard's two errors alone and beside a clash; (f) the files of (a) in the other order, two
+      errors: the file's own and the other file's line.
+    - Not built: the place rule. A name on both sides of a pipe is said at its later place
+      (`(helper z) |> (helper)` at 3:22, not 3:8: the parser builds `x |> f` as `f x`, walked `f`
+      first). The rule asked for (each name at its smallest position, the names in order of
+      position) moves t504's scrutinee case back to the `match` keyword (3:7 for 3:13): the
+      parser's copy of the scrutinee in each variable arm has no position of its own and takes
+      the match's. A further line (a match's arms inherit the scrutinee's position) gave every
+      t504 row and both pipe rows as wanted on the round's probes, without a suite run. It is
+      not built, by decision: a place taken from positions holds only while every node carries
+      its own, which the parser does not promise (the scrutinee's copies are the case found),
+      and the walk is wrong for the pipe alone. The walk and t504 are as before; the sentences
+      that said the walk takes every node in text order now name the pipe, and so does
+      `docs/language-reference.md`.
+    - Documents: the sentences that said the two paths judge alike, that `mod_defs` judges
+      "as `mod_go` does", that the walk is in text order and that the flat judgement covers
+      foreign lines wherever they sit now say what is built; `docs/NAMESPACES_DESIGN.md`
+      section 8 no longer counts commits.
+    - Not done, by decision: `import ... as M`, the `_` rule, a linked `.s` naming a Rail
+      function's label, the constructor-named function's one or two errors, `types`, `infer`
+      and `parse-check` printing none of the resolver's errors, the x86 path's count wording,
+      an import cycle. The did-you-mean that suggests the name itself (`'fetch__prove' is not
+      defined; did you mean 'fetch__prove'?`) appears only under the reviewer's mutant mG and
+      cannot be reached on the real compiler.
+    - Mutation proof (as before): 13 mutants, 12 killed and one equivalent, the count each
+      left in parentheses. The reviewer's mA (499: t518, a file's foreign line said twice, the
+      count 3; t515 too), mB, mC and the inverse of mH, the flat judgement chosen from each
+      file's first entry again (500 each, t518), mD (500, t516: both new programs refused), mF
+      (500, t508) and mG (500, t502: the program reached the link with `'fetch__prove' is not
+      defined`). mE (another spelling passed over only for a copy) passes 501 of 501:
+      equivalent, since a later reading of a file under another spelling always finds the first
+      in the merge's index, so each of its declarations is a copy (the reviewer's reasoning, not
+      proved for every import graph). Per fix: the fast path judging a file's own duplicates
+      again (`d4f754d`'s `mod_go` and `mod_enter` put back: 499, t515's twins and t518), the two
+      generator sentences swapped (499, t498 and t509), a foreign line's message against its
+      file's function dropped where the flat judgement says the line too (500, t518; that
+      line is gone with this round's follow-up). This round's follow-up, five on its own
+      commit: the flat judgement's flags kept and the file's own dropped where both speak (the
+      second round's rule: 500, t518 (a), (c) and (e)); both said (the round's first version,
+      and the reviewer's mA on the new code: 499, t518 and t515's new row and a twin); the
+      flat judgement chosen from each file's first entry (the inverse of mH: 500, t518 (f));
+      the judgement over each file's first entry only (mB: 500, t518 (c2) and (f)); a
+      declaration of any kind as the one judged against (mC: 500, t518 (d) and (f)). The second
+      round's follow-up's two that still apply: a second reading judged again (500, t503), and no test
+      of identity with the first (499, t508 and t515). The second round's six walk-order
+      mutants stand as they were (t504 is unchanged, the place rule not built).
+  - **The fourth review.** One more reviewer worked on the third round and its follow-up alone
+    (`d4f754d` to `9510412`): 4,428 generated programs (lines drawn from two functions and two
+    foreign declarations of one name, in one to three files and wrapper files, every order,
+    repeated imports, diamonds, a second spelling, with and without an unrelated clash) against
+    an oracle written from the rules and the merge, and each file with a trouble of its own
+    against the stage-1 seed's refusal of that file alone. No crash, no hang, no wrong answer
+    and no wrong acceptance; the 1,025 programs that compile give the same bytes as on
+    `d4f754d`; no program with differing foreign declarations compiles. One message defect,
+    two gaps in the tests, one older count. The fixes are the lead's, tests first (499 of 501
+    on `9510412`: t503 and t518):
+    - A file read twice under one spelling, with a file between the two readings that holds
+      one of its lines, had its duplicate said twice (79 of the 4,428, all of this shape: the
+      same import line twice, or a diamond). The merge drops a second reading declaration by
+      declaration, each against an identical one from the same file; a merge between the two
+      readings had already made a copy of the shared line on one side, and a copy was neither
+      dropped nor looked up, so it reached `mod_defs` as a second definition. It was in the
+      slow path since the second round's follow-up (which took out the key that hid it), and
+      the one judge made it the answer without a clash too. Now `import_merge` reads a file
+      once: the index holds what a copy copies, and a copy in the later list is looked up like
+      any declaration, so a second reading is dropped whole (t503 (e): the import line twice,
+      a diamond, foreign lines, and the other file before both readings, one error each).
+    - Choosing the flat judgement from every foreign declaration had also taken the name out
+      of the files' views, so a use two files' functions could mean was no longer said beside
+      their foreign lines' errors (three errors on `d4f754d`, two after the round). What a file
+      means by a name is its first definition: the kind is read from those again, "flat" only
+      when two files' first definitions are foreign declarations that differ, and the flat
+      judgement only adds its errors (t518 (g): each file's own error and the use; (h): two
+      files that begin with differing foreign lines and a use, the one error).
+    - No test held that a program with one definition of each name makes no shell call (a
+      mutant that sends every program to the slow path passed 501 of 501): t515 compiles one
+      of its rows with a `stat` that logs its calls first on PATH, none alone and some beside
+      a clash.
+    - Not fixed (older than the range, and of the constructor family below): one file with a
+      type's constructor, a function and a foreign declaration all of one name gets three
+      errors where the stage-1 seed says two.
+    - The reviewer's generator and oracle, run again by the lead: on `9510412` they report
+      the defect again (14 of 400 programs with repeated imports, 21 of 400 with wrapper
+      files); on this seed all 4,428 programs agree with the oracle, and each of the 5,176
+      files with a trouble of its own is refused as the stage-1 seed refuses that file alone.
+    - Mutation proof (as before), five on this round's commit, the count each left in
+      parentheses: the merge's index without what the copies copy (500, t503 (e), the other
+      file before both readings); a copy in the later list never dropped (500, t503 (e), the
+      other three); the kind "flat" whenever foreign declarations differ, as the third round
+      had it (500, t518 (g)); never "flat" (500, t518 (h)); and the reviewer's mutant that
+      sends every program to the slow path (500, t515's shell-call case). The reviewer's six:
+      two that blind the walk to foreign declarations fail four tests each, one that drops
+      every flag the flat judgement adds fails t518, two passed 501 of 501 on `9510412` (every
+      program sent to the slow path, and a "flat" name given the files' views: the last two
+      above are their like on this round's code), and one (the copies judged on the walk as
+      well) is equivalent, as the comment above `mod_resolve` argues.
+  - **Measured.** At the first round of fixes: a program with no clash still compiled to the
+    same bytes and text as at stage 1 (the stage-1 seed against that round's, the corpus below:
+    1,350 of 1,350 the same,
+    1,304 built by both and 46 refused by both with the same text; 62 of 62, 54 and 8); the
+    reviewer's two generated families, run again against this seed, agree with their oracle on
+    every case (400 import graphs; 460 with one text in several files, 222 of them accepted), the
+    oracle that finds 14 mismatches in the first 40 graphs against the stage-1 seed. The seed
+    before it (`23c52e2`) and this one compile one source (this one) to the same bytes in 15.50 s
+    and 15.53 s (mean of 3, alternating); the tree's self-compile went from 15.17 s to 15.65 s
+    with its source (824,710 to 850,406 characters of `tools/compile.rail`); `asm
+    stdlib/https_strict.rail` 3.49 s and 3.47 s, and a program that imports the TLS stack without
+    a clash 3.47 s and 3.46 s, each to the same assembly. At stage 2: a program with no clash
+    compiled to the same bytes and text as at stage 1, over the 225 programs of the tree in six
+    modes (`bin`, `asm`, `x86`, `types`, `parse-check`, `infer`), 1,350 of 1,350 the same (1,304
+    built by both, 46 refused by both with the same text), and over 31 out-of-tree programs
+    (`bin`, `asm`), 62 of 62 (54 and 8); it makes no shell call (a logging `stat` first on PATH:
+    none for a program importing `sha256`, two files' worth for a clash). On one source the
+    stage-1 and stage-2 seeds self-compiled to the same bytes in 15.05 s and 15.10 s (mean of 3,
+    the runs overlapping); `asm stdlib/https_strict.rail`: 3.40 s before and after. A program that
+    imports the TLS stack and clashes takes the slow path: 3.64 s against 3.43 s.
+  - **Planted defects** (stage 2; each in the compiler, built by the seed, installed as
+    `rail_native`, the real suite run, then the compiler's files and the seed were restored and
+    compared byte for byte): each test failed, and the run counted 469 to 481 of 482. t270:
+    every body read in the main file's view (bytes' `hex_to_bytes` reached the program's
+    `hex_digit`: `ff` read as 119). t470: no flag for a second different definition in one file
+    (two `hex_digit.mod0` labels, refused at link, not by the guard). t471: the guard's walk
+    never hands over (the two helpers refused as defined twice). t473: the x86 back end labels a
+    function by its source spelling (`as` refused `_hex_digit` defined twice). t491: a module's
+    own definition not preferred (`could be the one in stdlib/bytes.rail or the one in input`).
+    t492: an application's argument not rewritten (`map helper xs`: `undefined identifier(s):
+    helper`). t493: a use that cannot be resolved not reported (`'helper' is not defined` at
+    link). t494: no fixed point (`fb 5` printed 6). t495: a file's spelling taken for its
+    identity (`'from_d' could be the one in .../md_d.rail or the one in ..././md_d.rail`). t496,
+    twice: the compiled file's `main` renamed (`defines no main`), and a foreign name given a
+    module's spelling (`'abs.mod1' is not defined`). t497: locals rewritten as globals (`in p4:
+    \`helper + 1\` mixes int -> int and int`). t498, twice: no check of the generated-code names
+    (the `sha256_hex` program printed `mine`), and none of `#grad` targets (`'f__grad' is not
+    defined`). t499: `demangle` returning its argument (`in helper.mod0`, `'helper.mod0' takes 1
+    argument(s)`, no did-you-mean).
+  - **Not claimed.** `export`; types and constructors per module; a label prefix for user
+    functions (the `strlen` program is still refused at link); a function named like a C import
+    the runtime calls but does not define (`getenv`) still links and dies; a function named like
+    a runtime label that two files define is renamed and runs, where one alone is refused at
+    link; the place of a use that cannot be resolved is the start of the expression it sits in,
+    not the name (an argument, an operand or a use on a continuation line is reported where its
+    expression starts); two imports that each define `main`, with none in the compiled file,
+    are refused by `run` as a file with no `main`; `rail types`, `infer` and `parse-check`
+    report no use that cannot be resolved (they never ran the duplicate check either); the
+    native-Linux perl rule, an x86 link and a run on Linux of a program with a renamed function
+    (not run here; the x86 assembly was assembled, the Linux binary built); gc_stress does not
+    stress t491's two programs (it reads `let tN = run_test` only, and skips t476b the same
+    way). Two exceptions to the module rule, known defects with no message, measured the same
+    on the stage-1 seed and documented with their programs in `docs/language-reference.md`
+    (Import System): after `import "ql.rail" as M`, the library's own call to `helper` reaches
+    the program's `helper` (`M_pub 5` prints 500 where a plain import's `pub 5` prints 6); a
+    library's function named with a leading `_` is dropped from the library itself, so its call
+    reaches the program's `_p` (7 where a name without the `_` gives 5) or is refused as not
+    defined. A linked `.s` that names a Rail function's label (`b _helper`) links and dies at
+    load (`dyld: Symbol not found: _helper`) when two files define `helper`: a linked file must
+    not name a Rail function's label (the language reference says so; nothing checks it). A
+    function two imports define, named like a constructor of the compiled file, gets one
+    collision error when the type line follows the imports and two when it precedes them; one
+    file with a constructor, a function and a foreign declaration of one name gets three errors
+    where two were said before.
+    Found and not fixed (they predate this): a program's identical copy of an imported
+    function written above the import line is judged twice by the type gate; an import cycle
+    hangs the parser; the x86 path refuses the compiler's own source.
+
 ### Fixed
 - **A closure that only a fiber holds lives until `fiber_await` runs it** (2026-12-17). Test
-  t494, 477/477. `spawn` keeps the closure in a fiber record (`runtime/arm64/fiber.s`) whose
+  t522 (t494 when it merged), 477/477. `spawn` keeps the closure in a fiber record (`runtime/arm64/fiber.s`) whose
   first word was a state, 0, so the collector took the record for a raw block and never traced
   it: a closure the program held nowhere else (`spawn (\x -> total xs 0)` returned from the
   function that built `xs`) was swept before the await ran it. Measured on master `1307845`:
@@ -14,18 +452,18 @@ All notable changes to Rail are documented here.
   local printed 499500. The record is now a tuple (tag 3) of the stack top, the closure and the
   result, written whole before the stack's allocation can collect, so the closure and the result
   are marked while the record is reachable; the state word, which nothing read, is gone. The
-  stack top lies at a block end, never a block start, so the mark passes it by. t494 runs the
+  stack top lies at a block end, never a block start, so the mark passes it by. t522 runs the
   fiber case and its control under `RAIL_GC_STRESS=50`; on the compiler before the fix it is the
   one failing case of 477 (segmentation fault). The fiber now prints 499500 at N=50, 7 and 3.
-- **The REPL's `:load` says when a file is not there** (2026-12-17). Test t493, 476/476.
+- **The REPL's `:load` says when a file is not there** (2026-12-17). Test t521 (t493 when it merged), 476/476.
   `read_file` answers `""` for a file that is not there, and `:load` (`tools/repl.rail`) looked
   for the old `_NOT_FOUND` text instead, so a missing file and a directory were each reported as
   `(loaded 0 line(s) from ...)` (measured on master `1307845`). Now an empty answer is checked:
   a path that is not there says `(file not found: PATH)`, a directory or an unreadable file
   `(cannot read: PATH)`, and an empty file still loads no line. The REPL's banner and two of its
-  comments lose their em-dash (`Rail REPL v0.1: type :q to quit, ...`), and t493 pins the banner.
-  On the old `tools/repl.rail` t493 is the one failing case of 476.
-- **A source with a NUL byte is refused** (2026-12-17). Test t492, 475/475. `read_file` stops at
+  comments lose their em-dash (`Rail REPL v0.1: type :q to quit, ...`), and t521 pins the banner.
+  On the old `tools/repl.rail` t521 is the one failing case of 476.
+- **A source with a NUL byte is refused** (2026-12-17). Test t520 (t492 when it merged), 475/475. `read_file` stops at
   the first NUL byte, and the compiler compiled the bytes before it and said nothing: a program
   whose text went on past a NUL ran what came before it with exit 0 (measured on master
   `1307845`: a 54-byte file compiled as its first 40 bytes and printed `before NUL`; an import
@@ -33,11 +471,11 @@ All notable changes to Rail are documented here.
   (`read_source`, every command that compiles: compile, `run`, `asm`, `x86`, `linux`, `types`,
   `deploy`, `self`) and every file an `import` or `link` line reads (`pin_read`) is refused when
   the file is longer than the text read, naming the file and the byte offset of the NUL, and the
-  build writes nothing. `fmt` keeps its own refusal (t456). t492 runs a NUL in the main file and
+  build writes nothing. `fmt` keeps its own refusal (t456). t520 runs a NUL in the main file and
   in an import, each with its control without the byte; on the compiler before the fix it is the
   one failing case of 475 (`m=0:1:0`, `top=0:1:0`: exit 0, `before NUL` printed, no error).
-- **The compiler finds its own binary when `/usr/sbin` is not on PATH** (2026-12-14). Test t491,
-  474/474. `compiler_exe`, the identity that `version`, `pin` and a `[toolchain]` pin hash, asked
+- **The compiler finds its own binary when `/usr/sbin` is not on PATH** (2026-12-14). Test t519
+  (t491 when it merged), 474/474. `compiler_exe`, the identity that `version`, `pin` and a `[toolchain]` pin hash, asked
   macOS for the running file through `lsof` by its bare name, and macOS keeps `lsof` in
   `/usr/sbin`. Under a PATH without it (measured with
   `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin`, what a launchd job that sets its own PATH
@@ -47,7 +485,7 @@ All notable changes to Rail are documented here.
   throughout, because its runner has `/usr/sbin` on PATH. It was found the evening the pin
   merged, by a measure that runs under such a PATH. `compiler_exe` now calls
   `/usr/sbin/lsof`, and the bare name only when that file is not there. A build with no pin
-  table never asked and is unchanged. t491 runs `version`, `pin` and a pinned build under
+  table never asked and is unchanged. t519 runs `version`, `pin` and a pinned build under
   `PATH=/usr/bin:/bin`; on the compiler before the fix it is the one failing case of 474
   (`version=[error: cannot read this compiler's own binary ()]`).
 - **Traps become compiler messages** (2026-12-11). Tests t460 to t490, 473/473; t270 and t305

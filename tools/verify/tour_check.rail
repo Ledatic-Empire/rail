@@ -17,9 +17,10 @@
 --      tests/README.md, CONTRIBUTING.md, CLAUDE.md or docs/COMPILER_BOOTSTRAP.md, does not
 --      exist in the tree;
 --   5. an `N/N` on a line about tests in any of those documents, in CLAUDE.md, STRUCTURE.md,
---      VERIFY.md, docs/getting-started.md, docs/INDEPENDENCE.md, docs/STATUS.md, or in README.md
---      above its `## Releases` header (a badge's `%2F` counts as a slash), is not the count the
---      suite compares with at the end of run_tests (the `/N tests passed` literal).
+--      VERIFY.md, docs/getting-started.md, docs/site/quickstart.md (read since 2026-12-13: it
+--      said 473 while the suite said 482), docs/INDEPENDENCE.md, docs/STATUS.md, or in
+--      README.md above its `## Releases` header (a badge's `%2F` counts as a slash), is not the
+--      count the suite compares with at the end of run_tests (the `/N tests passed` literal).
 --
 -- Every finding is printed; the last line is PASS or FAIL. Exit 0 iff PASS.
 -- Run from the repo root:  ./rail_native run tools/verify/tour_check.rail
@@ -446,7 +447,7 @@ main =
   let docs = [tour, "tests/README.md", "CONTRIBUTING.md", "docs/COMPILER_BOOTSTRAP.md"]
   let n2 = check_docs docs syms want true
   let n3 = check_doc "CLAUDE.md" syms want false
-  let n4 = check_docs ["docs/getting-started.md", "VERIFY.md", "STRUCTURE.md", "docs/INDEPENDENCE.md", "docs/STATUS.md"] syms want false
+  let n4 = check_docs ["docs/getting-started.md", "docs/site/quickstart.md", "VERIFY.md", "STRUCTURE.md", "docs/INDEPENDENCE.md", "docs/STATUS.md"] syms want false
   let n5 = check_doc_to "README.md" syms want false "## Releases"
   let n = n1 + n2 + n3 + n4 + n5
   let _ = if want == "" then print "  FAIL tools/compile.rail: no `/N tests passed` literal found" else 0

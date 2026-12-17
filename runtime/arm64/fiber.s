@@ -1,7 +1,7 @@
 // rt_fiber: see runtime/arm64/README.md for how this file becomes the compiler's runtime.
 // _rail_spawn: a fiber record and a 64 KB stack, both from _rail_alloc. The record is a tuple
 // (tag 3) of three words, the stack top, the closure and the result, so the collector marks the
-// closure and the result through it as long as the record is reachable (2026-12-17, t494). Until
+// closure and the result through it as long as the record is reachable (2026-12-17, t522). Until
 // then the record was not an object (its first word was a state, 0, which nothing read): a
 // closure the program held nowhere else, `spawn (\x -> total xs 0)` returned from a function, was
 // swept before fiber_await ran it (RAIL_GC_STRESS poisoned it: exit 139). The stack top lies at a
