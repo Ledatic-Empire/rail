@@ -2095,6 +2095,72 @@ mod_sees_go m m2 nm es fs =
     let (a, b, q) = head es
     if a == m && b == m2 && mod_starts_any nm fs q then true else mod_sees_go m m2 nm (tail es) fs
 mod_starts_any nm fs q = if fs == [] then false else if str_starts_with (append (head fs) q) nm then true else mod_starts_any nm (tail fs) q
+-- What each file sees of the program's functions, for the type gate's local-call check (2026-12-18,
+-- LOUD step 4b, hm_local_calls_top): a line "<file>\t|f|g|..|" per file, files spelled as the
+-- parser left them ("" the program's own), each name as that file's own text spells it: the
+-- file's definitions (a `_` name included), and those of each file it imports directly as its
+-- line brings them in (`M_<name>` for `as M`, the other file's `_` names left out). Read from
+-- the declarations before the resolver renames anything. The parser has renamed already (`as M`
+-- put M_ before every name the line brought in, an imported file's `_p` is `_p.priv`), so the
+-- source spelling is read back (2026-12-20; until then a file imported `as M` listed M_helper,
+-- its local `helper` matched nothing, and one file was refused or accepted by how it was
+-- imported): a file's names carry the prefixes of the lines that reach it (mod_pfx), and a
+-- spelling is the file's when it stands under every one of them.
+mod_vis ds =
+  let es = mod_vis_edges ds []
+  join "" (mod_vis_lines ds (mod_vis_files ds [""]) es (mod_pfx es))
+mod_vis_files ds acc =
+  if ds == [] then acc
+  else
+    let f = mod_origin (head ds)
+    mod_vis_files (tail ds) (if mod_has_str f acc then acc else cons f acc)
+mod_has_str k xs = if xs == [] then false else if head xs == k then true else mod_has_str k (tail xs)
+-- (the file the line is in, the file it reads, the line's prefix), files as spelled, each once
+mod_vis_edges ds acc =
+  if ds == [] then acc
+  else match head ds
+    | DImport p f q -> mod_vis_edges (tail ds) (if mod_has_pedge f p q acc then acc else cons (f, p, q) acc)
+    | DCopy x -> mod_vis_edges (cons x (tail ds)) acc
+    | _ -> mod_vis_edges (tail ds) acc
+mod_vis_lines ds fs es pfx =
+  if fs == [] then []
+  else
+    let f = head fs
+    let own = mod_vis_src ds f pfx true
+    cons (cat [f, "\t|", join "|" (append own (mod_vis_imported ds f es pfx)), "|\n"]) (mod_vis_lines ds (tail fs) es pfx)
+mod_vis_imported ds f es pfx =
+  if es == [] then []
+  else
+    let (a, b, q) = head es
+    let rest = mod_vis_imported ds f (tail es) pfx
+    if a == f then append (mod_vis_pre q (mod_vis_src ds b pfx false)) rest else rest
+mod_vis_pre q xs = if xs == [] then [] else cons (append q (head xs)) (mod_vis_pre q (tail xs))
+-- the functions of file g as g's text spells them; own: g's `_` names too
+mod_vis_src ds g pfx own =
+  let ns = mod_vis_names ds g
+  mod_vis_strip ns ns (mod_lookup g pfx [""]) own
+mod_vis_strip todo ns fs own =
+  if todo == [] then []
+  else
+    let n = head todo
+    let rest = mod_vis_strip (tail todo) ns fs own
+    if str_contains "." n then
+      let k = length n - 5
+      if own && k > 0 && str_sub n k 5 == ".priv" then cons (str_sub n 0 k) rest else rest
+    else
+      let f0 = head fs
+      if str_starts_with f0 n == false then rest
+      else
+        let src = str_sub n (length f0) (length n - length f0)
+        if mod_vis_under src (tail fs) ns then cons src rest else rest
+mod_vis_under src fs ns = if fs == [] then true else if mod_has_str (append (head fs) src) ns then mod_vis_under src (tail fs) ns else false
+-- the names of file g's functions as the parser left them
+mod_vis_names ds g =
+  if ds == [] then []
+  else match head ds
+    | DFn n ps b -> if dup_fn_file b "" == g then cons n (mod_vis_names (tail ds) g) else mod_vis_names (tail ds) g
+    | DCopy x -> mod_vis_names (cons x (tail ds)) g
+    | _ -> mod_vis_names (tail ds) g
 mod_has_edge a b es = if es == [] then false else let (x, y) = head es in if x == a && y == b then true else mod_has_edge a b (tail es)
 -- the modules m reaches through its import lines, m itself included; a module is visited once,
 -- so a cycle in the lines ends here (the parser's own hang on one is another matter)
@@ -7524,14 +7590,15 @@ er_binders_guard gd xs = match gd
 compile_program_with_file src fname pin =
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let (wdecls, dflags) = mod_resolve (pprog_pin toks pin) fname
+  let pds = pprog_pin toks pin
+  let (wdecls, dflags) = mod_resolve pds fname
   let decls = inject_grad_fns (err_loc_decls wdecls fname)
   let errs = ce_decls decls
   let nerrs = report_errors errs positions ntoks fname + int_literals_out_of_range toks positions fname 0 + float_builtin_redefined decls fname + builtin_redefined decls fname
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
     ""
-  else compile_checked (inject_auth_fns decls) wdecls dflags fname pin
+  else compile_checked (inject_auth_fns decls) wdecls (dflags, mod_vis pds) fname pin
 
 -- parse_float is tools/decimal64.rail compiled into the program that calls it (Tier 3, step 8,
 -- the run-time half, 2026-10-22). The compiler carries that file's text in the generated
@@ -7560,8 +7627,8 @@ decls_use_name nm decls =
 -- of inference (tools/types.rail, hm_type_errors) and every clash between two concrete types
 -- is a compile error at its file, line and column. It runs on what the programmer wrote, before
 -- the optimizer and before any synthesized function joins the program. Returns the error count.
-type_gate wdecls fname =
-  let errs = hm_type_errors wdecls fname (call_first_names 0)
+type_gate wdecls fname vis =
+  let errs = hm_type_errors wdecls fname (call_first_names 0) vis
   if errs == [] then 0
   else
     let _ = hm_print_all "" errs
@@ -7593,7 +7660,8 @@ dyn_erase_decl d = match d
   | DFn n ps b -> if is_in "dyn" (arity_binders b ps) then d else if uses_var b "dyn" then DFn n ps (dyn_erase b) else d
   | _ -> d
 
-compile_checked decls0 wdecls dflags fname pin =
+compile_checked decls0 wdecls dfv fname pin =
+  let (dflags, vis) = dfv
   let dup_errs = dup_defs wdecls dflags fname
   if dup_errs > 0 then
     let _ = print (if mod_flags_resolve dflags then cat [show dup_errs, " error(s) found"] else cat [show dup_errs, " duplicate definition(s) -- a name is defined once"])
@@ -7624,7 +7692,7 @@ compile_checked decls0 wdecls dflags fname pin =
     let _ = print (cat [show wide_errs, " argument-count error(s) -- ARM64 passes at most ", show arm64_max_args, " arguments to a function and ", show closure_max_args, " to a closure"])
     ""
   else
-  let ty_errs = type_gate wdecls fname
+  let ty_errs = type_gate wdecls fname vis
   if ty_errs > 0 then
     let _ = print (cat [show ty_errs, " type error(s)"])
     ""
@@ -7874,9 +7942,10 @@ wide_app node scope fx =
 -- first hooked into this function only and never ran for `rail_native file`).
 compile_program src =
   let toks = tokenize src
-  let (wdecls, dflags) = mod_resolve (pprog_pin toks PinOff) "input"
+  let pds = pprog_pin toks PinOff
+  let (wdecls, dflags) = mod_resolve pds "input"
   let decls = inject_grad_fns (err_loc_decls wdecls "input")
-  compile_checked (inject_auth_fns decls) wdecls dflags "input" PinOff
+  compile_checked (inject_auth_fns decls) wdecls (dflags, mod_vis pds) "input" PinOff
 
 -- BUILD: assemble, link and sign, in process.
 --
@@ -8249,9 +8318,10 @@ loud_write dir files =
 -- driver_loud_each: a program stops at its first unhandled error, so cases that each end in one
 -- need a run each: the program is compiled once and run n times with 1 to n as its argument, and
 -- every run's exit code, stdout and stderr are compared whole.
-driver_loud_each name src n want =
+driver_loud_each name files src n want =
   let _ = print (cat ["  --- ", name, " ---"])
   let dir = trim (shell "mktemp -d /tmp/rail_loud_XXXXXX")
+  let _ = loud_write dir files
   let _ = write_file (cat [dir, "/main.rail"]) src
   let _ = shell (cat ["R=\"$PWD/rail_native\"; cd ", dir, " && perl -e 'alarm 20; exec @ARGV' -- \"$R\" --out-prefix out main.rail > build.txt 2>&1 < /dev/null"])
   let out = strip_trailing_ws (shell (cat ["cd ", dir, " && i=1; while [ $i -le ", show n, " ]; do perl -e 'alarm 60; exec @ARGV' -- ./out $i > o.txt 2> e.txt < /dev/null; echo \"-- $i rc=$?\"; cat o.txt e.txt; i=$((i+1)); done"]))
@@ -9674,8 +9744,8 @@ driver_mod_locals sd =
   let a = cat [sd, "/ml_a.rail"]
   let p = cat [sd, "/ml.rail"]
   let _ = write_file a "helper x = x + 1\nfrom_a x = helper x\n"
-  let _ = write_file p (cat ["import \"", mw sd a, "\"\nhelper x = x - 1\np1 helper = helper 3\np2 x = let helper = \\y -> y * 7 in helper x\np3 x = (\\helper -> helper x) (\\z -> z + 1000)\ntype W = | W int\np4 w = match w\n  | W helper -> helper + 1\np5 helper = helper\np6 x =\n  let g = helper\n  g x\nmain =\n  let _ = print (show (p1 (\\v -> v * 2)))\n  let _ = print (show (p2 4))\n  let _ = print (show (p3 5))\n  let _ = print (show (p4 (W 40)))\n  let _ = print (show (p5 9))\n  let _ = print (show (p6 10))\n  let _ = print (show (from_a 10))\n  let _ = print (show (helper 10))\n  0\n"])
-  drv_cmd "mod_locals_shadow" (cat ["--out-prefix ", sd, "/ml run ", p]) ["6\n28\n1005\n41\n9\n9\n11\n9\nrc=0;"] 0
+  let _ = write_file p (cat ["import \"", mw sd a, "\"\nhelper x = x - 1\ntype W = | W int\np4 w = match w\n  | W helper -> helper + 1\np5 helper = helper\np6 x =\n  let g = helper\n  g x\nmain =\n  let _ = print (show (p4 (W 40)))\n  let _ = print (show (p5 9))\n  let _ = print (show (p6 10))\n  let _ = print (show (from_a 10))\n  let _ = print (show (helper 10))\n  0\n"])
+  drv_cmd "mod_locals_shadow" (cat ["--out-prefix ", sd, "/ml run ", p]) ["41\n9\n9\n11\n9\nrc=0;"] 0
 -- t498: a name code the compiler generates depends on by its spelling needs one definition
 -- (S10): a #grad target defined in another module too, in both of its forms, and sha256_hex
 -- (under an authenticated type) and float_arr_sum (under a #grad mark) beside the stdlib's
@@ -10054,14 +10124,16 @@ driver_mod_use_place sd =
 -- (S6), so the two print different values. The module's helper gives 6 at 5, the S6 modules'
 -- 7 and 50, the program's 500; a local helper is \v -> v * 3 (15)
 mr_wk_pos = [("opl", "helper x + 0", "6", "7", "50"), ("opr", "0 + helper x", "6", "7", "50"), ("head", "helper x", "6", "7", "50"), ("arg", "wk_ap helper x", "6", "7", "50"), ("lam", "(\\y -> helper y) x", "6", "7", "50"), ("list", "head (tail [0, helper x])", "6", "7", "50"), ("tup", "wk_fst (helper x, 0)", "6", "7", "50"), ("letv", "let y = helper x in y", "6", "7", "50"), ("letb", "let y = x in helper y", "6", "7", "50"), ("ltv", "let (z, y) = (0, helper x) in y", "6", "7", "50"), ("ltb", "let (y, z) = (x, 0) in helper y", "6", "7", "50"), ("ifc", "if helper x < 10 then 1 else 2", "1", "1", "2"), ("ift", "if x > 0 then helper x else 0", "6", "7", "50"), ("ife", "if x < 0 then 0 else helper x", "6", "7", "50"), ("scrut", "match helper x\n  | 6 -> 1\n  | 7 -> 2\n  | _ -> 3", "1", "2", "3"), ("arm", "match x\n  | 0 -> 0\n  | _ -> helper x", "6", "7", "50"), ("guard", "match x\n  | _ if helper x < 10 -> 1\n  | _ -> 2", "1", "1", "2")]
-mr_wk_bind = [("par", "wk_par (\\v -> v * 3) x", "15"), ("parv", "wk_parv (\\v -> v * 3) x", "15"), ("let", "let helper = \\v -> v * 3 in helper x", "15"), ("letv", "let helper = \\v -> v * 3 in wk_ap helper x", "15"), ("letown", "let helper = helper x in helper * 3", "18"), ("letownc", "let helper = (\\v -> helper v * 3) in helper x", "18"), ("tup", "let (helper, z) = (\\v -> v * 3, 0) in helper x + z", "15"), ("tupv", "let (helper, z) = (\\v -> v * 3, 0) in wk_ap helper x + z", "15"), ("lam", "(\\helper -> helper x) (\\v -> v * 3)", "15"), ("lamv", "(\\helper -> wk_ap helper x) (\\v -> v * 3)", "15"), ("arm", "match WkBox (\\v -> v * 3)\n  | WkBox helper -> helper x", "15"), ("armv", "match WkBox (\\v -> v * 3)\n  | WkBox helper -> wk_ap helper x", "15"), ("guard", "match WkBox (\\v -> v * 3)\n  | WkBox helper if helper x == 15 -> 1\n  | _ -> 2", "1"), ("guardv", "match WkBox 7\n  | WkBox helper if helper > 3 -> helper\n  | _ -> 2", "7"), ("varpat", "match (\\v -> v * 3)\n  | helper -> helper x", "15")]
+mr_wk_bind = [("parv", "wk_parv (\\v -> v * 3) x", "15"), ("letv", "let helper = \\v -> v * 3 in wk_ap helper x", "15"), ("letown", "let helper = helper x in helper * 3", "18"), ("tupv", "let (helper, z) = (\\v -> v * 3, 0) in wk_ap helper x + z", "15"), ("lamv", "(\\helper -> wk_ap helper x) (\\v -> v * 3)", "15"), ("armv", "match WkBox (\\v -> v * 3)\n  | WkBox helper -> wk_ap helper x", "15"), ("guardv", "match WkBox 7\n  | WkBox helper if helper > 3 -> helper\n  | _ -> 2", "7")]
+-- the binder rows of t514 that call the local: refused since 2026-12-18 (t528), each at the call
+mr_wk_bind_calls = [("let", "let helper = \\v -> v * 3 in helper x"), ("letownc", "let helper = (\\v -> helper v * 3) in helper x"), ("tup", "let (helper, z) = (\\v -> v * 3, 0) in helper x + z"), ("lam", "(\\helper -> helper x) (\\v -> v * 3)"), ("arm", "match WkBox (\\v -> v * 3)\n  | WkBox helper -> helper x"), ("guard", "match WkBox (\\v -> v * 3)\n  | WkBox helper if helper x == 15 -> 1\n  | _ -> 2"), ("varpat", "match (\\v -> v * 3)\n  | helper -> helper x")]
 driver_mod_walk_table sd =
   let _ = print "  --- mod_walk_every_form ---"
   let lib = cat [sd, "/mwk_lib.rail"]
   let a = cat [sd, "/mwk_a.rail"]
   let b = cat [sd, "/mwk_b.rail"]
   let p = cat [sd, "/mwk.rail"]
-  let _ = write_file lib (cat ["helper x = x + 1\nwk_ap f y = f y\nwk_fst t = let (a, b) = t in a\ntype WkBox = | WkBox a\nwk_par helper y = helper y\nwk_parv helper y = wk_ap helper y\n", mr_wk_defs "wp_" "" mr_wk_pos, mr_wk_bdefs mr_wk_bind])
+  let _ = write_file lib (cat ["helper x = x + 1\nwk_ap f y = f y\nwk_fst t = let (a, b) = t in a\ntype WkBox = | WkBox a\nwk_parv helper y = wk_ap helper y\n", mr_wk_defs "wp_" "" mr_wk_pos, mr_wk_bdefs mr_wk_bind])
   let _ = write_file a (cat ["helper x = x + 2\n", mr_wk_defs "ws_" "wsa_" mr_wk_pos])
   let _ = write_file b (cat ["helper x = x * 10\n", mr_wk_defs "ws_" "wsb_" mr_wk_pos])
   let _ = write_file p (cat ["import \"", mw sd lib, "\"\nimport \"", mw sd a, "\"\nimport \"", mw sd b, "\"\nhelper x = x * 100\nmain =\n", mr_wk_main mr_wk_pos mr_wk_bind, "  let _ = print (cat [\"m \", show (helper 5)])\n  0\n"])
@@ -10793,6 +10865,51 @@ driver_runtime_c_names sd =
   let ok2 = length (split "\n" calls) > 5 && missing == []
   let _ = print (if ok1 && ok2 then "  PASS: getenv refused; every C name the runtime calls is in runtime_c_names" else cat ["  FAIL: ", o, " missing: ", join " " missing, " calls: ", calls])
   ok1 && ok2
+
+-- t528: a local called by the name of a function of the program is refused at the call
+-- (2026-12-18, LOUD step 4b, docs/research/2026-12-18-module-names-loud.md c11, c30): the local
+-- answers, but the call reads as one of the function. A parameter, a let, a lambda's parameter
+-- and a match arm's name, the function the program's own or an import's; and every binder row
+-- t514 called through. Controls: a local of that name used as a value, and a local whose name no
+-- function has, called.
+driver_local_call_shadow sd =
+  let _ = print "  --- local_called_like_a_function_refused ---"
+  let l = cat [sd, "/lcs_lib.rail"]
+  let _ = write_file l "helper x = x + 1\nwk_ap f y = f y\ntype WkBox = | WkBox a\n"
+  -- 2026-12-20, from the review. A file is judged by its own text however it is imported: a
+  -- library's parameter called like the library's own function is refused under `as M` too (asl:
+  -- it built), and so is one called like the library's own `_` function (prv: it built). A
+  -- program that reads a library `as M` does not see its bare names, whatever another file's
+  -- plain import of it brought in (asv: refused). `rail_native types` says what the build says
+  -- (it printed `type errors: 0` for row imp).
+  let la = cat [sd, "/lcs_ap.rail"]
+  let lp = cat [sd, "/lcs_pv.rail"]
+  let lw = cat [sd, "/lcs_w.rail"]
+  let _ = write_file la "helper x = x + 1\napply helper y = helper y\n"
+  let _ = write_file lp "_p x = x + 1\npub2 _p y = _p y\n"
+  let _ = write_file lw (cat ["import \"", l, "\"\nwpub x = helper x\n"])
+  let tl = "` is a local here, and the program also has a function `"
+  let rows = [("own", "helper x = x * 100\napply helper = helper 1\nmain =\n  let _ = print (show (apply (\\x -> x)))\n  0\n", cat ["`helper", tl, "helper`"]), ("imp", cat ["import \"", l, "\"\nmain =\n  let helper = \\x -> x * 100\n  let _ = print (show (helper 5))\n  0\n"], cat ["`helper", tl, "helper`"]), ("value", cat ["import \"", l, "\"\nmain =\n  let helper = 5\n  let _ = print (show (helper + 1))\n  0\n"], "\n6\nrc=0;"), ("free", "apply hh = hh 1\nmain =\n  let _ = print (show (apply (\\x -> x + 1)))\n  0\n", "\n2\nrc=0;"), ("asl", cat ["import \"", la, "\" as M\nmain =\n  let _ = print (show (M_apply (\\v -> v * 3) 5))\n  0\n"], cat ["`helper", tl, "helper`"]), ("prv", cat ["import \"", lp, "\"\nmain =\n  let _ = print (show (pub2 (\\v -> v * 3) 5))\n  0\n"], cat ["`_p", tl, "_p`"]), ("asv", cat ["import \"", l, "\" as M\nimport \"", lw, "\"\nmain =\n  let helper = \\x -> x * 100\n  let _ = print (cat [show (helper 5), \" \", show (M_helper 5), \" \", show (wpub 5)])\n  0\n"], "\n500 6 6\nrc=0;")]
+  let bad0 = lcs_bad sd rows
+  let ty = shell (cat ["./rail_native types ", sd, "/lcs_imp.rail 2>&1 < /dev/null; echo \"rc=$?;\""])
+  let bad = cat [bad0, lcs_rows_bad sd l tl mr_wk_bind_calls, if str_contains (cat ["`helper", tl, "helper`"]) ty && str_contains "type errors: 1" ty && str_contains "rc=1;" ty then "" else cat ["\ntypes wanted the refusal: ", ty]]
+  let _ = print (if bad == "" then cat ["  PASS: each call refused at the call (", show (length mr_wk_bind_calls), " binder rows); a value use and an unshadowed local run"] else cat ["  FAIL: ", bad])
+  bad == ""
+lcs_bad sd rows =
+  if rows == [] then ""
+  else
+    let (k, src, want) = head rows
+    let p = cat [sd, "/lcs_", k, ".rail"]
+    let _ = write_file p src
+    let o = shell (cat ["./rail_native --out-prefix ", sd, "/lcs_", k, " run ", p, " 2>&1 < /dev/null; echo \"rc=$?;\""])
+    let ok = str_contains want o && (str_contains "rc=0;" want || str_contains "rc=1;" o)
+    cat [if ok then "" else cat ["\n", k, " wanted ", want, ": ", o], lcs_bad sd (tail rows)]
+lcs_rows_bad sd l tl rows =
+  if rows == [] then ""
+  else
+    let (k, e) = head rows
+    let src = cat ["import \"", l, "\"\nwb x = ", e, "\nmain =\n  let _ = print (show (wb 5))\n  0\n"]
+    cat [lcs_bad sd [(cat ["b_", k], src, cat ["`helper", tl, "helper`"])], lcs_rows_bad sd l tl (tail rows)]
 
 driver_expect_error_own_dir sd =
   let _ = print "  --- expect_error_writes_in_its_own_directory ---"
@@ -12389,7 +12506,7 @@ run_tests _ =
   let t479 = t479a && t479b && t479c
   -- t480: what stays accepted: such a local used as a value, a called local named like a
   -- top-level function (the local answers), and the foreign function called outside the scope
-  let t480 = run_test "local_named_like_foreign_as_value" "foreign abs x\nf abs = abs\ndbl x = x * 2\ntwice dbl x = dbl (dbl x)\ninc x = x + 1\nmain =\n  let g = f inc\n  let _ = print (show (g 5))\n  let _ = print (show (twice inc 5))\n  let _ = print (show (abs (0 - 3)))\n  0" "6\n7\n3"
+  let t480 = run_test "local_named_like_foreign_as_value" "foreign abs x\nf abs = abs\ndbl x = x * 2\ntwice h x = h (h x)\ninc x = x + 1\nmain =\n  let g = f inc\n  let _ = print (show (g 5))\n  let _ = print (show (twice inc 5))\n  let _ = print (show (abs (0 - 3)))\n  0" "6\n7\n3"
   let t481 = driver_fn_label_twice sd
   -- t482, t483: the messages say exactly what is true (with t460, t463, t464)
   let t482 = driver_wide_names_its_file sd
@@ -12522,7 +12639,10 @@ run_tests _ =
   -- outer2 only through outer (a caller that becomes a raiser goes on the worklist itself), and
   -- outer2 calls itself too (a raiser already marked is not put on the worklist again: without
   -- er_mark1's test that walk has no end)
-  let t713 = driver_loud "capture_shadow_stop_forward" [] "safe x = x + 1\nrun safe v =\n  let r = safe v\n  if is_error r then cat [\"caught: \", err_msg r] else show r\nmay_fail x = if x < 0 then error \"neg\" else x\nprocess x =\n  let r = may_fail x\n  let _ = print \"cleanup\"\n  r\nmain =\n  let _ = print (run (\\x -> if x == 0 then error \"zero\" else x) 0)\n  let _ = print (run (\\x -> x * 2) 4)\n  let v = process (0 - 1)\n  let _ = print (if is_error v then err_msg v else show v)\n  let _ = print (show (process 5))\n  let q = may_fail (0 - 2)\n  let s = if true then q else 0\n  let _ = print (if is_error s then cat [\"forwarded: \", err_msg s] else \"s ok\")\n  let o = outer 0\n  let _ = print (if is_error o then cat [\"indirect: \", err_msg o] else \"o ok\")\n  let o2 = outer2 0\n  let _ = print (if is_error o2 then cat [\"indirect twice: \", err_msg o2] else \"o2 ok\")\n  0\nouter2 x = if x > 5 then outer2 (x - 1) else outer x\nouter x = inner x\ninner x = if x == 0 then error \"inner zero\" else x\n" "rc=0\n-- stdout\ncaught: zero\n8\nneg\ncleanup\n5\nforwarded: neg\nindirect: inner zero\nindirect twice: inner zero\n-- stderr"
+  -- (2026-12-21: a local called like a function its own file sees is refused, t528, so in t713,
+  -- t717 and t725 the locals are in lib.rail, which does not see the function in main.rail; the
+  -- rewrites go by the name in the whole program, so each still needs the scope)
+  let t713 = driver_loud "capture_shadow_stop_forward" [("lib.rail", "run safe v =\n  let r = safe v\n  if is_error r then cat [\"caught: \", err_msg r] else show r\n")] "import \"lib.rail\"\nsafe x = x + 1\nmay_fail x = if x < 0 then error \"neg\" else x\nprocess x =\n  let r = may_fail x\n  let _ = print \"cleanup\"\n  r\nmain =\n  let _ = print (run (\\x -> if x == 0 then error \"zero\" else x) 0)\n  let _ = print (run (\\x -> x * 2) 4)\n  let v = process (0 - 1)\n  let _ = print (if is_error v then err_msg v else show v)\n  let _ = print (show (process 5))\n  let q = may_fail (0 - 2)\n  let s = if true then q else 0\n  let _ = print (if is_error s then cat [\"forwarded: \", err_msg s] else \"s ok\")\n  let o = outer 0\n  let _ = print (if is_error o then cat [\"indirect: \", err_msg o] else \"o ok\")\n  let o2 = outer2 0\n  let _ = print (if is_error o2 then cat [\"indirect twice: \", err_msg o2] else \"o2 ok\")\n  0\nouter2 x = if x > 5 then outer2 (x - 1) else outer x\nouter x = inner x\ninner x = if x == 0 then error \"inner zero\" else x\n" "rc=0\n-- stdout\ncaught: zero\n8\nneg\ncleanup\n5\nforwarded: neg\nindirect: inner zero\nindirect twice: inner zero\n-- stderr"
   -- t714 to t724 (the third review, 2026-12-18 to 2026-12-20): a site audit. Every code site this
   -- change made and every claim it makes was planted out in a scratch tree, one switch a site,
   -- and each of these fails on the plants the table gives it (docs/LOUD_ERROR_AUDIT.md). A
@@ -12557,7 +12677,7 @@ run_tests _ =
   -- match arm, and a let nested in each part of an if, each side of an operator, a list, a
   -- tuple, a lambda's body, a let's value, the body of a let of a tuple, a match's scrutinee, an
   -- arm and a guard)
-  let t717 = driver_loud "local_named_like_a_function" [] "type Box = | Box v\nsafe x = x + 1\nboom x = if x == 0 then error \"boom\" else x\nvia_let g v =\n  let safe = g\n  safe v\nvia_tup g v =\n  let (safe, k) = (g, 1)\n  safe v\nvia_match o v = match o\n  | Box safe -> safe v\ncap_let v =\n  let safe = boom\n  let r = safe v\n  if is_error r then \"let\" else \"no\"\ncap_tup v =\n  let (safe, k) = (boom, 1)\n  let r = safe v\n  if is_error r then \"let tuple\" else \"no\"\ncap_lam v = (\\safe -> (let r = safe v in if is_error r then \"lambda\" else \"no\")) boom\ncap_match o v = match o\n  | Box safe -> (let r = safe v in if is_error r then \"match\" else \"no\")\ncap_if v = if v == 0 then (let safe = boom in let r = safe v in if is_error r then \"if\" else \"no\") else \"x\"\ncap_op v = 1 + (let safe = boom in let r = safe v in if is_error r then 10 else 0)\ncap_list v = head [(let safe = boom in let r = safe v in if is_error r then \"list\" else \"no\")]\ncap_tuple v =\n  let (a, b) = ((let safe = boom in let r = safe v in if is_error r then \"tuple\" else \"no\"), 0)\n  a\ncap_scrut v = match (let safe = boom in let r = safe v in if is_error r then 1 else 0)\n  | 1 -> \"scrutinee\"\n  | _ -> \"no\"\ncap_guard v = match v\n  | n if (let safe = boom in let r = safe n in is_error r) -> \"guard\"\n  | _ -> \"no\"\nvia_param safe v = safe v\nvia_guard o v = match o\n  | Box safe if safe v > 0 -> 1\n  | _ -> 0\ncap_opl v = (let safe = boom in let r = safe v in if is_error r then 10 else 0) + 1\ncap_lamb v = (\\u -> (let safe = boom in let r = safe u in if is_error r then \"lambda body\" else \"no\")) v\ncap_letv v =\n  let x = (let safe = boom in let r = safe v in if is_error r then \"let value\" else \"no\")\n  x\ncap_lettupb v =\n  let (a, b) = (1, 2)\n  let safe = boom\n  let r = safe v\n  if is_error r then \"let tuple body\" else \"no\"\ncap_cond v = if (let safe = boom in let r = safe v in is_error r) then \"condition\" else \"no\"\ncap_else v = if v == 1 then \"x\" else (let safe = boom in let r = safe v in if is_error r then \"else\" else \"no\")\ncap_armb o v = match o\n  | Box k -> (let safe = boom in let r = safe v in if is_error r then \"arm body\" else \"no\")\nmain =\n  let r1 = via_let boom 0\n  let _ = print (if is_error r1 then \"via let\" else \"no\")\n  let r2 = via_tup boom 0\n  let _ = print (if is_error r2 then \"via let tuple\" else \"no\")\n  let r3 = via_match (Box boom) 0\n  let _ = print (if is_error r3 then \"via match\" else \"no\")\n  let _ = print (cap_let 0)\n  let _ = print (cap_tup 0)\n  let _ = print (cap_lam 0)\n  let _ = print (cap_match (Box boom) 0)\n  let _ = print (cap_if 0)\n  let _ = print (show (cap_op 0))\n  let _ = print (cap_list 0)\n  let _ = print (cap_tuple 0)\n  let _ = print (cap_scrut 0)\n  let _ = print (cap_guard 0)\n  let r0 = via_param boom 0\n  let _ = print (if is_error r0 then \"via parameter\" else \"no\")\n  let r4 = via_guard (Box boom) 0\n  let _ = print (if is_error r4 then \"via guard\" else \"no\")\n  let _ = print (show (cap_opl 0))\n  let _ = print (cap_lamb 0)\n  let _ = print (cap_letv 0)\n  let _ = print (cap_lettupb 0)\n  let _ = print (cap_cond 0)\n  let _ = print (cap_else 0)\n  let _ = print (cap_armb (Box 1) 0)\n  let _ = print (show (safe 1))\n  0\n" "rc=0\n-- stdout\nvia let\nvia let tuple\nvia match\nlet\nlet tuple\nlambda\nmatch\nif\n11\nlist\ntuple\nscrutinee\nguard\nvia parameter\nvia guard\n11\nlambda body\nlet value\nlet tuple body\ncondition\nelse\narm body\n2\n-- stderr"
+  let t717 = driver_loud "local_named_like_a_function" [("lib.rail", "type Box = | Box v\nboom x = if x == 0 then error \"boom\" else x\nvia_let g v =\n  let safe = g\n  safe v\nvia_tup g v =\n  let (safe, k) = (g, 1)\n  safe v\nvia_match o v = match o\n  | Box safe -> safe v\ncap_let v =\n  let safe = boom\n  let r = safe v\n  if is_error r then \"let\" else \"no\"\ncap_tup v =\n  let (safe, k) = (boom, 1)\n  let r = safe v\n  if is_error r then \"let tuple\" else \"no\"\ncap_lam v = (\\safe -> (let r = safe v in if is_error r then \"lambda\" else \"no\")) boom\ncap_match o v = match o\n  | Box safe -> (let r = safe v in if is_error r then \"match\" else \"no\")\ncap_if v = if v == 0 then (let safe = boom in let r = safe v in if is_error r then \"if\" else \"no\") else \"x\"\ncap_op v = 1 + (let safe = boom in let r = safe v in if is_error r then 10 else 0)\ncap_list v = head [(let safe = boom in let r = safe v in if is_error r then \"list\" else \"no\")]\ncap_tuple v =\n  let (a, b) = ((let safe = boom in let r = safe v in if is_error r then \"tuple\" else \"no\"), 0)\n  a\ncap_scrut v = match (let safe = boom in let r = safe v in if is_error r then 1 else 0)\n  | 1 -> \"scrutinee\"\n  | _ -> \"no\"\ncap_guard v = match v\n  | n if (let safe = boom in let r = safe n in is_error r) -> \"guard\"\n  | _ -> \"no\"\nvia_param safe v = safe v\nvia_guard o v = match o\n  | Box safe if safe v > 0 -> 1\n  | _ -> 0\ncap_opl v = (let safe = boom in let r = safe v in if is_error r then 10 else 0) + 1\ncap_lamb v = (\\u -> (let safe = boom in let r = safe u in if is_error r then \"lambda body\" else \"no\")) v\ncap_letv v =\n  let x = (let safe = boom in let r = safe v in if is_error r then \"let value\" else \"no\")\n  x\ncap_lettupb v =\n  let (a, b) = (1, 2)\n  let safe = boom\n  let r = safe v\n  if is_error r then \"let tuple body\" else \"no\"\ncap_cond v = if (let safe = boom in let r = safe v in is_error r) then \"condition\" else \"no\"\ncap_else v = if v == 1 then \"x\" else (let safe = boom in let r = safe v in if is_error r then \"else\" else \"no\")\ncap_armb o v = match o\n  | Box k -> (let safe = boom in let r = safe v in if is_error r then \"arm body\" else \"no\")\n")] "import \"lib.rail\"\nsafe x = x + 1\nmain =\n  let r1 = via_let boom 0\n  let _ = print (if is_error r1 then \"via let\" else \"no\")\n  let r2 = via_tup boom 0\n  let _ = print (if is_error r2 then \"via let tuple\" else \"no\")\n  let r3 = via_match (Box boom) 0\n  let _ = print (if is_error r3 then \"via match\" else \"no\")\n  let _ = print (cap_let 0)\n  let _ = print (cap_tup 0)\n  let _ = print (cap_lam 0)\n  let _ = print (cap_match (Box boom) 0)\n  let _ = print (cap_if 0)\n  let _ = print (show (cap_op 0))\n  let _ = print (cap_list 0)\n  let _ = print (cap_tuple 0)\n  let _ = print (cap_scrut 0)\n  let _ = print (cap_guard 0)\n  let r0 = via_param boom 0\n  let _ = print (if is_error r0 then \"via parameter\" else \"no\")\n  let r4 = via_guard (Box boom) 0\n  let _ = print (if is_error r4 then \"via guard\" else \"no\")\n  let _ = print (show (cap_opl 0))\n  let _ = print (cap_lamb 0)\n  let _ = print (cap_letv 0)\n  let _ = print (cap_lettupb 0)\n  let _ = print (cap_cond 0)\n  let _ = print (cap_else 0)\n  let _ = print (cap_armb (Box 1) 0)\n  let _ = print (show (safe 1))\n  0\n" "rc=0\n-- stdout\nvia let\nvia let tuple\nvia match\nlet\nlet tuple\nlambda\nmatch\nif\n11\nlist\ntuple\nscrutinee\nguard\nvia parameter\nvia guard\n11\nlambda body\nlet value\nlet tuple body\ncondition\nelse\narm body\n2\n-- stderr"
   -- t718: a constructor, a foreign function and a builtin cannot raise (er_known, er_head_may), so
   -- a recursion that inspects them takes no handler frame and runs 2000000 levels (a capture at
   -- every level stops near 800000 with `rail: stack overflow`); and neither can a capture
@@ -12582,13 +12702,13 @@ run_tests _ =
   let t719c = driver_loud "message_cut_at_255_bytes" [] "main =\n  let _ = print \"start\"\n  let x = error (join \"\" (map (\\i -> \"0123456789\") (range 30)))\n  0\n" (cat ["rc=1\n-- stdout\nstart\n-- stderr\nrail: unhandled error: ", join "" (map (\i -> "0123456789") (range 25)), "01234\n  raised at main.rail:3:11"])
   let t719d = driver_loud "closure_call_not_followed" [] "safe_div a b = if b == 0 then error \"div by zero\" else a / b\ncheck r = if is_error r then cat [\"caught: \", err_msg r] else show r\napply f x = f x\nmain =\n  let _ = print (apply check (try (\\_ -> safe_div 4 0) (\\m -> 0 - 1)))\n  let _ = print (check (safe_div 4 0))\n  let _ = print (apply check (safe_div 4 0))\n  let _ = print \"unreached\"\n  0\n" "rc=1\n-- stdout\n-1\ncaught: div by zero\n-- stderr\nrail: unhandled error: div by zero\n  raised at main.rail:1:31"
   let t719e = run_test "in_process_compile_names_the_place" "main =\n  let x = error \"in process\"\n  0\n" "rail: unhandled error: in process\n  raised at input:2:11"
-  let t719f = driver_loud_each "error_kept_before_anyone_looks_not_followed" "safe_div a b = if b == 0 then error \"div by zero\" else a / b\nin_list u =\n  let xs = [safe_div 1 0, 2]\n  if is_error (head xs) then \"caught\" else \"no\"\nin_tuple u =\n  let (a, b) = (safe_div 1 0, 2)\n  if is_error a then \"caught\" else \"no\"\nin_closure u =\n  let x = safe_div 1 0\n  let g = \\w -> x\n  if is_error (g 0) then \"caught\" else \"no\"\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (if k == 1 then in_list 0 else if k == 2 then in_tuple 0 else in_closure 0)\n  0\n" 3 "-- 1 rc=1\nrail: unhandled error: div by zero\n  raised at main.rail:1:31\n-- 2 rc=1\nrail: unhandled error: div by zero\n  raised at main.rail:1:31\n-- 3 rc=1\nrail: unhandled error: div by zero\n  raised at main.rail:1:31"
+  let t719f = driver_loud_each "error_kept_before_anyone_looks_not_followed" [] "safe_div a b = if b == 0 then error \"div by zero\" else a / b\nin_list u =\n  let xs = [safe_div 1 0, 2]\n  if is_error (head xs) then \"caught\" else \"no\"\nin_tuple u =\n  let (a, b) = (safe_div 1 0, 2)\n  if is_error a then \"caught\" else \"no\"\nin_closure u =\n  let x = safe_div 1 0\n  let g = \\w -> x\n  if is_error (g 0) then \"caught\" else \"no\"\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (if k == 1 then in_list 0 else if k == 2 then in_tuple 0 else in_closure 0)\n  0\n" 3 "-- 1 rc=1\nrail: unhandled error: div by zero\n  raised at main.rail:1:31\n-- 2 rc=1\nrail: unhandled error: div by zero\n  raised at main.rail:1:31\n-- 3 rc=1\nrail: unhandled error: div by zero\n  raised at main.rail:1:31"
   let t719g = driver_loud "capture_while_a_worker_is_live" [] "may x = if x == 0 then error \"may zero\" else x\nwait a i = if arr_get a i == 1 then 0 else wait a i\nheld a v =\n  let _ = arr_set a 0 1\n  let _ = wait a 1\n  may v\nwork a =\n  let r = held a 0\n  if is_error r then 1 else 0\nmain =\n  let a = arr_new 2 0\n  let t1 = spawn_thread (\\x -> work x) a\n  let _ = wait a 0\n  let t2 = spawn_thread (\\v -> v + 1) 1\n  let m = may 0\n  let _ = print (if is_error m then \"main captured while a worker was live\" else \"no\")\n  let _ = arr_set a 1 1\n  let _ = print (show (join_thread t1))\n  let _ = print (show (join_thread t2))\n  0\n" "rc=0\n-- stdout\nmain captured while a worker was live\n1\n2\n-- stderr"
   let t719 = t719a && t719b && t719c && t719d && t719e && t719f && t719g
   -- t720: the place is named for an `error` written in each form (err_loc, one clause a line; one
   -- run each): an argument that is not the last, each side of an operator, a list, a tuple, the
   -- value and the body of a let of a tuple, a condition, an else, a match's scrutinee, arm and guard
-  let t720 = driver_loud_each "place_in_every_form" "pick a b = b\nmk x = (x, 1)\nfst2 t =\n  let (a, b) = t\n  a\nf1 u = pick (error \"an argument that is not the last\") 2\nf2 u = error \"left of an operator\" + 1\nf3 u = 1 + error \"right of an operator\"\nf4 u = head [error \"in a list\"]\nf5 u = fst2 (error \"in a tuple\", 1)\nf6 u =\n  let (a, b) = mk (error \"the value of a let of a tuple\")\n  a\nf7 u =\n  let (a, b) = (1, 2)\n  error \"the body of a let of a tuple\"\nf8 u = if error \"a condition\" == 1 then 1 else 2\nf9 u = if u == 1 then 1 else error \"an else\"\nf10 u = match error \"a scrutinee\"\n  | 1 -> 1\n  | _ -> 2\nf11 u = match u\n  | 0 -> error \"an arm\"\n  | _ -> 2\nf12 u = match u\n  | n if error \"a guard\" == 1 -> 1\n  | _ -> 2\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (show (if k == 1 then f1 0 else if k == 2 then f2 0 else if k == 3 then f3 0 else if k == 4 then f4 0 else if k == 5 then f5 0 else if k == 6 then f6 0 else if k == 7 then f7 0 else if k == 8 then f8 0 else if k == 9 then f9 0 else if k == 10 then f10 0 else if k == 11 then f11 0 else f12 0))\n  0\n" 12 "-- 1 rc=1\nrail: unhandled error: an argument that is not the last\n  raised at main.rail:6:14\n-- 2 rc=1\nrail: unhandled error: left of an operator\n  raised at main.rail:7:8\n-- 3 rc=1\nrail: unhandled error: right of an operator\n  raised at main.rail:8:8\n-- 4 rc=1\nrail: unhandled error: in a list\n  raised at main.rail:9:14\n-- 5 rc=1\nrail: unhandled error: in a tuple\n  raised at main.rail:10:14\n-- 6 rc=1\nrail: unhandled error: the value of a let of a tuple\n  raised at main.rail:12:20\n-- 7 rc=1\nrail: unhandled error: the body of a let of a tuple\n  raised at main.rail:16:3\n-- 8 rc=1\nrail: unhandled error: a condition\n  raised at main.rail:17:11\n-- 9 rc=1\nrail: unhandled error: an else\n  raised at main.rail:18:30\n-- 10 rc=1\nrail: unhandled error: a scrutinee\n  raised at main.rail:19:15\n-- 11 rc=1\nrail: unhandled error: an arm\n  raised at main.rail:23:10\n-- 12 rc=1\nrail: unhandled error: a guard\n  raised at main.rail:26:10"
+  let t720 = driver_loud_each "place_in_every_form" [] "pick a b = b\nmk x = (x, 1)\nfst2 t =\n  let (a, b) = t\n  a\nf1 u = pick (error \"an argument that is not the last\") 2\nf2 u = error \"left of an operator\" + 1\nf3 u = 1 + error \"right of an operator\"\nf4 u = head [error \"in a list\"]\nf5 u = fst2 (error \"in a tuple\", 1)\nf6 u =\n  let (a, b) = mk (error \"the value of a let of a tuple\")\n  a\nf7 u =\n  let (a, b) = (1, 2)\n  error \"the body of a let of a tuple\"\nf8 u = if error \"a condition\" == 1 then 1 else 2\nf9 u = if u == 1 then 1 else error \"an else\"\nf10 u = match error \"a scrutinee\"\n  | 1 -> 1\n  | _ -> 2\nf11 u = match u\n  | 0 -> error \"an arm\"\n  | _ -> 2\nf12 u = match u\n  | n if error \"a guard\" == 1 -> 1\n  | _ -> 2\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (show (if k == 1 then f1 0 else if k == 2 then f2 0 else if k == 3 then f3 0 else if k == 4 then f4 0 else if k == 5 then f5 0 else if k == 6 then f6 0 else if k == 7 then f7 0 else if k == 8 then f8 0 else if k == 9 then f9 0 else if k == 10 then f10 0 else if k == 11 then f11 0 else f12 0))\n  0\n" 12 "-- 1 rc=1\nrail: unhandled error: an argument that is not the last\n  raised at main.rail:6:14\n-- 2 rc=1\nrail: unhandled error: left of an operator\n  raised at main.rail:7:8\n-- 3 rc=1\nrail: unhandled error: right of an operator\n  raised at main.rail:8:8\n-- 4 rc=1\nrail: unhandled error: in a list\n  raised at main.rail:9:14\n-- 5 rc=1\nrail: unhandled error: in a tuple\n  raised at main.rail:10:14\n-- 6 rc=1\nrail: unhandled error: the value of a let of a tuple\n  raised at main.rail:12:20\n-- 7 rc=1\nrail: unhandled error: the body of a let of a tuple\n  raised at main.rail:16:3\n-- 8 rc=1\nrail: unhandled error: a condition\n  raised at main.rail:17:11\n-- 9 rc=1\nrail: unhandled error: an else\n  raised at main.rail:18:30\n-- 10 rc=1\nrail: unhandled error: a scrutinee\n  raised at main.rail:19:15\n-- 11 rc=1\nrail: unhandled error: an arm\n  raised at main.rail:23:10\n-- 12 rc=1\nrail: unhandled error: a guard\n  raised at main.rail:26:10"
   -- t721: the x86-64 back end is as it was: `error` builds its value in place, and neither the
   -- place nor a capture reaches it (compile_x86 does not run err_loc_decls or err_capture_decls)
   let t721 = driver_x86_error_value sd
@@ -12601,7 +12721,7 @@ run_tests _ =
   -- stops the program there (one run each: a let, a let of a tuple, a lambda's parameter, a
   -- pattern variable in an arm and in its guard, a pattern variable a match yields, `_`). Until
   -- 2026-12-20 each printed "went on" and only main's return said so.
-  let t724 = driver_loud_each "a_name_bound_again_is_another_name" "may x = if x == 0 then error \"may zero\" else x\ntype Box = | Box v\nby_let u =\n  let r = may 0\n  let r = 5\n  if is_error r then \"no\" else \"went on\"\nby_tuple u =\n  let r = may 0\n  let (r, k) = (5, 6)\n  if is_error r then \"no\" else \"went on\"\nby_lambda u =\n  let r = may 0\n  (\\r -> if is_error r then \"no\" else \"went on\") 5\nby_arm u =\n  let r = may 0\n  match Box 5\n    | Box r -> if is_error r then \"no\" else \"went on\"\nby_guard u =\n  let r = may 0\n  match Box 5\n    | Box r if is_error r -> \"no\"\n    | _ -> \"went on\"\nby_forward u =\n  let r = may 0\n  let s = match Box 5\n    | Box r -> r\n  if is_error s then \"no\" else \"went on\"\nby_underscore u =\n  let _ = may 0\n  let _ = 5\n  if is_error _ then \"no\" else \"went on\"\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (if k == 1 then by_let 0 else if k == 2 then by_tuple 0 else if k == 3 then by_lambda 0 else if k == 4 then by_arm 0 else if k == 5 then by_guard 0 else if k == 6 then by_forward 0 else by_underscore 0)\n  0\n" 7 "-- 1 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 2 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 3 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 4 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 5 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 6 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 7 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24"
+  let t724 = driver_loud_each "a_name_bound_again_is_another_name" [] "may x = if x == 0 then error \"may zero\" else x\ntype Box = | Box v\nby_let u =\n  let r = may 0\n  let r = 5\n  if is_error r then \"no\" else \"went on\"\nby_tuple u =\n  let r = may 0\n  let (r, k) = (5, 6)\n  if is_error r then \"no\" else \"went on\"\nby_lambda u =\n  let r = may 0\n  (\\r -> if is_error r then \"no\" else \"went on\") 5\nby_arm u =\n  let r = may 0\n  match Box 5\n    | Box r -> if is_error r then \"no\" else \"went on\"\nby_guard u =\n  let r = may 0\n  match Box 5\n    | Box r if is_error r -> \"no\"\n    | _ -> \"went on\"\nby_forward u =\n  let r = may 0\n  let s = match Box 5\n    | Box r -> r\n  if is_error s then \"no\" else \"went on\"\nby_underscore u =\n  let _ = may 0\n  let _ = 5\n  if is_error _ then \"no\" else \"went on\"\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (if k == 1 then by_let 0 else if k == 2 then by_tuple 0 else if k == 3 then by_lambda 0 else if k == 4 then by_arm 0 else if k == 5 then by_guard 0 else if k == 6 then by_forward 0 else by_underscore 0)\n  0\n" 7 "-- 1 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 2 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 3 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 4 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 5 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 6 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24\n-- 7 rc=1\nrail: unhandled error: may zero\n  raised at main.rail:1:24"
   -- t725, t726 (the fourth review, 2026-12-20): the two defects its probes found.
   -- t725: a local named like a function that inspects its parameter is a closure where it is
   -- called, not that function. `check` inspects; a parameter, a let, a lambda's parameter, a
@@ -12616,10 +12736,10 @@ run_tests _ =
   -- of 1000 bindings, each a call, and one that also binds `check`, compile inside
   -- driver_loud's 20 seconds (2.4 s measured, as before the fix; 40 s with every binder taken
   -- for a candidate in ec_cands; the first cut of the fix took 101 s for one function of 700).
-  let t725a = driver_loud_each "a_local_named_like_a_function_that_inspects" "type Box = | Box f\nmay x = if x == 0 then error \"may zero\" else x\ncheck r = if is_error r then \"caught\" else \"ok\"\nby_param check v = check (may v)\nby_let v =\n  let check = (\\x -> \"ignored\")\n  check (may v)\nby_lam v = (\\check -> check (may v)) (\\x -> \"ignored\")\nby_tup v =\n  let (check, k) = ((\\x -> \"ignored\"), 1)\n  check (may v)\nby_arm v = match Box (\\x -> \"ignored\")\n  | Box check -> check (may v)\nby_guard v = match Box (\\x -> \"ignored\")\n  | Box check if check (may v) == \"zzz\" -> \"no\"\n  | _ -> \"ignored\"\nname_param check v =\n  let e = may v\n  check e\nfwd check r = check r\nname_fwd v = fwd (\\x -> \"ignored\") (may v)\nname_let v =\n  let e = may v\n  let check = (\\x -> \"ignored\")\n  check e\nname_lam v =\n  let e = may v\n  (\\check -> check e) (\\x -> \"ignored\")\nname_tup v =\n  let e = may v\n  let (check, k) = ((\\x -> \"ignored\"), 1)\n  check e\nname_arm v =\n  let e = may v\n  match Box (\\x -> \"ignored\")\n    | Box check -> check e\nname_guard v =\n  let e = may v\n  match Box (\\x -> \"ignored\")\n    | Box check if check e == \"zzz\" -> \"no\"\n    | _ -> \"ignored\"\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (if k == 1 then by_param (\\x -> \"ignored\") 0 else if k == 2 then by_let 0 else if k == 3 then by_lam 0 else if k == 4 then by_tup 0 else if k == 5 then by_arm 0 else if k == 6 then by_guard 0 else if k == 7 then name_param (\\x -> \"ignored\") 0 else if k == 8 then name_fwd 0 else if k == 9 then name_let 0 else if k == 10 then name_lam 0 else if k == 11 then name_tup 0 else if k == 12 then name_arm 0 else name_guard 0)\n  let _ = print \"went on\"\n  0\n" 13 (join "\n" (map (\i -> cat ["-- ", show (i + 1), " rc=1\nrail: unhandled error: may zero\n  raised at main.rail:2:24"]) (range 13)))
+  let t725a = driver_loud_each "a_local_named_like_a_function_that_inspects" [("lib.rail", "type Box = | Box f\nmay x = if x == 0 then error \"may zero\" else x\nby_param check v = check (may v)\nby_let v =\n  let check = (\\x -> \"ignored\")\n  check (may v)\nby_lam v = (\\check -> check (may v)) (\\x -> \"ignored\")\nby_tup v =\n  let (check, k) = ((\\x -> \"ignored\"), 1)\n  check (may v)\nby_arm v = match Box (\\x -> \"ignored\")\n  | Box check -> check (may v)\nby_guard v = match Box (\\x -> \"ignored\")\n  | Box check if check (may v) == \"zzz\" -> \"no\"\n  | _ -> \"ignored\"\nname_param check v =\n  let e = may v\n  check e\nfwd check r = check r\nname_fwd v = fwd (\\x -> \"ignored\") (may v)\nname_let v =\n  let e = may v\n  let check = (\\x -> \"ignored\")\n  check e\nname_lam v =\n  let e = may v\n  (\\check -> check e) (\\x -> \"ignored\")\nname_tup v =\n  let e = may v\n  let (check, k) = ((\\x -> \"ignored\"), 1)\n  check e\nname_arm v =\n  let e = may v\n  match Box (\\x -> \"ignored\")\n    | Box check -> check e\nname_guard v =\n  let e = may v\n  match Box (\\x -> \"ignored\")\n    | Box check if check e == \"zzz\" -> \"no\"\n    | _ -> \"ignored\"\n")] "import \"lib.rail\"\ncheck r = if is_error r then \"caught\" else \"ok\"\nmain =\n  let k = parse_int (head (tail args))\n  let _ = print (if k == 1 then by_param (\\x -> \"ignored\") 0 else if k == 2 then by_let 0 else if k == 3 then by_lam 0 else if k == 4 then by_tup 0 else if k == 5 then by_arm 0 else if k == 6 then by_guard 0 else if k == 7 then name_param (\\x -> \"ignored\") 0 else if k == 8 then name_fwd 0 else if k == 9 then name_let 0 else if k == 10 then name_lam 0 else if k == 11 then name_tup 0 else if k == 12 then name_arm 0 else name_guard 0)\n  let _ = print \"went on\"\n  0\n" 13 (join "\n" (map (\i -> cat ["-- ", show (i + 1), " rc=1\nrail: unhandled error: may zero\n  raised at lib.rail:2:24"]) (range 13)))
   let t725b = driver_loud "the_function_again_where_the_local_ends" [] "type Box = | Box f\nmay x = if x == 0 then error \"may zero\" else x\ncheck r = if is_error r then \"caught\" else \"ok\"\nafter_let v =\n  let a = (let check = 5 in check + 1)\n  check (may v)\nafter_lam v =\n  let g = (\\check -> 0)\n  check (may v)\nafter_tup v =\n  let a = (let (check, k) = (5, 6) in check + k)\n  check (may v)\nafter_arm v =\n  let a = (match Box 5\n    | Box check -> check)\n  check (may v)\nname_after_let v =\n  let e = may v\n  let a = (let check = 5 in check + 1)\n  check e\nname_after_lam v =\n  let e = may v\n  let g = (\\check -> 0)\n  check e\nname_after_tup v =\n  let e = may v\n  let a = (let (check, k) = (5, 6) in check + k)\n  check e\nname_after_arm v =\n  let e = may v\n  let a = (match Box 5\n    | Box check -> check)\n  check e\nmain =\n  let _ = print (after_let 0)\n  let _ = print (after_lam 0)\n  let _ = print (after_tup 0)\n  let _ = print (after_arm 0)\n  let _ = print (name_after_let 0)\n  let _ = print (name_after_lam 0)\n  let _ = print (name_after_tup 0)\n  let _ = print (name_after_arm 0)\n  let _ = print (check (may 1))\n  0\n" "rc=0\n-- stdout\ncaught\ncaught\ncaught\ncaught\ncaught\ncaught\ncaught\ncaught\nok\n-- stderr"
   let many_lets = join "" (map (\i -> cat ["  let a", show i, " = add v ", show i, "\n"]) (range 1000))
-  let t725c = driver_loud "a_thousand_bindings_compile_in_the_alarm" [] (cat ["may x = if x == 0 then error \"may zero\" else x\ncheck r = if is_error r then 1 else 0\nadd a b = a + b\nf v =\n", many_lets, "  let r = may v\n  check r + a999\ng check v =\n", many_lets, "  check a999\nmain =\n  let _ = print (show (f 0))\n  let _ = print (show (g (\\x -> x + 1) 0))\n  0\n"]) "rc=0\n-- stdout\n1000\n1000\n-- stderr"
+  let t725c = driver_loud "a_thousand_bindings_compile_in_the_alarm" [("lib.rail", cat ["may x = if x == 0 then error \"may zero\" else x\nadd a b = a + b\ng check v =\n", many_lets, "  check a999\n"])] (cat ["import \"lib.rail\"\ncheck r = if is_error r then 1 else 0\nf v =\n", many_lets, "  let r = may v\n  check r + a999\nmain =\n  let _ = print (show (f 0))\n  let _ = print (show (g (\\x -> x + 1) 0))\n  0\n"]) "rc=0\n-- stdout\n1000\n1000\n-- stderr"
   let t725 = t725a && t725b && t725c
   -- t726: an error one thread kept and another looked at (runtime/arm64/effects.s: the object
   -- names the thread that kept it, _rail_err_seen, and main's check sums every thread on
@@ -12844,7 +12964,7 @@ run_tests _ =
   -- brackets), and a clause may hold a `let`; a self call is not renamed where a let, a tuple let,
   -- a pattern or a parameter binds the function's name (2026-12-18, round 3 of the review); a
   -- clause may go on over an indented line
-  let t651 = run_test "contract_holds" "clamp x lo hi\n  requires lo <= hi\n  ensures result >= lo && result <= hi\n  = if x < lo then lo else if x > hi then hi else x\nsafe_div a b requires b != 0 = a / b\nmain =\n  let _ = print (show (clamp 15 0 10))\n  let _ = print (show (clamp (0 - 3) 0 10))\n  let _ = print (show (safe_div 10 2))\n  0" "10\n0\n5" && run_test "contract_words_as_names" "requires x = x > 0\ng x requires (requires x) ensures (let ensures = result + 1 in ensures > 1) = x\nh x requires let y = x + 1 in y > 1 = x\nmain =\n  let ensures = \"requires\"\n  let _ = print ensures\n  let _ = print (show (g 2))\n  let _ = print (show (h 2))\n  0" "requires\n2\n2" && run_test "contract_tail_rename_respects_shadowing" "g n acc ensures result >= 0 = if n == 0 then acc else\n  let g = \\a b -> b + 100\n  g 0 acc\nh n acc ensures result >= 0 = if n == 0 then acc else\n  let (h, z) = (\\a b -> b + 100, 0)\n  h z acc\ntype Box = | Box f\nk n acc ensures result >= 0 = if n == 0 then acc else match Box (\\a b -> b + 100)\n  | Box k -> k 0 acc\ntw tw x ensures result >= 0 = tw x 1\nmain =\n  let _ = print (show (g 1 7))\n  let _ = print (show (h 1 7))\n  let _ = print (show (k 1 7))\n  let _ = print (show (tw (\\a b -> a + b + 100) 5))\n  0" "107\n107\n107\n106" && run_test "contract_clause_over_lines" "f x requires x > 0 &&\n    x < 10 = x\nmain =\n  let _ = print (show (f 5))\n  0" "5" && run_test "contract_closure_result" "cl x requires x >= 0 = \\y -> x + y\nce x requires x >= 0 = \\y -> \\w -> x + y + w\nch x requires x >= 0 = (x, \\y -> x + y)\ncb x requires x >= 0 ensures true = \\y -> x + y\nmain =\n  let c = cl 5\n  let _ = print (show (c 2))\n  let e = ce 5\n  let _ = print (show (e 2 1))\n  let (v, g) = ch 5\n  let _ = print (show (v + g 2))\n  let b = cb 1\n  let _ = print (show (b 2))\n  0" "7\n8\n12\n3" && run_test "contract_result_parameter_with_requires_only" "h result requires result > 0 = result + 1\nmain =\n  let _ = print (show (h 1))\n  0" "2" && run_test "contract_word_inside_square_brackets" "requires x = x > 0\nk x requires head [requires x, true] = x\nmain =\n  let _ = print (show (k 4))\n  0" "4" && run_test "contract_tail_rename_respects_a_lambda_parameter" "la n acc ensures result >= 0 = if n == 0 then acc else (\\la -> la 0 acc) (\\a b -> b + 100)\nmain =\n  let _ = print (show (la 1 7))\n  0" "107"
+  let t651 = run_test "contract_holds" "clamp x lo hi\n  requires lo <= hi\n  ensures result >= lo && result <= hi\n  = if x < lo then lo else if x > hi then hi else x\nsafe_div a b requires b != 0 = a / b\nmain =\n  let _ = print (show (clamp 15 0 10))\n  let _ = print (show (clamp (0 - 3) 0 10))\n  let _ = print (show (safe_div 10 2))\n  0" "10\n0\n5" && run_test "contract_words_as_names" "requires x = x > 0\ng x requires (requires x) ensures (let ensures = result + 1 in ensures > 1) = x\nh x requires let y = x + 1 in y > 1 = x\nmain =\n  let ensures = \"requires\"\n  let _ = print ensures\n  let _ = print (show (g 2))\n  let _ = print (show (h 2))\n  0" "requires\n2\n2" && driver_expect_error sd "contract_local_named_like_its_function_refused" "asm" "g n acc ensures result >= 0 = if n == 0 then acc else\n  let g = \\a b -> b + 100\n  g 0 acc\nh n acc ensures result >= 0 = if n == 0 then acc else\n  let (h, z) = (\\a b -> b + 100, 0)\n  h z acc\ntype Box = | Box f\nk n acc ensures result >= 0 = if n == 0 then acc else match Box (\\a b -> b + 100)\n  | Box k -> k 0 acc\ntw tw x ensures result >= 0 = tw x 1\nmain =\n  let _ = print (show (g 1 7))\n  let _ = print (show (h 1 7))\n  let _ = print (show (k 1 7))\n  let _ = print (show (tw (\\a b -> a + b + 100) 5))\n  0" "\n4 type error(s)" && run_test "contract_clause_over_lines" "f x requires x > 0 &&\n    x < 10 = x\nmain =\n  let _ = print (show (f 5))\n  0" "5" && run_test "contract_closure_result" "cl x requires x >= 0 = \\y -> x + y\nce x requires x >= 0 = \\y -> \\w -> x + y + w\nch x requires x >= 0 = (x, \\y -> x + y)\ncb x requires x >= 0 ensures true = \\y -> x + y\nmain =\n  let c = cl 5\n  let _ = print (show (c 2))\n  let e = ce 5\n  let _ = print (show (e 2 1))\n  let (v, g) = ch 5\n  let _ = print (show (v + g 2))\n  let b = cb 1\n  let _ = print (show (b 2))\n  0" "7\n8\n12\n3" && run_test "contract_result_parameter_with_requires_only" "h result requires result > 0 = result + 1\nmain =\n  let _ = print (show (h 1))\n  0" "2" && run_test "contract_word_inside_square_brackets" "requires x = x > 0\nk x requires head [requires x, true] = x\nmain =\n  let _ = print (show (k 4))\n  0" "4" && driver_expect_error sd "contract_lambda_parameter_named_like_its_function_refused" "asm" "la n acc ensures result >= 0 = if n == 0 then acc else (\\la -> la 0 acc) (\\a b -> b + 100)\nmain =\n  let _ = print (show (la 1 7))\n  0" "`la` is a local here"
   -- t652: an ensures clause sees the value returned as `result`, and the arguments the caller
   -- passed (not a tail loop's last turn's); a self call not in tail position is checked on each
   -- return; a function passed as a value goes through its ensures check; the turns of a tail
@@ -12897,7 +13017,8 @@ run_tests _ =
   let t525 = driver_import_clash sd
   let t526 = driver_expect_error sd "cat_idiom_refused" "asm" "cat parts = join \"\" parts\nmain =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n" "'cat' is a builtin, and this definition says what it does: delete it (a builtin has no value form: where `cat` is passed as a value, write `\\xs -> cat xs`)"
   let t527 = driver_runtime_c_names sd
-  let s_names = (if t523 then 1 else 0) + (if t524 then 1 else 0) + (if t525 then 1 else 0) + (if t526 then 1 else 0) + (if t527 then 1 else 0)
+  let t528 = driver_local_call_shadow sd
+  let s_names = (if t523 then 1 else 0) + (if t524 then 1 else 0) + (if t525 then 1 else 0) + (if t526 then 1 else 0) + (if t527 then 1 else 0) + (if t528 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -12906,7 +13027,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud + s_names
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/596 tests passed"]
+  let summary = cat [show total, "/597 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -14769,11 +14890,12 @@ compile_x86 prefix path =
   let _ = print (cat ["Compiling ", path, " → x86_64 (", show (length src), " chars)..."])
   let (toks, positions) = tokenize_with_pos src
   let ntoks = length toks
-  let (wdecls, dflags) = mod_resolve (pprog_pin toks pin) path
+  let pds = pprog_pin toks pin
+  let (wdecls, dflags) = mod_resolve pds path
   let decls = ct_stamp_decls (at_strip_decls wdecls) path
   let errs = ce_decls decls
   let nerrs0 = report_errors errs positions ntoks path + int_literals_out_of_range toks positions path 0 + guards_unsupported decls path "x86" + check_patterns decls + float_builtin_redefined decls path + builtin_redefined decls path + dup_defs wdecls dflags path
-  let nerrs = if nerrs0 > 0 then nerrs0 else type_gate wdecls path
+  let nerrs = if nerrs0 > 0 then nerrs0 else type_gate wdecls path (mod_vis pds)
   if nerrs > 0 then
     let _ = print (cat [show nerrs, " error(s) found"])
     1

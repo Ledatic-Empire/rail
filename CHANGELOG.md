@@ -5,6 +5,22 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- A local called by the name of a function its own file can see (the file's own, or one a file it
+  imports directly defines) is refused at the call (t528, `hm_local_calls_top`, `mod_vis`;
+  LOUD step 4b, `docs/research/2026-12-18-module-names-loud.md` c11, c30). The local answered,
+  while the call read as one of the function. A local of that name used as a value still runs,
+  and a library's own parameter is judged by what its file sees, not by the program's names
+  (`mapi`'s `f` in a program that defines `f`). t497, t514 and t480 lost the rows that called
+  such a local; t514's moved to t528, refused.
+  From a review before this landed (2026-12-20; rows asl, prv and asv of t528, and its `types`
+  check): the table lists each name as the file's own text spells it (`mod_vis` reads the
+  source spelling back from the prefixes `as` lines put on, `mod_pfx`), so a file is judged the
+  same however it is imported. A library's parameter called like its own function was refused
+  under a plain import and built under `as M` (printing 15), and one called like its own `_`
+  function built; both are refused. A program that reads a library `as M` no longer sees its
+  bare names through another file's plain import of it (a `let x = \v -> ..` called beside
+  `M_x` was refused). `rail_native types` hands `mod_vis` the parser's list, as the build does:
+  it printed `type errors: 0` for a program the build refused.
 - **A contract's body goes with its function's name** (2026-12-21, in t525; where the contracts
   of 2026-12-20 met module names, LOUD). A function with an `ensures` clause is compiled as two,
   `f` and `f.contract`. Two files each with a contracted `_p` of their own were refused as
@@ -13,7 +29,9 @@ All notable changes to Rail are documented here.
   `'f.contract'`. `runtime_c_names` (t527) gained the nine pthread calls the runtime makes since
   the thread limits. It refuses a program that defines `exit` or `write`: the runtime's own calls
   no longer reach such a function (t638), the calls the compiler emits for a match with no arm
-  left and for the overflow trap would (t634). `tools/release/publish_seed.rail` lost its `cat` line.
+  left and for the overflow trap would (t634). Five tests of 2026-12-20 called a local
+  named like a function of the same file, which t528 refuses: t713, t717 and t725 keep the local
+  in an imported file that cannot see the function, and t651 holds the refusal. `tools/release/publish_seed.rail` lost its `cat` line.
 - **A name has one meaning in each file** (2026-12-18, t525 to t527; step 4 of
   `docs/research/2026-12-18-module-names-loud.md`, cases c06, c09, c15, c19, c20, c23). A file
   that defines a name a file it imports directly defines differently is refused at its own
