@@ -9,7 +9,11 @@
 -- (tools/v5/link_lib.rail) reports a label defined twice by its function's name, and tools/v5
 -- imports only stdlib and itself (tools/verify/stdlib_alone.rail); tools/ast.rail imports it for
 -- every other pass.
-demangle s = if str_contains ".mod" s then demangle_from s 0 else s
+demangle s = demangle_priv (if str_contains ".mod" s then demangle_from s 0 else s)
+-- a file's own `_` name (<name>.priv, an import's, 2026-12-18) as the file spells it
+demangle_priv s =
+  let k = str_find ".priv" s
+  if k < 0 then s else demangle_priv (cat [str_sub s 0 k, str_sub s (k + 5) (length s - k - 5)])
 -- i: where in s to look for the next ".mod"
 demangle_from s i =
   let k = str_find ".mod" (str_sub s i (length s - i))

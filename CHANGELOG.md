@@ -5,6 +5,17 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **`import ... as M` and a file's `_` names are the file's own** (2026-12-18, t524; step 3 of
+  `docs/research/2026-12-18-module-names-loud.md`, cases c01 to c05). Under `as M` a library's
+  functions were renamed `M_<name>` but its own calls kept the bare name: beside a program's
+  `helper` the library's `M_pub 5` printed 500 (6 is right), and alone it was refused as
+  `'helper' is not defined`. Both now print 6: the calls are renamed with the functions
+  (`prefix_decls_ast`, on the resolver's walk `mod_rw`, so a local of that name is left alone). A
+  library's `_p` was dropped from the library itself, so its calls reached the program's `_p`
+  (printed 7, 5 is right) or nothing (refused); now it is renamed `_p.priv` where the file is
+  imported, with every call of it (`filter_exports_ast`), the program's `_p` is its own, and a
+  program that names another file's `_p` is told `'_p' is not defined`. Messages print the
+  source spelling (`demangle`).
 - **An import cycle is refused by name** (2026-12-18, t523; step 1 of
   `docs/research/2026-12-18-module-names-loud.md`, case c28). Until then the parser read the
   cycle forever and the compiler hung with no output (measured: killed by a 10 s alarm). The

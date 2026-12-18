@@ -589,7 +589,7 @@ import "stdlib/json.rail"
 import "stdlib/math.rail"
 ```
 
-The imported file is tokenized, parsed, and its declarations are spliced into the current compilation. Functions whose names start with `_` are considered private and are not exported.
+The imported file is tokenized, parsed, and its declarations are spliced into the current compilation. Functions whose names start with `_` are private to their file (below).
 
 Each file is a module, and a function belongs to the file that defines it (since 2026-12-13):
 
@@ -632,54 +632,31 @@ these are names like any other: a program may define its own `sha256_hex` beside
 calls reach its own. There is no `export` list yet: everything a file defines is visible to the
 files that import it.
 
-### Known defects: two exceptions to the module rule
+### Private names and qualified imports
 
-Each gives a wrong answer with no message. Both were there before function names belonged to
-their file (the compiler of stage 1 prints the same), and whether the two features are rebuilt
-or removed is not decided.
+A function whose name starts with `_` belongs to its file alone (since 2026-12-18). The file's
+own calls reach it; a file that imports it cannot name it (`'_p' is not defined`), and a `_p`
+of the importer's own is another function. With `up.rail`
 
-1. **`import ... as M`**: the library's calls inside its own bodies are not prefixed, so they
-   reach the importing program's unprefixed function of that name. With `ql.rail`
+```rail
+_p x = 5
+pub x = _p x
+```
 
-   ```rail
-   helper x = x + 1
-   pub x = helper x
-   ```
+this program prints `5 7`:
 
-   this program prints `500` (the program's `helper`), where `import "ql.rail"` and `pub 5`
-   print `6`:
+```rail
+import "up.rail"
+_p x = 7
+main =
+  let _ = print (cat [show (pub 1), " ", show (_p 1)])
+  0
+```
 
-   ```rail
-   import "ql.rail" as M
-   helper x = x * 100
-   main =
-     let _ = print (show (M_pub 5))
-     0
-   ```
-
-2. **A `_` name is dropped from its own file**: a function whose name starts with `_` is removed
-   from the library itself, not only from what its importers see, so the library's calls reach
-   the importing program's function of that name, or nothing. With `up.rail`
-
-   ```rail
-   _p x = 5
-   pub x = _p x
-   ```
-
-   this program prints `7` (the program's `_p`), where a library function named `p` gives `5`;
-   without the program's `_p` it is refused (`'_p' is not defined`):
-
-   ```rail
-   import "up.rail"
-   _p x = 7
-   main =
-     let _ = print (show (pub 1))
-     0
-   ```
-
-### Qualified Imports
-
-Use `as` to prefix all imported names:
+`import "file.rail" as M` gives each function of the file the name `M_<name>` in the importing
+program, and the file's own calls of them are renamed with them, so they reach the file's own
+functions whatever the importer defines. The bare name is not brought in: after
+`import "ql.rail" as M`, `pub 5` is `'pub' is not defined` and `M_pub 5` is the library's.
 
 ```rail
 import "stdlib/math.rail" as M
@@ -689,7 +666,10 @@ main =
   0
 ```
 
-All functions from the imported module get the prefix `M_`.
+Until 2026-12-18 both broke the module rule with no message: a library's calls inside its own
+bodies kept the bare name under `as M` and reached the importer's function of that name, and a
+`_` function was dropped from its own file, so its calls reached the importer's `_` function or
+nothing.
 
 ### Link Pragma
 

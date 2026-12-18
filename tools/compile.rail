@@ -978,17 +978,34 @@ pfp_count ts =
     (n + 1, r)
   else (0, ts)
 
--- an imported module keeps its fns except those named with a leading underscore
-filter_exports_ast decls =
+-- An imported file's `_` functions are its own (2026-12-18, LOUD step 3): each is renamed
+-- <name>.priv, and every reference to it in the imported declarations with it, so the file's own
+-- calls reach it and an importer's `_` name of the same spelling is another function (until then
+-- the import dropped them, and the file's calls reached the importer's or nothing; research
+-- doc c03, c04). A name with a `.` came through a deeper import and is that file's already. An
+-- importer cannot write the `.`, so a use of another file's `_` name is 'not defined'.
+filter_exports_ast decls = rename_fns_ast (priv_view decls) "" decls
+priv_view decls =
   if decls == [] then []
   else
-    let d = head decls
-    if ast_private_fn d then filter_exports_ast (tail decls)
-    else cons d (filter_exports_ast (tail decls))
-ast_private_fn d = match d
-  | DFn nm ps b -> str_starts_with "_" nm
-  | DCopy x -> ast_private_fn x
+    let n = mod_fn_name (mod_inner (head decls))
+    let rest = priv_view (tail decls)
+    if str_starts_with "_" n && str_contains "." n == false && is_dfn (mod_inner (head decls)) then cons (n, "", cat [n, ".priv"], "") rest else rest
+is_dfn d = match d
+  | DFn n ps b -> true
   | _ -> false
+-- the declarations with each function the view names renamed, and every reference to one of them
+-- in every function body rewritten to the new spelling (a local of that name is left alone,
+-- mod_rw's scope); pfx is put before every other function name with no `.` in it (`as M`)
+rename_fns_ast view pfx decls = if decls == [] then [] else cons (rename_fn_ast view pfx (head decls)) (rename_fns_ast view pfx (tail decls))
+rename_fn_ast view pfx d = match d
+  | DFn nm ps b ->
+    let (k, a, z) = mod_view_of nm view
+    let nn = if k == "" then a else if pfx != "" && str_contains "." nm == false then cat [pfx, nm] else nm
+    let b2 = if view == [] then b else mod_rw b ps 0 (view, "", arr_new 1 [])
+    DFn nn ps b2
+  | DCopy x -> DCopy (rename_fn_ast view pfx x)
+  | _ -> d
 
 -- A parse error inside an imported file carries a token count of THAT file, which the
 -- reporter would read against the importing file's positions (2026-11-24: an error in
@@ -1056,14 +1073,19 @@ reloc_errs_guard g cx = match g
   | NoGuard -> NoGuard
   | Guard n -> Guard (reloc_errs n cx)
 
--- `import m as M`: the module's fns are renamed M_<name>
-prefix_decls_ast pfx decls =
+-- `import m as M`: the module's functions are renamed M_<name>, and every reference to one of
+-- them in its declarations with them (2026-12-18, LOUD step 3; until then the references kept
+-- the bare name, so a library's own call reached the importer's function of that name, research
+-- doc c01, or nothing, c02). A name with a `.` (another file's `_` name, a generated one) keeps
+-- its spelling.
+prefix_decls_ast pfx decls = rename_fns_ast (prefix_view pfx decls) pfx decls
+prefix_view pfx decls =
   if decls == [] then []
-  else cons (ast_prefix_fn pfx (head decls)) (prefix_decls_ast pfx (tail decls))
-ast_prefix_fn pfx d = match d
-  | DFn nm ps b -> DFn (append pfx nm) ps b
-  | DCopy x -> DCopy (ast_prefix_fn pfx x)
-  | _ -> d
+  else
+    let d = mod_inner (head decls)
+    let n = mod_fn_name d
+    let rest = prefix_view pfx (tail decls)
+    if is_dfn d && str_contains "." n == false then cons (n, "", cat [pfx, n], "") rest else rest
 
 pdcl ts =
   let ts2 = sn ts
@@ -10557,6 +10579,37 @@ driver_import_cycle sd =
   let _ = print (if ok1 && ok2 then "  PASS: both cycles refused by name" else cat ["  FAIL: ", o1, "\n---\n", o2])
   ok1 && ok2
 
+-- t524: `import ... as M` and a file's `_` names are the file's own (2026-12-18, LOUD step 3,
+-- docs/research/2026-12-18-module-names-loud.md c01 to c05). A library whose functions call
+-- each other, imported `as M` beside a program with a function of one of those names (c01, until
+-- then 500: the library's call reached the program's) and alone (c02, until then refused, its
+-- own call undefined); a library's `_p` beside a program's `_p` (c03, until then 7) and alone
+-- (c04, until then refused); a bare use of a name imported `as M` (c05) and of another file's
+-- `_` name are not defined; on the x86 path the library's `_p` is its own too.
+driver_as_and_private sd =
+  let _ = print "  --- as_and_private_names_are_the_files_own ---"
+  let l = cat [sd, "/ap_lib.rail"]
+  let q = cat [sd, "/ap_priv.rail"]
+  let _ = write_file l "helper x = x + 1\npub x = helper x\n"
+  let _ = write_file q "_p x = 5\npub2 x = _p x\n"
+  let progs = [("c01", cat ["import \"", l, "\" as M\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (M_pub 5), \" \", show (helper 5)])\n  0\n"], "6 500\nrc=0;"), ("c02", cat ["import \"", l, "\" as M\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "6\nrc=0;"), ("c03", cat ["import \"", q, "\"\n_p x = 7\nmain =\n  let _ = print (cat [show (pub2 1), \" \", show (_p 1)])\n  0\n"], "5 7\nrc=0;"), ("c04", cat ["import \"", q, "\"\nmain =\n  let _ = print (show (pub2 1))\n  0\n"], "5\nrc=0;"), ("c05", cat ["import \"", l, "\" as M\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "'pub' is not defined"), ("prv", cat ["import \"", q, "\"\nmain =\n  let _ = print (show (_p 1))\n  0\n"], "'_p' is not defined")]
+  let bad = ap_bad sd progs
+  let x = cat [sd, "/ap_x86.rail"]
+  let _ = write_file x (cat ["import \"", q, "\"\n_p x = 7\nmain =\n  let _ = print (cat [show (pub2 1), \" \", show (_p 1)])\n  0\n"])
+  let ox = shell (cat ["./rail_native --out-prefix ", sd, "/ap_x86 x86 ", x, " 2>&1; echo \"rc=$?;\""])
+  let okx = str_contains "rc=0;" ox && str_contains "error" ox == false
+  let _ = print (if bad == "" && okx then "  PASS: each library's calls reach its own; a bare or another file's private name is not defined" else cat ["  FAIL: ", bad, if okx then "" else cat ["\nx86: ", ox]])
+  bad == "" && okx
+ap_bad sd progs =
+  if progs == [] then ""
+  else
+    let (k, src, want) = head progs
+    let p = cat [sd, "/ap_", k, ".rail"]
+    let _ = write_file p src
+    let o = shell (cat ["perl -e 'alarm 30; exec @ARGV' -- ./rail_native --out-prefix ", sd, "/ap_", k, " run ", p, " 2>&1 < /dev/null; echo \"rc=$?;\""])
+    let rest = ap_bad sd (tail progs)
+    if str_contains want o then rest else cat ["\n", k, " wanted ", want, ": ", o, rest]
+
 driver_expect_error_own_dir sd =
   let _ = print "  --- expect_error_writes_in_its_own_directory ---"
   let tok = cat ["planted_", last_of (split "/" sd)]
@@ -12653,7 +12706,8 @@ run_tests _ =
   let s_ct = (if t650 then 1 else 0) + (if t651 then 1 else 0) + (if t652 then 1 else 0) + (if t653 then 1 else 0) + (if t654 then 1 else 0) + (if t655 then 1 else 0) + (if t656 then 1 else 0) + (if t657 then 1 else 0) + (if t658 then 1 else 0) + (if t659 then 1 else 0) + (if t660 then 1 else 0) + (if t661 then 1 else 0) + (if t662 then 1 else 0) + (if t663 then 1 else 0) + (if t664 then 1 else 0)
   -- t523 onward: module names, LOUD (2026-12-18, docs/research/2026-12-18-module-names-loud.md)
   let t523 = driver_import_cycle sd
-  let s_names = (if t523 then 1 else 0)
+  let t524 = driver_as_and_private sd
+  let s_names = (if t523 then 1 else 0) + (if t524 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -12662,7 +12716,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud + s_names
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/592 tests passed"]
+  let summary = cat [show total, "/593 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
