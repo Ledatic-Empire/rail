@@ -1,0 +1,4 @@
+strlen s = 42
+main =
+  let _ = print (show (length "abc"))
+  0

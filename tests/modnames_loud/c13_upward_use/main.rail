@@ -1,0 +1,5 @@
+import "lib.rail"
+helper x = x * 3
+main =
+  let _ = print (show (pub 2))
+  0

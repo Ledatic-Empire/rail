@@ -1,0 +1,4 @@
+cat xs = "own"
+main =
+  let _ = print (cat ["a", "b"])
+  0

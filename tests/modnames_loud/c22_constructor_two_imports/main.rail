@@ -1,0 +1,5 @@
+import "a.rail"
+import "b.rail"
+main =
+  let _ = print (show (ma 1))
+  0

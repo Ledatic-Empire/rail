@@ -1,0 +1,3 @@
+twice length x = length (length x)
+inc x = x + 1
+main = twice inc 5
