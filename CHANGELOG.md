@@ -5,6 +5,12 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **An import cycle is refused by name** (2026-12-18, t523; step 1 of
+  `docs/research/2026-12-18-module-names-loud.md`, case c28). Until then the parser read the
+  cycle forever and the compiler hung with no output (measured: killed by a 10 s alarm). The
+  parser carries the imports it is reading (`pprog_stk`, each file by the path it was found at, with no shell call), and an
+  import of one of them is an error naming the chain: `import cycle: a.rail imports main.rail
+  imports a.rail`. A diamond is no cycle (t237).
 - **Translation validation knows the stack limit** (2026-12-18, integration of loud-stack with
   the validator). Every function now compares its frame with x28, so the validator's model starts
   x28 at its own stack's limit (`STACK_LIMIT` in `tools/independence/tv/machine.py`, the runtime's

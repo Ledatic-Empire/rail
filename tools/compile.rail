@@ -1600,15 +1600,26 @@ import_after_as r2 =
     r4
   else r2
 
+-- The words for an import already being read: the chain from that file down to this line.
+stk_ids stk = map (\e -> let (i, p) = e in i) stk
+import_cycle_msg path pid stk =
+  let chain = reverse (cons path (cycle_upto pid stk))
+  cat ["import cycle: ", join " imports " chain, "; a file cannot import itself, directly or through other imports"]
+cycle_upto pid stk =
+  if stk == [] then []
+  else
+    let (i, p) = head stk
+    if i == pid then [p] else cons p (cycle_upto pid (tail stk))
+
 -- An import line that found its file: the line itself (DImport, the file read and, once at_src_decls
 -- stamps it, the file the line is in), then the import's declarations ahead of the rest of the
 -- program, each function named M_<name> when the line ends `as M`.
-import_line path imp_decls r2 pin =
+import_line path imp_decls r2 pin stk =
   let r3 = sn r2
   if ct r3 == "id" && cv r3 == "as" then
     let (qname, r4) = xp "id" (ad r3)
-    cons (DImport path "") (import_merge (prefix_decls_ast (append qname "_") imp_decls) (pprog_pin r4 pin))
-  else cons (DImport path "") (import_merge imp_decls (pprog_pin r2 pin))
+    cons (DImport path "") (import_merge (prefix_decls_ast (append qname "_") imp_decls) (pprog_stk r4 pin stk))
+  else cons (DImport path "") (import_merge imp_decls (pprog_stk r2 pin stk))
 
 -- pprog_at: the program with positions (NAt, NSrc), for the type gate, through the resolver
 -- (mod_decls). pprog_ast: the same program with them stripped, which is what every other pass
@@ -1617,18 +1628,25 @@ import_line path imp_decls r2 pin =
 -- (DImport) and the merge's copies (DCopy), so every caller hands it to mod_resolve first.
 pprog_ast ts = at_strip_decls (pprog_at ts)
 pprog_at ts = mod_decls (pprog_pin ts PinOff)
-pprog_pin ts pin =
+pprog_pin ts pin = pprog_stk ts pin []
+-- stk: the imports being read on the way down to this text, innermost first, each (path as
+-- found, path). An import whose file is already on it is a cycle, refused by name (2026-12-18;
+-- until then the parser read the cycle forever and the compiler hung with no output). The path
+-- is compared as found, with no shell call (t515 holds a program without a clash to none): one
+-- file under two spellings may go round once more, but the spellings are finite, so the walk
+-- ends.
+pprog_stk ts pin stk =
   let ts2 = sn ts
   if ct ts2 == "eof" then []
   else if ct ts2 == "dir" then
     if cv ts2 == "generate" then
       let (desc, r) = xp "str" (ad ts2)
       let gen_decls = gen_compile_time desc
-      append gen_decls (pprog_pin r pin)
+      append gen_decls (pprog_stk r pin stk)
     else if cv ts2 == "grad" then
       let (gnm, r) = xp "id" (ad ts2)
-      cons (DGradMark gnm "") (pprog_pin r pin)
-    else pprog_pin (ad ts2) pin
+      cons (DGradMark gnm "") (pprog_stk r pin stk)
+    else pprog_stk (ad ts2) pin stk
   else if ct ts2 == "kw" then
     if cv ts2 == "import" then
       let r = ad ts2
@@ -1639,28 +1657,34 @@ pprog_pin ts pin =
         -- import would have defined, and the program died at load with the names unbound).
         let (path0, r2) = xp "str" r
         let path = resolve_quoted_import path0
-        if path == "" then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
+        if path == "" then cons (DErr (cat ["cannot open import \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_stk (import_after_as r2) pin stk)
+        else
+        let pid = path
+        if is_in pid (stk_ids stk) then cons (DErr (import_cycle_msg path pid stk) (show (length r2))) (pprog_stk (import_after_as r2) pin stk)
         else
           let (imp_src, perr) = pin_read pin "q" path0 path
-          if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
+          if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_stk (import_after_as r2) pin stk)
           else
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
-          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_pin imp_toks pin)) path imp_pos (length imp_toks) (show (length r2)))
-          import_line path imp_decls r2 pin
+          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_stk imp_toks pin (cons (pid, path) stk))) path imp_pos (length imp_toks) (show (length r2)))
+          import_line path imp_decls r2 pin stk
       else if ct (sn r) == "id" then
         -- Bare: import math | import math as M. A module found nowhere is a compile error, as a
         -- quoted import is (until 2026-12-11 a line was printed and the program compiled without it).
         let (name, r2) = xp "id" r
         let path = resolve_bare_import name
-        if path == "" then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_pin (import_after_as r2) pin)
+        if path == "" then cons (DErr (cat ["cannot open import '", name, "' (", bare_import_places name, ")"]) (show (length r2))) (pprog_stk (import_after_as r2) pin stk)
+        else
+        let pid = path
+        if is_in pid (stk_ids stk) then cons (DErr (import_cycle_msg path pid stk) (show (length r2))) (pprog_stk (import_after_as r2) pin stk)
         else
           let (imp_src, perr) = pin_read pin "b" name path
-          if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_pin (import_after_as r2) pin)
+          if length perr > 0 then cons (DErr perr (show (length r2))) (pprog_stk (import_after_as r2) pin stk)
           else
           let (imp_toks, imp_pos) = tokenize_with_pos imp_src
-          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_pin imp_toks pin)) path imp_pos (length imp_toks) (show (length r2)))
-          import_line path imp_decls r2 pin
-      else pprog_pin r pin
+          let imp_decls = at_src_decls path (relocate_import_errs (filter_exports_ast (pprog_stk imp_toks pin (cons (pid, path) stk))) path imp_pos (length imp_toks) (show (length r2)))
+          import_line path imp_decls r2 pin stk
+      else pprog_stk r pin stk
     else if cv ts2 == "link" then
       -- link "path.s": the program carries that assembly (2026-11-04). The file is read like a
       -- quoted import (the current directory, then beside the compiler), assembled by Rail's own
@@ -1670,21 +1694,21 @@ pprog_pin ts pin =
       -- path read and the name as written.
       let r = ad ts2
       let (path0, r2) = xp "str" r
-      if str_starts_with "-" path0 then pprog_pin r2 pin
+      if str_starts_with "-" path0 then pprog_stk r2 pin stk
       else
         let path = resolve_quoted_import path0
-        if path == "" then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_pin r2 pin)
-        else cons (DLink path path0) (pprog_pin r2 pin)
+        if path == "" then cons (DErr (cat ["cannot open link \"", path0, "\" (looked in the current directory and beside the compiler)"]) (show (length r2))) (pprog_stk r2 pin stk)
+        else cons (DLink path path0) (pprog_stk r2 pin stk)
     else
       let (d, r) = pdcl ts2
-      if ast_is_err d then cons d (pprog_pin (sks ts2) pin)
-      else cons d (pprog_pin r pin)
+      if ast_is_err d then cons d (pprog_stk (sks ts2) pin stk)
+      else cons d (pprog_stk r pin stk)
   else
     -- a definition (a head that starts with a keyword is a type or a foreign declaration, never
     -- a function, so only this branch can meet a contract)
     let (d, r) = pdcl ts2
-    if ast_is_err d then cons d (pprog_pin (sks ts2) pin)
-    else ct_cons d (pprog_pin r pin)
+    if ast_is_err d then cons d (pprog_stk (sks ts2) pin stk)
+    else ct_cons d (pprog_stk r pin stk)
 
 -- An import's declarations go ahead of the rest of the program, minus any later declaration
 -- identical to one of them from the same file: a library imported along two paths (a diamond)
@@ -10512,6 +10536,27 @@ driver_pin_link_two_spellings sd =
 -- directory: a case that compiles after all (planted here: it prints) writes its .s there, not to
 -- /tmp/rail_out.s (asm) or /tmp/rail_x86.s (x86), which every build without a prefix shares
 -- (2026-12-11; until then a case that compiled wrote those)
+-- t523: an import cycle is refused by name (2026-12-18, docs/research/2026-12-18-module-names-loud.md
+-- c28). Until then the parser read the cycle forever and the compiler hung with no output: the
+-- alarm turns a hang into a failed case. (a) main imports a, a imports main; (b) a file that
+-- imports itself under another spelling; (c) a diamond is no cycle.
+driver_import_cycle sd =
+  let _ = print "  --- import_cycle_refused ---"
+  let a = cat [sd, "/cy_a.rail"]
+  let m = cat [sd, "/cy_main.rail"]
+  let s1 = cat [sd, "/cy_self.rail"]
+  let sm = cat [sd, "/cy_sm.rail"]
+  let _ = write_file a (cat ["import \"", m, "\"\nfa x = x\n"])
+  let _ = write_file m (cat ["import \"", a, "\"\nmain =\n  let _ = print (show (fa 1))\n  0\n"])
+  let _ = write_file s1 (cat ["import \"", sd, "/./cy_self.rail\"\nfs x = x\n"])
+  let _ = write_file sm (cat ["import \"", s1, "\"\nmain =\n  let _ = print (show (fs 1))\n  0\n"])
+  let o1 = shell (cat ["perl -e 'alarm 20; exec @ARGV' -- ./rail_native --out-prefix ", sd, "/cy1 run ", m, " 2>&1 < /dev/null; echo \"rc=$?;\""])
+  let o2 = shell (cat ["perl -e 'alarm 20; exec @ARGV' -- ./rail_native --out-prefix ", sd, "/cy2 run ", sm, " 2>&1 < /dev/null; echo \"rc=$?;\""])
+  let ok1 = str_contains "import cycle: " o1 && str_contains (cat ["cy_main.rail imports ", a]) o1 && str_contains "rc=1;" o1
+  let ok2 = str_contains "import cycle: " o2 && str_contains "rc=1;" o2
+  let _ = print (if ok1 && ok2 then "  PASS: both cycles refused by name" else cat ["  FAIL: ", o1, "\n---\n", o2])
+  ok1 && ok2
+
 driver_expect_error_own_dir sd =
   let _ = print "  --- expect_error_writes_in_its_own_directory ---"
   let tok = cat ["planted_", last_of (split "/" sd)]
@@ -12606,15 +12651,18 @@ run_tests _ =
   -- (found 2026-12-20 through a requires clause, which wraps the body in the `if` that showed it)
   let t664 = run_test "closure_captures_a_register_parameter" "ga x = if x > 0 then (\\y -> x + y) else (\\y -> y)\ngf x = if x > 0 then (\\y -> x + y) else (\\y -> x - y)\nmain =\n  let a = ga 5\n  let _ = print (show (a 2))\n  let f = gf 5\n  let _ = print (show (f 2))\n  let f2 = gf (0 - 5)\n  let _ = print (show (f2 2))\n  0" "7\n7\n-7"
   let s_ct = (if t650 then 1 else 0) + (if t651 then 1 else 0) + (if t652 then 1 else 0) + (if t653 then 1 else 0) + (if t654 then 1 else 0) + (if t655 then 1 else 0) + (if t656 then 1 else 0) + (if t657 then 1 else 0) + (if t658 then 1 else 0) + (if t659 then 1 else 0) + (if t660 then 1 else 0) + (if t661 then 1 else 0) + (if t662 then 1 else 0) + (if t663 then 1 else 0) + (if t664 then 1 else 0)
+  -- t523 onward: module names, LOUD (2026-12-18, docs/research/2026-12-18-module-names-loud.md)
+  let t523 = driver_import_cycle sd
+  let s_names = (if t523 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud + s_names
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/591 tests passed"]
+  let summary = cat [show total, "/592 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
