@@ -16,8 +16,8 @@ opened one at a time because one run takes all five macOS runners.
 |---|---|---|---|---|
 | #227 | `loud/step1-import-cycle` | `0a18190` | the catalogue (30 cases, `tests/modnames_loud/`); an import cycle is refused by name (t523) | 506 |
 | #228 | `loud/step3-as-and-private` | `e2243f2` | `import ... as M` and `_` names are the file's own (t524) | 507 |
-| next | `loud/step4-definition-check` | `dc4f73f` | one meaning per name in a file; the `cat` idiom and runtime C names refused (t525 to t527) | 510 |
-| next | `loud/step4b-local-call` | this branch | a local called by the name of a function its file sees is refused at the call (t528) | 511 |
+| #229 | `loud/step4-definition-check` | `dc4f73f` | one meaning per name in a file; the `cat` idiom and runtime C names refused (t525 to t527) | 510 |
+| its own | `loud/step4b-local-call` | this branch | a local called by the name of a function its file sees is refused at the call (t528) | 511 |
 
 Step 2 was not needed. Step 5 (a file sees only its direct imports) and step 6 (messages and
 docs) are not started. The catalogue on the tip: 26 of 30 hold; c12, c13, c14 and c18 wait for
@@ -70,8 +70,9 @@ rerun and a code review then found. All are fixed in the branches above.
   difference is the order of two lines in t528): `test_semantic` OK, `semantic.py` 164/164,
   `neon_enc` PASS, `numerics_vs_c` arm64 GATE PASS, `gc_stress.py` rc 0 (363 ok, 8 expected
   skips, 3 slow).
-- **GitHub CI:** #227 passed all eight checks (examples, gc-stress, grep twice, numerics,
-  numerics-x86, stdlib, test), the first x86-64 run of this work.
+- **GitHub CI:** #227 and #228 passed all eight checks (examples, gc-stress, grep twice,
+  numerics, numerics-x86, stdlib, test), the first x86-64 runs of this work. #229 and this
+  branch's PR were running when this was written.
 - **One void run, kept honest:** an early re-gate printed 503/510 with the self-compile killed
   (rc 137): another session's memory watchdog had killed it and seven test programs. The rerun
   alone passed. On a Mini shared with a swarm, a self-compile or a full suite goes through the
@@ -94,7 +95,7 @@ rerun and a code review then found. All are fixed in the branches above.
 
 ## Open
 
-1. **Merge order**: #227, #228, then steps 4 and 4b. Who: the owner. After each merge the next
+1. **Merge order**: #227, #228, #229, then this branch's PR. Who: the owner. After each merge the next
    PR's diff shrinks to its own commits; rerun its CI if GitHub does not.
 2. **The `cat` lines above.** Who: the owner schedules the edits to `rail-plasma` and
    `ledatic-site`. Check after:
