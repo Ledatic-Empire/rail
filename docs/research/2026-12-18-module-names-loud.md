@@ -62,7 +62,7 @@ by a rule the program never states, where LOUD refuses), **loud** (refused today
 | c24 | an import defines its own `main` | t496 | `2`, rc 0 | ok | `2` (an import's `main` is never exported) |
 | c25 | diamond: a and b both import c | t237 | `2 2`, rc 0 | ok | `2 2` (one file, one definition) |
 | c26 | `f` defined twice in one file | guard | `main.rail:2: error: 'f' is defined twice, differently`, rc 1 | loud | refuse |
-| c27 | program imports `stdlib/sha256.rail` and defines `hex_digit` | NAMESPACES 1, t491a | right digest, rc 0 | silent guess | refuse, as c15 |
+| c27 | program imports `stdlib/sha256.rail` and defines `hex_digit` | NAMESPACES 1, t491a | right digest, rc 0 | ok (corrected 2026-12-18: `hex_digit` is `stdlib/bytes.rail`'s, a deeper import) | the digest: under direct-only visibility the program's `hex_digit` is its own |
 | c28 | import cycle (main imports a, a imports main) | NAMESPACES 2 constraint 4 | no output, killed by the 10 s alarm | hang | refuse, naming the cycle |
 | c29 | two imports each define type `T` | guard | `error: 'T' is defined twice, differently`, rc 1 | loud | refuse while types stay flat |
 | c30 | `let helper = \x -> x * 100` where an import defines `helper` | t497 | `500`, rc 0 | silent guess | refuse |

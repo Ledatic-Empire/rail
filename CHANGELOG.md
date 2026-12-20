@@ -5,6 +5,25 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **A name has one meaning in each file** (2026-12-18, t525 to t527; step 4 of
+  `docs/research/2026-12-18-module-names-loud.md`, cases c06, c09, c15, c19, c20, c23). A file
+  that defines a name a file it imports directly defines differently is refused at its own
+  definition, naming the import's (`mod_import_clash`): until then the file's own won with no
+  message (`helper` beside a library's printed `6 500`; a program's `abs` beside a library's
+  `foreign abs`; a program's `str_unwrap` beside a library's escaped the runtime-label refusal).
+  A name only a deeper import defines is not judged here (a program's `hex_digit` beside
+  `stdlib/sha256.rail` builds, and each side keeps its own). `cat parts = join "" parts`, the one
+  redefinition of a builtin let through, is refused with its fix (delete it); the definition is
+  gone from `tools/compile.rail`, `stdlib/string.rail` and eleven tools, and t32 and t474 lost
+  it. A function named like a C function the runtime calls without defining (`getenv`,
+  `write`, `memcpy`, ...: `runtime_c_names`, held to the runtime's assembly by t527) is refused:
+  `getenv x = 0` linked and died with a segmentation fault. Measured before the change: 92
+  out-of-tree program files define the `cat` idiom (16 of them in `rail-plasma` and
+  `ledatic-site`), and must delete it before they move to this compiler.
+  The module-names tests of #219 whose programs defined a name beside a direct import of it
+  (t270, t473, t495 to t499, t501, t502, t508 to t512, t514 to t518: 18) now reach that import
+  through a wrapper file that imports it and defines nothing (`mw`), so each still exercises
+  the renaming it was written for; t515's row c18 (the `cat` idiom twice) is now two errors.
 - **`import ... as M` and a file's `_` names are the file's own** (2026-12-18, t524; step 3 of
   `docs/research/2026-12-18-module-names-loud.md`, cases c01 to c05). Under `as M` a library's
   functions were renamed `M_<name>` but its own calls kept the bare name: beside a program's

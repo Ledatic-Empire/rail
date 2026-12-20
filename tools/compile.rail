@@ -1997,6 +1997,7 @@ mod_slow ds fname =
   let msgs = arr_new n []
   let _ = mod_mark ds 0 keep
   let _ = mod_decide infos set classes tab keep rename msgs
+  let _ = mod_import_clash infos edges fname msgs
   let _ = mod_gen_check classes msgs ds (auth_gen_on ds, grad_gen_on ds)
   let _ = mod_grad_check ds 0 ids classes fname msgs
   mod_out ds 0 0 (fname, ids, views, keep, rename, msgs)
@@ -2339,6 +2340,37 @@ mod_gen_check classes msgs ds gates =
       mod_flag_at (mod_cls_pos b) (cat ["error: '", nm, "' is defined in ", mod_cls_file a, " and in ", mod_cls_file b, ", and one of them walks an authenticated type; its prover and verifier are named after it ('", nm, "__prove', '", nm, "__verify'), so the name needs one definition: rename one of them"]) msgs
     mod_gen_check (tail classes) msgs ds gates
 mod_flag_at j msg msgs = arr_set msgs j (cons (msg, 1) (arr_get msgs j))
+
+-- A file may not define a name that a file it imports directly also defines, differently
+-- (2026-12-18, LOUD step 4, docs/research/2026-12-18-module-names-loud.md c06, c15, c20, c23):
+-- in that file the name would have two meanings, its own and the import's, and until then its
+-- own won with no message. Said at the file's own definition, naming the import's. A name two
+-- files define the same way is one definition; one that only a deeper import defines is not
+-- seen by this rule (the file did not import it by name).
+mod_import_clash infos edges fname msgs =
+  if infos == [] then 0
+  else
+    let (nm, kind, defs, flags) = head infos
+    let _ = mod_clash_defs nm defs defs edges fname msgs
+    mod_import_clash (tail infos) edges fname msgs
+mod_clash_defs nm es all edges fname msgs =
+  if es == [] then 0
+  else
+    let (m, j, d, c) = head es
+    let _ = if c then 0 else mod_clash_one nm (head es) all edges fname msgs
+    mod_clash_defs nm (tail es) all edges fname msgs
+mod_clash_one nm e all edges fname msgs =
+  if all == [] then 0
+  else
+    let (m, j, d, c) = e
+    let (m2, j2, d2, c2) = head all
+    if m2 != m && mod_has_edge m m2 edges && decl_key d != decl_key d2 then
+      let (file, ln, what) = mod_place d fname
+      let (file2, ln2, what2) = mod_place d2 fname
+      let msg = cat [dup_at file ln, ": error: '", nm, "' is defined ", what, "here and ", what2, "in ", dup_at file2 ln2, ", which this file imports: in this file the name would mean two things; rename this one, or give that import a prefix with `as`"]
+      let _ = arr_set msgs j (cons (msg, 0) (arr_get msgs j))
+      0
+    else mod_clash_one nm e (tail all) edges fname msgs
 -- the first class whose definition has the shape synth_clones reads (in a program whose prover
 -- and verifier are made, it walks an authenticated type), as a list of one, or []
 mod_cls_auth cls ds =
@@ -2500,8 +2532,6 @@ field_key f = match f
 -- ===========================================================================
 -- CODEGEN SUPPORT: names, literals, float classification
 -- ===========================================================================
-
-cat parts = join "" parts
 
 esc_asm_char c = if c == "\n" then "\\n" else if c == "\t" then "\\t" else if c == char_from_int 13 then "\\r" else if c == "\"" then "\\\"" else if c == "\\" then "\\\\" else c
 esc_asm s = join "" (map esc_asm_char (chars s))
@@ -9403,10 +9433,21 @@ driver_import_resolution sd =
 -- calls reach its own definition and the import's callers the import's. From 2026-12-11 it was
 -- refused, and from 2026-10-29 a WARNING while the program's definition replaced the import's
 -- everywhere (a program's hex_digit broke sha256). A name of the program's own runs as before.
+-- A wrapper file that imports p and defines nothing, for the module-names tests that give a
+-- program its own definition of a name p defines: since 2026-12-18 (t525) a file may not define
+-- a name a file it imports directly defines differently, so those programs reach p through the
+-- wrapper, which keeps what they test (each file's calls reach its own). Beside p when p is a
+-- full path (so a directory the tests compare as one spelling stays one), else in sd.
+mw sd p =
+  let w = if str_starts_with "/" p then cat [mw_dir p, "/w_", last_of (split "/" p)] else cat [sd, "/w_", join "_" (split "/" p)]
+  let _ = write_file w (cat ["import \"", p, "\"\n"])
+  w
+mw_dir p = join "/" (reverse (tail (reverse (split "/" p))))
+
 driver_own_name_runs sd =
   let _ = print "  --- own_name_runs ---"
   let p = cat [sd, "/own_hex.rail"]
-  let _ = write_file p "import \"stdlib/bytes.rail\"\nhex_digit n = 7\nmain =\n  let _ = print (show (hex_digit 1))\n  let a = hex_to_bytes \"ff\"\n  let _ = print (show (arr_get a 0))\n  0\n"
+  let _ = write_file p (cat ["import \"", mw sd "stdlib/bytes.rail", "\"\nhex_digit n = 7\nmain =\n  let _ = print (show (hex_digit 1))\n  let a = hex_to_bytes \"ff\"\n  let _ = print (show (arr_get a 0))\n  0\n"])
   let out = shell (cat ["./rail_native --out-prefix ", sd, "/own_hex run ", p, " 2>&1; echo \"rc=$?;\""])
   let q = cat [sd, "/dup_mine.rail"]
   let _ = write_file q "import \"stdlib/bytes.rail\"\nmy_digit n = 7\nmain =\n  let _ = print (show (my_digit 1))\n  0\n"
@@ -9449,10 +9490,14 @@ driver_dup_constructors sd =
   let _ = write_file p (cat ["import \"", a, "\"\ntype B = | Leaf | Tip\nmain = size (Node 3)\n"])
   drv_cmd "dup_constructors" (cat ["--out-prefix ", sd, "/dup_cp ", p]) [cat [p, ": error: 'Leaf' is defined twice, differently: as a constructor of type B here and as a constructor of type A at ", a, "; rename one of them"]] 1
 -- the file driver is t270; here run, x86, linux, and compile_program (the suite's and self's)
--- compile the same program, and x86 gives each hex_digit a label of its own
+-- compile the same program, and x86 gives each hex_digit a label of its own. The program's
+-- hex_digit and stdlib/bytes.rail's meet through a wrapper file: since 2026-12-18 (t525) a file
+-- may not define a name a file it imports directly defines differently.
 driver_mod_every_path sd =
   let _ = print "  --- mod_every_path ---"
-  let src = "import \"stdlib/bytes.rail\"\nhex_digit n = 7\nmain =\n  let _ = print (show (hex_digit 1))\n  let a = hex_to_bytes \"ff\"\n  let _ = print (show (arr_get a 0))\n  0\n"
+  let w = cat [sd, "/mod_ep_w.rail"]
+  let _ = write_file w "import \"stdlib/bytes.rail\"\nw_hex s = hex_to_bytes s\n"
+  let src = cat ["import \"", w, "\"\nhex_digit n = 7\nmain =\n  let _ = print (show (hex_digit 1))\n  let a = w_hex \"ff\"\n  let _ = print (show (arr_get a 0))\n  0\n"]
   let p = cat [sd, "/mod_ep.rail"]
   let _ = write_file p src
   let r = shell (cat ["./rail_native --out-prefix ", sd, "/mod_ep run ", p, " 2>&1; echo \"rc=$?;\""])
@@ -9462,7 +9507,7 @@ driver_mod_every_path sd =
   let ok_r = str_contains "7\n255\nrc=0;" r && str_contains "error" r == false
   let ok_x = str_contains "rc=0;" x && str_contains "labels=2;2" x && str_contains "error" x == false
   let ok_l = (str_contains "rc=0;\nTOOLS\nELF" l || (str_contains "is not installed" l && str_contains "TOOLS" l == false)) && str_contains "hex_digit" l == false
-  let ok_c = str_contains "\n_hex_digit.mod0:" asm && str_contains "\n_hex_digit.mod1:" asm
+  let ok_c = length (str_split "\n_hex_digit.mod" asm) == 3
   let ok = ok_r && ok_x && ok_l && ok_c
   let _ = print (if ok then "  PASS: run, x86 (two hex_digit labels), linux and compile_program compile it" else cat ["  FAIL: run ", show ok_r, " x86 ", show ok_x, " linux ", show ok_l, " compile_program ", show ok_c, "\n", r, x, l])
   ok
@@ -9520,9 +9565,9 @@ driver_mod_one_file sd =
   let x = cat [sd, "/md_x.rail"]
   let p = cat [sd, "/md.rail"]
   let _ = write_file d "helper x = x + 1\nfrom_d x = helper x\n"
-  let _ = write_file e (cat ["import \"", d, "\"\nfrom_e x = from_d x * 2\n"])
-  let _ = write_file x (cat ["import \"", d, "\"\nfrom_x x = from_d x * 3\n"])
-  let _ = write_file p (cat ["import \"", e, "\"\nimport \"", x, "\"\nimport \"", sd, "/./md_d.rail\"\nhelper x = x * 100\nmain =\n  let _ = print (show (from_e 5))\n  let _ = print (show (from_x 5))\n  let _ = print (show (from_d 5))\n  let _ = print (show (helper 5))\n  0\n"])
+  let _ = write_file e (cat ["import \"", mw sd d, "\"\nfrom_e x = from_d x * 2\n"])
+  let _ = write_file x (cat ["import \"", mw sd d, "\"\nfrom_x x = from_d x * 3\n"])
+  let _ = write_file p (cat ["import \"", mw sd e, "\"\nimport \"", mw sd x, "\"\nimport \"", mw sd (cat [sd, "/./md_d.rail"]), "\"\nhelper x = x * 100\nmain =\n  let _ = print (show (from_e 5))\n  let _ = print (show (from_x 5))\n  let _ = print (show (from_d 5))\n  let _ = print (show (helper 5))\n  0\n"])
   drv_cmd "mod_one_file_two_spellings" (cat ["--out-prefix ", sd, "/md run ", p]) ["12\n18\n6\n500\nrc=0;"] 0
 -- t496: an import that defines main while the program defines its own (S8): the program's main
 -- is the entry and the import's is the import's own; and a function the program defines under
@@ -9534,9 +9579,9 @@ driver_mod_main_foreign sd =
   let f = cat [sd, "/mf_lib.rail"]
   let q = cat [sd, "/mf.rail"]
   let _ = write_file m "main = 7\nlib_main_val x = main + x\n"
-  let _ = write_file p (cat ["import \"", m, "\"\nmain =\n  let _ = print (show (lib_main_val 1))\n  0\n"])
+  let _ = write_file p (cat ["import \"", mw sd m, "\"\nmain =\n  let _ = print (show (lib_main_val 1))\n  0\n"])
   let _ = write_file f "foreign abs x\nfab x = abs x\n"
-  let _ = write_file q (cat ["import \"", f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 5))\n  let _ = print (show (fab (0 - 3)))\n  0\n"])
+  let _ = write_file q (cat ["import \"", mw sd f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 5))\n  let _ = print (show (fab (0 - 3)))\n  0\n"])
   let o1 = shell (cat ["./rail_native --out-prefix ", sd, "/mm run ", p, " 2>&1; echo \"rc=$?;\""])
   let o2 = shell (cat ["./rail_native --out-prefix ", sd, "/mf run ", q, " 2>&1; echo \"rc=$?;\""])
   let a = str_contains "8\nrc=0;" o1 && str_contains "error" o1 == false
@@ -9550,7 +9595,7 @@ driver_mod_locals sd =
   let a = cat [sd, "/ml_a.rail"]
   let p = cat [sd, "/ml.rail"]
   let _ = write_file a "helper x = x + 1\nfrom_a x = helper x\n"
-  let _ = write_file p (cat ["import \"", a, "\"\nhelper x = x - 1\np1 helper = helper 3\np2 x = let helper = \\y -> y * 7 in helper x\np3 x = (\\helper -> helper x) (\\z -> z + 1000)\ntype W = | W int\np4 w = match w\n  | W helper -> helper + 1\np5 helper = helper\np6 x =\n  let g = helper\n  g x\nmain =\n  let _ = print (show (p1 (\\v -> v * 2)))\n  let _ = print (show (p2 4))\n  let _ = print (show (p3 5))\n  let _ = print (show (p4 (W 40)))\n  let _ = print (show (p5 9))\n  let _ = print (show (p6 10))\n  let _ = print (show (from_a 10))\n  let _ = print (show (helper 10))\n  0\n"])
+  let _ = write_file p (cat ["import \"", mw sd a, "\"\nhelper x = x - 1\np1 helper = helper 3\np2 x = let helper = \\y -> y * 7 in helper x\np3 x = (\\helper -> helper x) (\\z -> z + 1000)\ntype W = | W int\np4 w = match w\n  | W helper -> helper + 1\np5 helper = helper\np6 x =\n  let g = helper\n  g x\nmain =\n  let _ = print (show (p1 (\\v -> v * 2)))\n  let _ = print (show (p2 4))\n  let _ = print (show (p3 5))\n  let _ = print (show (p4 (W 40)))\n  let _ = print (show (p5 9))\n  let _ = print (show (p6 10))\n  let _ = print (show (from_a 10))\n  let _ = print (show (helper 10))\n  0\n"])
   drv_cmd "mod_locals_shadow" (cat ["--out-prefix ", sd, "/ml run ", p]) ["6\n28\n1005\n41\n9\n9\n11\n9\nrc=0;"] 0
 -- t498: a name code the compiler generates depends on by its spelling needs one definition
 -- (S10): a #grad target defined in another module too, in both of its forms, and sha256_hex
@@ -9565,10 +9610,10 @@ driver_mod_generated sd =
   let p4 = cat [sd, "/mg4.rail"]
   let _ = write_file g "f x = x *. 2.0\nlib_g x = f x\n"
   let _ = write_file g2 "f x = x *. 3.0\n"
-  let _ = write_file p1 (cat ["import \"", g, "\"\n#grad f\nf x = (x *. x) +. (3.0 *. x)\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n"])
-  let _ = write_file p2 (cat ["import \"", g, "\"\nimport \"", g2, "\"\n#grad f\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n"])
-  let _ = write_file p3 "import \"stdlib/sha256.rail\"\ntype AT = | ALeaf s | ANode auth AT\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  0\n"
-  let _ = write_file p4 "import \"stdlib/float_arr.rail\"\n#grad sq4\nsq4 x = x *. x\nfloat_arr_sum a = 0.0\nmain =\n  let _ = print (show_float (float_arr_sum (float_arr_new 2 1.0)))\n  0\n"
+  let _ = write_file p1 (cat ["import \"", mw sd g, "\"\n#grad f\nf x = (x *. x) +. (3.0 *. x)\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n"])
+  let _ = write_file p2 (cat ["import \"", mw sd g, "\"\nimport \"", mw sd g2, "\"\n#grad f\nmain =\n  let _ = print (show_float (f__grad 2.0 0))\n  0\n"])
+  let _ = write_file p3 (cat ["import \"", mw sd "stdlib/sha256.rail", "\"\ntype AT = | ALeaf s | ANode auth AT\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  0\n"])
+  let _ = write_file p4 (cat ["import \"", mw sd "stdlib/float_arr.rail", "\"\n#grad sq4\nsq4 x = x *. x\nfloat_arr_sum a = 0.0\nmain =\n  let _ = print (show_float (float_arr_sum (float_arr_new 2 1.0)))\n  0\n"])
   let o = shell (cat ["for n in 1 2 3 4; do ./rail_native --out-prefix ", sd, "/mg$n run ", sd, "/mg$n.rail 2>&1; echo \"rc=$?;\"; done"])
   let tail1 = "; a derivative is named after its function ('f__grad'), so the name needs one definition: rename one of them\n1 error(s) found\nrc=1;"
   let w1 = cat ["error: 'f' is marked #grad in ", p1, " and is also defined in ", g, tail1]
@@ -9587,7 +9632,7 @@ driver_mod_messages sd =
   let _ = print "  --- mod_messages_spell_source ---"
   let a = cat [sd, "/mn_a.rail"]
   let _ = write_file a "helper x = x + 1\nfrom_a x = helper x\n"
-  let head1 = cat ["import \"", a, "\"\n"]
+  let head1 = cat ["import \"", mw sd a, "\"\n"]
   let _ = write_file (cat [sd, "/mn1.rail"]) (cat [head1, "helper x = x * \"a\"\nmain =\n  let _ = print (show (from_a 1))\n  0\n"])
   let _ = write_file (cat [sd, "/mn2.rail"]) (cat [head1, "helper x = x - 1\nmain =\n  let _ = print (show (helper 1 2))\n  0\n"])
   let _ = write_file (cat [sd, "/mn3.rail"]) (cat [head1, "helper x = x - 1\nmain =\n  let _ = print (show (helpr 1))\n  0\n"])
@@ -9632,7 +9677,7 @@ driver_mod_derived_names sd =
   let a = cat [sd, "/mdn_lib.rail"]
   let p = cat [sd, "/mdn_", tag, ".rail"]
   let _ = write_file a "g x = x +. 1.0\n"
-  let _ = write_file p (cat ["import \"stdlib/float_arr.rail\"\nimport \"", a, "\"\ng x = x *. x\n#grad f\nf xs = float_arr_map g xs\nmain =\n  let d = f__grad (float_arr_new 2 3.0)\n  let _ = print (show_float (float_arr_get d 0))\n  0\n"])
+  let _ = write_file p (cat ["import \"stdlib/float_arr.rail\"\nimport \"", mw sd a, "\"\ng x = x *. x\n#grad f\nf xs = float_arr_map g xs\nmain =\n  let d = f__grad (float_arr_new 2 3.0)\n  let _ = print (show_float (float_arr_get d 0))\n  0\n"])
   let o = mr_run sd "mdn" "run" p
   let l = shell (cat ["./rail_native --out-prefix ", sd, "/mdnl linux ", p, " 2>&1; echo \"rc=$?;\"; test -x /opt/homebrew/bin/aarch64-elf-as && echo TOOLS; rm -rf /tmp/rail_mdn_", tag, "_*"])
   let said = "error: 'g__grad' is not defined; did you mean 'f__grad'?\n"
@@ -9667,13 +9712,13 @@ driver_mod_auth_clash sd =
   let _ = write_file a3 "fetch t p = 1\n"
   let walker = "type Tree = | Tip s | Bin auth Tree auth Tree\nfetch t path = match unauth t\n  | Tip s -> s\n  | Bin l r -> if head path == 0 then fetch l (tail path) else fetch r (tail path)\n"
   let body = cat [walker, "main =\n  let t = Bin (Bin (Tip \"alpha\") (Tip \"bravo\")) (Bin (Tip \"charlie\") (Tip \"delta\"))\n  let pbuf = arr_new 1 []\n  let v = fetch__prove t (cons 1 (cons 0 [])) pbuf\n  let pf = arr_get pbuf 0\n  let _ = print (cat [v, \" \", show (length pf)])\n  0\n"]
-  let _ = write_file p (cat ["import \"stdlib/sha256.rail\"\nimport \"", a, "\"\n", body])
-  let _ = write_file q (cat ["import \"stdlib/sha256.rail\"\nimport \"", a2, "\"\n", body])
-  let _ = write_file r (cat ["import \"stdlib/sha256.rail\"\nimport \"", a, "\"\nimport \"", a3, "\"\n", body])
+  let _ = write_file p (cat ["import \"stdlib/sha256.rail\"\nimport \"", mw sd a, "\"\n", body])
+  let _ = write_file q (cat ["import \"stdlib/sha256.rail\"\nimport \"", mw sd a2, "\"\n", body])
+  let _ = write_file r (cat ["import \"stdlib/sha256.rail\"\nimport \"", mw sd a, "\"\nimport \"", mw sd a3, "\"\n", body])
   let _ = write_file w (cat ["import \"stdlib/sha256.rail\"\n", walker])
-  let _ = write_file s (cat ["import \"", w, "\"\nfetch a b = a + b\nmain =\n  let _ = print (show (fetch 1 2))\n  0\n"])
+  let _ = write_file s (cat ["import \"", mw sd w, "\"\nfetch a b = a + b\nmain =\n  let _ = print (show (fetch 1 2))\n  0\n"])
   let g = cat [sd, "/mau5.rail"]
-  let _ = write_file g (cat ["import \"stdlib/sha256.rail\"\nimport \"", a, "\"\n#grad sq\nsq x = x *. x\n", body])
+  let _ = write_file g (cat ["import \"stdlib/sha256.rail\"\nimport \"", mw sd a, "\"\n#grad sq\nsq x = x *. x\n", body])
   let o = cat [mr_run sd "mau" "run" p, mr_run sd "mau2" "run" q, mr_run sd "mau3" "run" r, mr_run sd "mau4" "run" s, mr_run sd "mau5" "run" g]
   let tl = ", and one of them walks an authenticated type; its prover and verifier are named after it ('fetch__prove', 'fetch__verify'), so the name needs one definition: rename one of them\n1 error(s) found\nrc=1;"
   let w1 = cat ["error: 'fetch' is defined in ", a, " and in ", p, tl]
@@ -9849,10 +9894,10 @@ driver_mod_same_twice_slow sd =
   let y = cat [sd, "/mst_y.rail"]
   let x = cat [sd, "/mst_x.rail"]
   let q = cat [sd, "/mst2.rail"]
-  let _ = write_file p (cat ["import \"", h, "\"\nk x = x + 1\nk x = x + 1\nhelper x = x - 1\nmain =\n  let _ = print (show (k 1))\n  let _ = print (show (helper 1))\n  let _ = print (show (from_lib 1))\n  0\n"])
+  let _ = write_file p (cat ["import \"", mw sd h, "\"\nk x = x + 1\nk x = x + 1\nhelper x = x - 1\nmain =\n  let _ = print (show (k 1))\n  let _ = print (show (helper 1))\n  let _ = print (show (from_lib 1))\n  0\n"])
   let _ = write_file y "g x = 1\n"
   let _ = write_file x "g x = 1\ng x = 1\n"
-  let _ = write_file q (cat ["import \"", y, "\"\nimport \"", x, "\"\nimport \"", h, "\"\nhelper x = x - 1\nmain =\n  let _ = print (show (g 0 + helper 1))\n  0\n"])
+  let _ = write_file q (cat ["import \"", mw sd y, "\"\nimport \"", mw sd x, "\"\nimport \"", mw sd h, "\"\nhelper x = x - 1\nmain =\n  let _ = print (show (g 0 + helper 1))\n  0\n"])
   let o1 = mr_run sd "mst" "run" p
   let o2 = mr_run sd "mst2" "run" q
   mr_say "both run: 2 0 101, and 1" (str_contains "\n2\n0\n101\nrc=0;" o1 && str_contains "\n1\nrc=0;" o2 && str_contains "error" (cat [o1, o2]) == false) (cat [o1, "\n---\n", o2])
@@ -9869,7 +9914,7 @@ driver_mod_gen_each sd =
   let p = cat [sd, "/mge.rail"]
   let ns = append mr_gen_auth mr_gen_grad
   let _ = write_file a (mr_gen_defs ns "0")
-  let _ = write_file p (cat ["import \"", a, "\"\ntype GeT = | GeLeaf s | GeNode auth GeT\n#grad ge_sq\nge_sq x = x *. x\n", mr_gen_defs ns "1", "main = 0\n"])
+  let _ = write_file p (cat ["import \"", mw sd a, "\"\ntype GeT = | GeLeaf s | GeNode auth GeT\n#grad ge_sq\nge_sq x = x *. x\n", mr_gen_defs ns "1", "main = 0\n"])
   let o = mr_run sd "mge" "" p
   let wants = append (mr_gen_wants mr_gen_auth "authenticated types" a p) (mr_gen_wants mr_gen_grad "#grad" a p)
   mr_say "each of the ten refused, naming its generator, 10 counted" (has_all wants o && str_contains "\n10 error(s) found\nrc=1;" o) o
@@ -9882,8 +9927,8 @@ driver_mod_gate_wide_spelled sd =
   let h = mr_lib sd
   let p = cat [sd, "/mgw1.rail"]
   let q = cat [sd, "/mgw2.rail"]
-  let _ = write_file p (cat ["import \"", h, "\"\nhelper x = x - 1\nmain =\n  let _ = print (show (helper + 1))\n  0\n"])
-  let _ = write_file q (cat ["import \"", h, "\"\nhelper a b c d e f g h i j k l m n o p q r s = a + s\nmain =\n  let _ = print (show (helper 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19))\n  0\n"])
+  let _ = write_file p (cat ["import \"", mw sd h, "\"\nhelper x = x - 1\nmain =\n  let _ = print (show (helper + 1))\n  0\n"])
+  let _ = write_file q (cat ["import \"", mw sd h, "\"\nhelper a b c d e f g h i j k l m n o p q r s = a + s\nmain =\n  let _ = print (show (helper 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19))\n  0\n"])
   let o = cat [mr_run sd "mgw1" "" p, mr_run sd "mgw2" "" q]
   let ok = str_contains (cat [p, ":4:24: error: in main: `helper + 1` mixes int -> int and int"]) o && str_contains (cat [q, ":2: error: 'helper' takes 19 parameters;"]) o && str_contains ".mod" o == false
   mr_say "`helper + 1` and 'helper' takes 19 parameters" ok o
@@ -9892,7 +9937,7 @@ driver_mod_gate_wide_spelled sd =
 driver_mod_count_line sd =
   let h = mr_lib sd
   let p = cat [sd, "/mcl.rail"]
-  let _ = write_file p (cat ["import \"", h, "\"\nhelper x = x - 1\nk x = 1\nk x = 2\nmain = k 0\n"])
+  let _ = write_file p (cat ["import \"", mw sd h, "\"\nhelper x = x - 1\nk x = 1\nk x = 2\nmain = k 0\n"])
   drv_cmd "mod_slow_path_count_line" (cat ["--out-prefix ", sd, "/mcl ", p]) [cat [p, ":4: error: 'k' is defined twice, differently: here and at ", p, ":3; rename one of them\n1 duplicate definition(s) -- a name is defined once\nrc=1;"]] 1
 -- t512: a linked file that defines the label of a renamed function: the linker says which
 -- function and that two modules define it, under the label the file really defines
@@ -9903,7 +9948,7 @@ driver_mod_link_label sd =
   let s = cat [sd, "/mlk.s"]
   let p = cat [sd, "/mlk_", tag, ".rail"]
   let _ = write_file s ".global _helper.mod0\n.p2align 2\n_helper.mod0:\n    ret\n"
-  let _ = write_file p (cat ["import \"", h, "\"\nlink \"", s, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (helper 1))\n  let _ = print (show (from_lib 1))\n  0\n"])
+  let _ = write_file p (cat ["import \"", mw sd h, "\"\nlink \"", s, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (helper 1))\n  let _ = print (show (from_lib 1))\n  0\n"])
   let o = shell (cat ["./rail_native --out-prefix ", sd, "/mlk run ", p, " 2>&1; echo \"rc=$?;\"; rm -rf /tmp/rail_mlk_", tag, "_*"])
   mr_say "the program's helper, spelled helper.mod0" (str_contains "  asm: '_helper.mod0' is defined twice: the program defines `helper` (two modules define it, so the compiler spells this one `helper.mod0`), and so does a linked file (give that file's labels a prefix of their own" o && str_contains "rc=1;" o) o
 -- t513: a use that cannot be resolved is said at the start of the innermost expression that
@@ -9940,7 +9985,7 @@ driver_mod_walk_table sd =
   let _ = write_file lib (cat ["helper x = x + 1\nwk_ap f y = f y\nwk_fst t = let (a, b) = t in a\ntype WkBox = | WkBox a\nwk_par helper y = helper y\nwk_parv helper y = wk_ap helper y\n", mr_wk_defs "wp_" "" mr_wk_pos, mr_wk_bdefs mr_wk_bind])
   let _ = write_file a (cat ["helper x = x + 2\n", mr_wk_defs "ws_" "wsa_" mr_wk_pos])
   let _ = write_file b (cat ["helper x = x * 10\n", mr_wk_defs "ws_" "wsb_" mr_wk_pos])
-  let _ = write_file p (cat ["import \"", lib, "\"\nimport \"", a, "\"\nimport \"", b, "\"\nhelper x = x * 100\nmain =\n", mr_wk_main mr_wk_pos mr_wk_bind, "  let _ = print (cat [\"m \", show (helper 5)])\n  0\n"])
+  let _ = write_file p (cat ["import \"", mw sd lib, "\"\nimport \"", mw sd a, "\"\nimport \"", mw sd b, "\"\nhelper x = x * 100\nmain =\n", mr_wk_main mr_wk_pos mr_wk_bind, "  let _ = print (cat [\"m \", show (helper 5)])\n  0\n"])
   let o = mr_run sd "mwk" "run" p
   let want = cat [mr_wk_want mr_wk_pos mr_wk_bind, "m 500\nrc=0;"]
   mr_say (cat [show (length mr_wk_pos), " places, ", show (length mr_wk_bind), " binders, ", show (length mr_wk_pos), " S6 splits"]) (str_contains want o) (cat [o, "\n--- wanted:\n", want])
@@ -9993,7 +10038,7 @@ mr_tp_rows _ =
   let lm = "main =\n  let _ = print (show (length 0))\n  0\n"
   let xm = "main =\n  let _ = print \"x\"\n  0\n"
   let cm = "main =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n"
-  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], "\nab\nrc=0;"), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3), ("f122", cat ["foreign g x -> int\nforeign g x y -> int\nforeign g x y -> int\n", m], mr_tp_d 2), ("gff", cat ["g x = 2\nforeign g x -> int\nforeign g x -> int\n", m], mr_tp_d 2), ("gfF", cat ["g x = 1\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 2)]
+  [("c01", cat ["g x = 1\ng x = 2\n", m], mr_tp_d 1), ("c02", cat ["g x = 1\ng x = 2\ng x = 3\n", m], mr_tp_d 2), ("c03", cat ["g x = 1\ng x = 2\ng x = 1\n", m], mr_tp_d 1), ("c04", cat ["g x = 1\ng x = 1\n", m], "\n1\nrc=0;"), ("c05", cat ["foreign g x -> int\ng x = 2\n", m], mr_tp_d 1), ("c06", cat ["type T = | Ff int\nFf x = 1\n", fm], mr_tp_d 1), ("c07", cat ["Ff x = 1\ntype T = | Ff int\n", fm], mr_tp_d 1), ("c08", cat ["length x = 0\n", lm], mr_tp_e 1), ("c09", cat ["length x = 0\nlength x = 1\n", lm], mr_tp_e 2), ("c10", cat ["main = 1\n", xm], mr_tp_d 1), ("c11", cat ["foreign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c13", "g x = 1\ng x = 2\nh x = 1\nh x = 2\nmain =\n  let _ = print (show (g 0 + h 0))\n  0\n", mr_tp_d 2), ("c14", cat ["type T = | Ff int | Ff int\ng x = 1\ng x = 2\n", m], mr_tp_d 2), ("c15", "sha256_hex x = 1\nsha256_hex x = 2\nmain =\n  let _ = print (show (sha256_hex 0))\n  0\n", mr_tp_d 1), ("c16", "#grad sq\nsq x = x *. x\nsq x = x *. 2.0\nmain =\n  let _ = print (show_float (sq__grad 2.0))\n  0\n", mr_tp_d 1), ("c17", cat ["type T = | A int\ntype T = | B int\n", xm], mr_tp_d 1), ("c18", cat ["cat xs = join \"\" xs\ncat xs = join \"\" xs\n", cm], mr_tp_e 2), ("c19", cat ["cat xs = join \"-\" xs\n", cm], mr_tp_e 1), ("c20", cat ["Ff x = 1\nFf x = 2\ntype T = | Ff int\n", fm], mr_tp_d 2), ("c21", cat ["foreign g x -> int\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 1), ("c22", cat ["g x = 1\nforeign g x -> int\ng x = 3\n", m], mr_tp_d 2), ("c23", cat ["length x = 0\nlength x = 1\nlength x = 0\n", lm], mr_tp_e 3), ("c24", cat ["type T = | Ff int\ntype U = | Ff int\n", xm], mr_tp_d 1), ("g122", cat ["g x = 1\ng x = 2\ng x = 2\n", m], mr_tp_d 2), ("g112", cat ["g x = 1\ng x = 1\ng x = 2\n", m], mr_tp_d 1), ("const", "g = 1\ng = 2\nmain =\n  let _ = print (show g)\n  0\n", mr_tp_d 1), ("g12213", cat ["g x = 1\ng x = 2\ng x = 2\ng x = 1\ng x = 3\n", m], mr_tp_d 3), ("f122", cat ["foreign g x -> int\nforeign g x y -> int\nforeign g x y -> int\n", m], mr_tp_d 2), ("gff", cat ["g x = 2\nforeign g x -> int\nforeign g x -> int\n", m], mr_tp_d 2), ("gfF", cat ["g x = 1\nforeign g x -> int\nforeign g x y -> int\n", m], mr_tp_d 2)]
 mr_tp_d n = cat ["\n", show n, " duplicate definition(s) -- a name is defined once\nrc=1;"]
 mr_tp_e n = cat ["\n", show n, " error(s) found\nrc=1;"]
 driver_mod_two_paths sd =
@@ -10035,7 +10080,7 @@ mr_tw_one sd k lib l tx kind =
   let _ = write_file (cat [d, l, "_d2.rail"]) tx
   let i1 = cat ["import \"", d, l, "_d1.rail\"\n"]
   let tl = "helper x = x - 1\nmain =\n  let _ = print \"x\"\n  0\n"
-  let src = if kind == "i" then cat [i1, "import \"", d, l, "_d2.rail\"\nimport \"", lib, "\"\n", tl] else cat [i1, "import \"", lib, "\"\n", tx, tl]
+  let src = if kind == "i" then cat [i1, "import \"", d, l, "_d2.rail\"\nimport \"", mw sd lib, "\"\n", tl] else cat [i1, "import \"", mw sd lib, "\"\n", tx, tl]
   let _ = write_file (cat [d, l, ".rail"]) src
   mr_tp_out sd k l
 mr_tp_bad sd l0 l1 rows =
@@ -10043,12 +10088,12 @@ mr_tp_bad sd l0 l1 rows =
   else
     let (l, src, want) = head rows
     let t = str_replace "main =" "tmain =" src
-    let _ = write_file (cat [sd, "/mtp_f/", l, ".rail"]) (cat ["import \"", l0, "\"\n", src, "helper x = x - 1\n"])
-    let _ = write_file (cat [sd, "/mtp_s/", l, ".rail"]) (cat ["import \"", l1, "\"\n", src, "helper x = x - 1\n"])
+    let _ = write_file (cat [sd, "/mtp_f/", l, ".rail"]) (cat ["import \"", mw sd l0, "\"\n", src, "helper x = x - 1\n"])
+    let _ = write_file (cat [sd, "/mtp_s/", l, ".rail"]) (cat ["import \"", mw sd l1, "\"\n", src, "helper x = x - 1\n"])
     let _ = write_file (cat [sd, "/mtp_bf/t_", l, ".rail"]) t
     let _ = write_file (cat [sd, "/mtp_bs/t_", l, ".rail"]) t
-    let _ = write_file (cat [sd, "/mtp_bf/", l, ".rail"]) (cat ["import \"", sd, "/mtp_bf/t_", l, ".rail\"\nimport \"", l0, "\"\nhelper x = x - 1\nmain = tmain\n"])
-    let _ = write_file (cat [sd, "/mtp_bs/", l, ".rail"]) (cat ["import \"", sd, "/mtp_bs/t_", l, ".rail\"\nimport \"", l1, "\"\nhelper x = x - 1\nmain = tmain\n"])
+    let _ = write_file (cat [sd, "/mtp_bf/", l, ".rail"]) (cat ["import \"", sd, "/mtp_bf/t_", l, ".rail\"\nimport \"", mw sd l0, "\"\nhelper x = x - 1\nmain = tmain\n"])
+    let _ = write_file (cat [sd, "/mtp_bs/", l, ".rail"]) (cat ["import \"", sd, "/mtp_bs/t_", l, ".rail\"\nimport \"", mw sd l1, "\"\nhelper x = x - 1\nmain = tmain\n"])
     let f = mr_tp_out sd "f" l
     let s = mr_tp_out sd "s" l
     let bf = mr_tp_out sd "bf" l
@@ -10083,13 +10128,13 @@ driver_mod_gen_gated sd =
   let _ = write_file lh "import \"stdlib/sha256.rail\"\nlib_hex s = sha256_hex s\n"
   let _ = write_file ld "import \"stdlib/float_arr.rail\"\nlib_dot a b = float_dot a b\n"
   let walk = "fetch t path = match unauth t\n  | Tip s -> s\n  | Bin l r -> if head path == 0 then fetch l (tail path) else fetch r (tail path)\nmain =\n  let t = Bin (Bin (Tip \"alpha\") (Tip \"bravo\")) (Bin (Tip \"charlie\") (Tip \"delta\"))\n  let _ = print (fetch t (cons 1 (cons 0 [])))\n  0\n"
-  let _ = write_file (cat [sd, "/mgg1.rail"]) (cat ["import \"", lp, "\"\npick unauth t = match unauth t\n  | 0 -> \"zero\"\n  | _ -> \"other\"\nmain =\n  let _ = print (pick (\\x -> x - 1) 1)\n  0\n"])
-  let _ = write_file (cat [sd, "/mgg2.rail"]) (cat ["import \"", lf, "\"\nunauth x = x\ntype Tree = | Tip s | Bin auth Tree auth Tree\n", walk])
-  let _ = write_file (cat [sd, "/mgg3.rail"]) (cat ["import \"", lf, "\"\nunauth x = x\ntype Tree = | Tip s | Bin Tree Tree\n", walk])
-  let _ = write_file (cat [sd, "/mgg4.rail"]) (cat ["import \"stdlib/sha256.rail\"\nimport \"", lh, "\"\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (lib_hex \"abc\")\n  0\n"])
-  let _ = write_file (cat [sd, "/mgg5.rail"]) (cat ["import \"stdlib/float_arr.rail\"\nimport \"", ld, "\"\nfloat_dot a b = 42.0\nmain =\n  let x = float_arr_new 2 3.0\n  let _ = print (show_float (float_dot x x))\n  let _ = print (show_float (lib_dot x x))\n  0\n"])
-  let _ = write_file (cat [sd, "/mgg6.rail"]) (cat ["import \"stdlib/sha256.rail\"\nimport \"stdlib/float_arr.rail\"\nimport \"", ld, "\"\ntype AT = | ALeaf s | ANode auth AT\nfloat_dot a b = 42.0\nmain =\n  let x = float_arr_new 2 3.0\n  let _ = print (show_float (float_dot x x))\n  let _ = print (show_float (lib_dot x x))\n  0\n"])
-  let _ = write_file (cat [sd, "/mgg7.rail"]) (cat ["import \"stdlib/sha256.rail\"\nimport \"", lh, "\"\n#grad sq7\nsq7 x = x *. x\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (lib_hex \"abc\")\n  let _ = print (show_float (sq7 3.0))\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg1.rail"]) (cat ["import \"", mw sd lp, "\"\npick unauth t = match unauth t\n  | 0 -> \"zero\"\n  | _ -> \"other\"\nmain =\n  let _ = print (pick (\\x -> x - 1) 1)\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg2.rail"]) (cat ["import \"", mw sd lf, "\"\nunauth x = x\ntype Tree = | Tip s | Bin auth Tree auth Tree\n", walk])
+  let _ = write_file (cat [sd, "/mgg3.rail"]) (cat ["import \"", mw sd lf, "\"\nunauth x = x\ntype Tree = | Tip s | Bin Tree Tree\n", walk])
+  let _ = write_file (cat [sd, "/mgg4.rail"]) (cat ["import \"", mw sd "stdlib/sha256.rail", "\"\nimport \"", mw sd lh, "\"\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (lib_hex \"abc\")\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg5.rail"]) (cat ["import \"", mw sd "stdlib/float_arr.rail", "\"\nimport \"", mw sd ld, "\"\nfloat_dot a b = 42.0\nmain =\n  let x = float_arr_new 2 3.0\n  let _ = print (show_float (float_dot x x))\n  let _ = print (show_float (lib_dot x x))\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg6.rail"]) (cat ["import \"stdlib/sha256.rail\"\nimport \"", mw sd "stdlib/float_arr.rail", "\"\nimport \"", mw sd ld, "\"\ntype AT = | ALeaf s | ANode auth AT\nfloat_dot a b = 42.0\nmain =\n  let x = float_arr_new 2 3.0\n  let _ = print (show_float (float_dot x x))\n  let _ = print (show_float (lib_dot x x))\n  0\n"])
+  let _ = write_file (cat [sd, "/mgg7.rail"]) (cat ["import \"", mw sd "stdlib/sha256.rail", "\"\nimport \"", mw sd lh, "\"\n#grad sq7\nsq7 x = x *. x\nsha256_hex s = \"mine\"\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (lib_hex \"abc\")\n  let _ = print (show_float (sq7 3.0))\n  0\n"])
   let o = shell (cat ["for n in 1 2 3 4 5 6 7; do ./rail_native --out-prefix ", sd, "/mgg$n run ", sd, "/mgg$n.rail 2>&1; echo \"rc=$?;\"; done"])
   let ds = pprog_pin (tokenize "type Tree = | Tip s | Bin auth Tree auth Tree\nsha256_hex s = s\n#grad f\nf x = x *. x\n") PinOff
   let gates = cat [mr_tf (auth_gen_on (mr_dcopies ds)), mr_tf (grad_gen_on (mr_dcopies ds)), mr_tf (auth_gen_on (mr_dcopies (tail ds))), mr_tf (auth_gen_on (mr_dcopies [head ds])), mr_tf (grad_gen_on (mr_dcopies [head ds]))]
@@ -10114,8 +10159,8 @@ driver_mod_chains sd =
   let _ = write_file b2 (cat ["helper x = x + 2\n", chain, "gb x = g x\n"])
   let _ = write_file a3 (cat ["helper x = x + 1\n", chain, "h x = g x * 1\nha x = h x\n"])
   let _ = write_file b3 (cat ["helper x = x + 2\n", chain, "h x = g x * 1\nhb x = h x\n"])
-  let _ = write_file p2 (cat ["import \"", a2, "\"\nimport \"", b2, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (ga 5), \" \", show (gb 5), \" \", show (helper 5)])\n  0\n"])
-  let _ = write_file p3 (cat ["import \"", a3, "\"\nimport \"", b3, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (ha 5), \" \", show (hb 5), \" \", show (helper 5)])\n  0\n"])
+  let _ = write_file p2 (cat ["import \"", mw sd a2, "\"\nimport \"", mw sd b2, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (ga 5), \" \", show (gb 5), \" \", show (helper 5)])\n  0\n"])
+  let _ = write_file p3 (cat ["import \"", mw sd a3, "\"\nimport \"", mw sd b3, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (ha 5), \" \", show (hb 5), \" \", show (helper 5)])\n  0\n"])
   let o2 = mr_run sd "mch2" "run" p2
   let o3 = mr_run sd "mch3" "run" p3
   mr_say "6 7 500 two levels down and three" (str_contains "\n6 7 500\nrc=0;" o2 && str_contains "\n6 7 500\nrc=0;" o3) (cat [o2, "\n---\n", o3])
@@ -10149,9 +10194,9 @@ driver_mod_foreign_flat sd =
   let _ = write_file f1 "foreign abs x -> int\nfa x = abs x\n"
   let _ = write_file f3 "foreign abs x y -> int\nfb x = abs x 1\n"
   let mn = "main =\n  let _ = print (cat [show (fa (0 - 5)), \" \", show (abs 3)])\n  0\n"
-  let _ = write_file q1 (cat ["import \"", f1, "\"\nimport \"", f3, "\"\nabs x = 7\n", mn])
-  let _ = write_file q2 (cat ["import \"", f1, "\"\nabs x = 7\n", mn])
-  let _ = write_file q3 (cat ["import \"", f1, "\"\nimport \"", f3, "\"\nabs x = 7\nabs x = 8\n", mn])
+  let _ = write_file q1 (cat ["import \"", mw sd f1, "\"\nimport \"", mw sd f3, "\"\nabs x = 7\n", mn])
+  let _ = write_file q2 (cat ["import \"", mw sd f1, "\"\nabs x = 7\n", mn])
+  let _ = write_file q3 (cat ["import \"", mw sd f1, "\"\nimport \"", mw sd f3, "\"\nabs x = 7\nabs x = 8\n", mn])
   let o1 = mr_run sd "mfx1" "run" q1
   let o2 = mr_run sd "mfx2" "run" q2
   let o3 = mr_run sd "mfx3" "run" q3
@@ -10183,8 +10228,8 @@ mr_fx_cases sd f1 f3 mn =
   let um = "main =\n  let _ = print (show (g 3))\n  0\n"
   let _ = write_file ga "g x = 1\nforeign g x -> int\n"
   let _ = write_file gb "g x = 2\nforeign g x y -> int\n"
-  let _ = write_file qg (cat ["import \"", ga, "\"\nimport \"", gb, "\"\n", um])
-  let _ = write_file qh (cat ["import \"", a, "\"\nimport \"", fb, "\"\n", um])
+  let _ = write_file qg (cat ["import \"", mw sd ga, "\"\nimport \"", mw sd gb, "\"\n", um])
+  let _ = write_file qh (cat ["import \"", mw sd a, "\"\nimport \"", mw sd fb, "\"\n", um])
   let qe0 = cat [sd, "/mfxe0.rail"]
   let qe1 = cat [sd, "/mfxe1.rail"]
   let xm = "main =\n  let _ = print \"x\"\n  0\n"
@@ -10196,15 +10241,15 @@ mr_fx_cases sd f1 f3 mn =
   let _ = write_file fb3 "foreign g x y -> int\nforeign g x y -> int\n"
   let _ = write_file l0 "helperz x = x + 100\n"
   let _ = write_file l1 "helper x = x + 100\n"
-  let _ = write_file qa (cat ["import \"", a, "\"\nimport \"", bfn, "\"\n", xm])
-  let _ = write_file qb (cat ["import \"", fa, "\"\nimport \"", fb, "\"\n", xm])
-  let _ = write_file qc (cat ["import \"", a, "\"\nimport \"", fb2, "\"\n", xm])
-  let _ = write_file qc2 (cat ["import \"", a, "\"\nimport \"", fb3, "\"\n", xm])
-  let _ = write_file qf (cat ["import \"", bfn, "\"\nimport \"", a, "\"\n", xm])
-  let _ = write_file qd (cat ["abs x = 7\nimport \"", f1, "\"\nimport \"", f3, "\"\n", mn])
+  let _ = write_file qa (cat ["import \"", mw sd a, "\"\nimport \"", mw sd bfn, "\"\n", xm])
+  let _ = write_file qb (cat ["import \"", mw sd fa, "\"\nimport \"", mw sd fb, "\"\n", xm])
+  let _ = write_file qc (cat ["import \"", mw sd a, "\"\nimport \"", mw sd fb2, "\"\n", xm])
+  let _ = write_file qc2 (cat ["import \"", mw sd a, "\"\nimport \"", mw sd fb3, "\"\n", xm])
+  let _ = write_file qf (cat ["import \"", mw sd bfn, "\"\nimport \"", mw sd a, "\"\n", xm])
+  let _ = write_file qd (cat ["abs x = 7\nimport \"", mw sd f1, "\"\nimport \"", mw sd f3, "\"\n", mn])
   let ge = "g x = 1\nforeign g x -> int\nforeign g x y -> int\nhelper x = x - 1\n"
-  let _ = write_file qe0 (cat ["import \"", l0, "\"\n", ge, xm])
-  let _ = write_file qe1 (cat ["import \"", l1, "\"\n", ge, xm])
+  let _ = write_file qe0 (cat ["import \"", mw sd l0, "\"\n", ge, xm])
+  let _ = write_file qe1 (cat ["import \"", mw sd l1, "\"\n", ge, xm])
   let tw = "' is defined twice, differently: as a foreign function here and "
   let why = "; rename one of them (a program that wants its own version of an imported name must not import the other)\n"
   let own = "; rename one of them\n"
@@ -10609,6 +10654,43 @@ ap_bad sd progs =
     let o = shell (cat ["perl -e 'alarm 30; exec @ARGV' -- ./rail_native --out-prefix ", sd, "/ap_", k, " run ", p, " 2>&1 < /dev/null; echo \"rc=$?;\""])
     let rest = ap_bad sd (tail progs)
     if str_contains want o then rest else cat ["\n", k, " wanted ", want, ": ", o, rest]
+
+-- t525: a file may not define a name a file it imports directly defines differently (2026-12-18,
+-- LOUD step 4, docs/research/2026-12-18-module-names-loud.md c06, c15, c20, c23): said at the
+-- file's own definition, naming the import's. Until then the file's own won with no message.
+-- Controls: two imports that each keep a helper the program does not define (c17), a name only
+-- a deeper import defines (the program's hex_digit beside stdlib/sha256.rail, which has it
+-- through stdlib/bytes.rail: c27), and the same text in the program and its import.
+driver_import_clash sd =
+  let _ = print "  --- own_definition_beside_a_direct_import_refused ---"
+  let l = cat [sd, "/ic_lib.rail"]
+  let f = cat [sd, "/ic_for.rail"]
+  let r = cat [sd, "/ic_rt.rail"]
+  let a = cat [sd, "/ic_a.rail"]
+  let b = cat [sd, "/ic_b.rail"]
+  let _ = write_file l "helper x = x + 1\npub x = helper x\n"
+  let _ = write_file f "foreign abs x -> int\nfab x = abs x\n"
+  let _ = write_file r "str_unwrap x = x + 1\nrpub x = str_unwrap x\n"
+  let _ = write_file a "helper x = x + 1\npa x = helper x\n"
+  let _ = write_file b "helper x = x + 2\npb x = helper x\n"
+  let progs = [("c15", cat ["import \"", l, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (pub 5), \" \", show (helper 5)])\n  0\n"], "'helper' is defined here and in "), ("c06", cat ["import \"", l, "\" as M\nM_pub x = x * 100\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "'M_pub' is defined here and in "), ("c23", cat ["import \"", f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 1))\n  0\n"], "'abs' is defined here and as a foreign function in "), ("c20", cat ["import \"", r, "\"\nstr_unwrap x = x * 100\nmain =\n  let _ = print (show (rpub 5))\n  0\n"], "'str_unwrap' is defined here and in "), ("c17", cat ["import \"", a, "\"\nimport \"", b, "\"\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5)])\n  0\n"], "6 7\nrc=0;"), ("c27", "import \"stdlib/sha256.rail\"\nhex_digit c = 7\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (show (hex_digit 48))\n  0\n", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n7\nrc=0;"), ("same", cat ["import \"", l, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "6\nrc=0;")]
+  let bad = ap_bad sd progs
+  let _ = print (if bad == "" then "  PASS: each own definition beside a direct import's is refused by name; the controls build" else cat ["  FAIL: ", bad])
+  bad == ""
+-- t526: `cat parts = join "" parts`, the one redefinition of a builtin let through until
+-- 2026-12-18, is refused, with its fix (delete it) (LOUD step 4, research doc c09)
+-- t527: a function named like a C function the runtime calls is refused (research doc c19: until
+-- 2026-12-18 `getenv x = 0` linked and died with a segmentation fault), and runtime_c_names holds
+-- every C name the runtime's assembly calls without defining
+driver_runtime_c_names sd =
+  let _ = print "  --- runtime_c_names_refused ---"
+  let o = driver_error_out sd "asm" "getenv x = 0\nmain =\n  let _ = print \"hi\"\n  0\n"
+  let ok1 = str_contains "'getenv' is a C function the runtime calls" o && str_contains "rc=1" o
+  let calls = shell "cat runtime/arm64/*.s | grep -oE '(bl|b) _[A-Za-z_][A-Za-z0-9_]*' | sed 's/^b*l* *_//' | sort -u > /tmp/.rcn_refs_$$; cat runtime/arm64/*.s | grep -oE '^_[A-Za-z_][A-Za-z0-9_]*:' | sed 's/^_//; s/:$//' | sort -u > /tmp/.rcn_defs_$$; comm -23 /tmp/.rcn_refs_$$ /tmp/.rcn_defs_$$ | grep -v '^rail_\\|^gc_desc_'; rm -f /tmp/.rcn_refs_$$ /tmp/.rcn_defs_$$"
+  let missing = filter (\n -> length n > 0 && str_in n runtime_c_names == false) (split "\n" calls)
+  let ok2 = length (split "\n" calls) > 5 && missing == []
+  let _ = print (if ok1 && ok2 then "  PASS: getenv refused; every C name the runtime calls is in runtime_c_names" else cat ["  FAIL: ", o, " missing: ", join " " missing, " calls: ", calls])
+  ok1 && ok2
 
 driver_expect_error_own_dir sd =
   let _ = print "  --- expect_error_writes_in_its_own_directory ---"
@@ -11234,7 +11316,7 @@ run_tests _ =
   let t29 = run_test "split" "main =\n  let _ = print (head (tail (split \",\" \"a,b,c\")))\n  0" "b"
   let t30 = run_test "fileio" "main =\n  let p = cat [head args, \".txt\"]\n  let _ = write_file p \"hello42\"\n  let s = read_file p\n  let _ = print s\n  0" "hello42"
   let t31 = run_test "shell" "main =\n  let _ = print (head (split \"\\n\" (shell \"echo hi\")))\n  0" "hi"
-  let t32 = run_test "integ" "cat parts = join \"\" parts\ndbl x = x * 2\nmain =\n  let xs = map dbl [3, 5, 7]\n  let (a, b) = (head xs, length xs)\n  let _ = print (cat [\"sum=\", show (a + b)])\n  0" "sum=9"
+  let t32 = run_test "integ" "dbl x = x * 2\nmain =\n  let xs = map dbl [3, 5, 7]\n  let (a, b) = (head xs, length xs)\n  let _ = print (cat [\"sum=\", show (a + b)])\n  0" "sum=9"
   let t33 = run_test "tco" "loop n = if n == 0 then 42 else loop (n - 1)\nmain =\n  let _ = print (show (loop 50000))\n  0" "42"
   let t34 = run_test "bigint" "main =\n  let x = 100000\n  x - 99958" "42"
   let t35 = run_test "adt_none" "type Option = | Some x | None\nmain = match None | Some x -> x | None -> 42" "42"
@@ -12188,7 +12270,7 @@ run_tests _ =
   let t473 = driver_mod_every_path sd
   -- t474: one definition written twice the same way is one definition: a copy in one file, and
   -- the `cat` idiom beside the module that defines it
-  let t474 = run_test "dup_identical_is_one" "import \"stdlib/string.rail\"\ncat parts = join \"\" parts\nf x = x + 1\nf x = x + 1\nmain =\n  let _ = print (cat [\"a\", show (f 1)])\n  0" "a2"
+  let t474 = run_test "dup_identical_is_one" "import \"stdlib/string.rail\"\nf x = x + 1\nf x = x + 1\nmain =\n  let _ = print (cat [\"a\", show (f 1)])\n  0" "a2"
   let t475 = driver_asm_label_twice sd
   -- t476: to_int on a string is refused as before, and the message names parse_int
   let t476a = driver_expect_error sd "to_int_names_parse_int" "asm" "main = to_int \"42\"\n" ":1:8: error: in main: argument 1 of `to_int \"42\"` is str but float is expected; parse_int reads an int from a string"
@@ -12707,7 +12789,10 @@ run_tests _ =
   -- t523 onward: module names, LOUD (2026-12-18, docs/research/2026-12-18-module-names-loud.md)
   let t523 = driver_import_cycle sd
   let t524 = driver_as_and_private sd
-  let s_names = (if t523 then 1 else 0) + (if t524 then 1 else 0)
+  let t525 = driver_import_clash sd
+  let t526 = driver_expect_error sd "cat_idiom_refused" "asm" "cat parts = join \"\" parts\nmain =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n" "'cat' is a builtin, and this definition says what it does: delete it"
+  let t527 = driver_runtime_c_names sd
+  let s_names = (if t523 then 1 else 0) + (if t524 then 1 else 0) + (if t525 then 1 else 0) + (if t526 then 1 else 0) + (if t527 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
   let s_trap = (if t460 then 1 else 0) + (if t461 then 1 else 0) + (if t462 then 1 else 0) + (if t463 then 1 else 0) + (if t464 then 1 else 0) + (if t465 then 1 else 0) + (if t466 then 1 else 0) + (if t467 then 1 else 0) + (if t468 then 1 else 0) + (if t469 then 1 else 0) + (if t470 then 1 else 0) + (if t471 then 1 else 0) + (if t472 then 1 else 0) + (if t473 then 1 else 0) + (if t474 then 1 else 0) + (if t475 then 1 else 0) + (if t476 then 1 else 0) + (if t477 then 1 else 0)
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
@@ -12716,7 +12801,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud + s_names
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/593 tests passed"]
+  let summary = cat [show total, "/596 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
@@ -13268,15 +13353,28 @@ builtin_redefined decls path =
     let rest = builtin_redefined (tail decls) path
     match head decls
       | DFn n ps b ->
-        if str_in n builtin_call_names == false then rest
-        else if is_cat_idiom n ps b then rest
+        if str_in n runtime_c_names then
+          let _ = print (cat [path, ": error: '", n, "' is a C function the runtime calls; a function of that name would receive the runtime's calls (bl _", n, "), not the C library's: rename it"])
+          1 + rest
+        else if str_in n builtin_call_names == false then rest
+        else if is_cat_idiom n ps b then
+          let _ = print (cat [path, ": error: 'cat' is a builtin, and this definition says what it does: delete it"])
+          1 + rest
         else
           let _ = print (cat [path, ": error: '", n, "' is a builtin; a call would reach the builtin, not this definition; rename it"])
           1 + rest
       | _ -> rest
 
--- `cat parts = join "" parts` is in the standard library and in most programs written before
--- cat was a builtin. It says what the builtin does, so it is the one redefinition let through.
+-- The C functions the runtime (runtime/arm64/*.s) and the code the compiler emits call by name
+-- without defining them. A program function of one of these names defines the label the
+-- runtime's call reaches (until 2026-12-18 `getenv x = 0` linked and died with a segmentation
+-- fault at start-up, research doc c19). t527 holds the list to the runtime's own calls.
+runtime_c_names = ["exit", "fmod", "getenv", "memcpy", "pthread_attr_destroy", "pthread_attr_init", "pthread_attr_setstacksize", "pthread_create", "pthread_get_stackaddr_np", "pthread_get_stacksize_np", "pthread_getspecific", "pthread_join", "pthread_key_create", "pthread_mutex_init", "pthread_mutex_lock", "pthread_mutex_unlock", "pthread_self", "pthread_setspecific", "snprintf", "strdup", "strtol", "write"]
+
+-- `cat parts = join "" parts` was in the standard library and in most programs written before
+-- cat was a builtin. It says what the builtin does, and until 2026-12-18 it was the one
+-- redefinition let through; now it is refused with its own fix (delete it), as LOUD has every
+-- name one definition (research doc c09).
 is_cat_idiom n ps b =
   if n != "cat" then false
   else if length ps != 1 then false

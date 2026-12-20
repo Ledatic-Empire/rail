@@ -608,8 +608,12 @@ Each file is a module, and a function belongs to the file that defines it (since
   `|>`, the place said is the one on the right (a known defect).
 - A name defined once in the whole program is seen from every file, as before, the files that
   do not import the one defining it included.
+- A file may not define a name that a file it imports directly also defines, differently
+  (since 2026-12-18): the name would mean two things there. The error is at the file's own
+  definition and names the import's; rename one, or import the file `as M`. A name only a
+  deeper import defines is the file's own to define.
 
-So a program may define `hex_digit` while `stdlib/bytes.rail` defines its own: the program's
+So a program that imports `stdlib/sha256.rail` may define `hex_digit` while `stdlib/bytes.rail`, which `sha256` imports, defines its own: the program's
 calls reach the program's, and the library's callers (`hex_to_bytes`, and through it
 `sha256_hex`) reach the library's. Two libraries may each keep a helper of one name. One file
 imported under two spellings (`lib.rail`, `./lib.rail`) is one module.
