@@ -70,9 +70,9 @@ rerun and a code review then found. All are fixed in the branches above.
   difference is the order of two lines in t528): `test_semantic` OK, `semantic.py` 164/164,
   `neon_enc` PASS, `numerics_vs_c` arm64 GATE PASS, `gc_stress.py` rc 0 (363 ok, 8 expected
   skips, 3 slow).
-- **GitHub CI:** #227 and #228 passed all eight checks (examples, gc-stress, grep twice,
-  numerics, numerics-x86, stdlib, test), the first x86-64 runs of this work. #229 and this
-  branch's PR were running when this was written.
+- **GitHub CI:** #227, #228, #229 and this branch's PR each passed all eight checks (examples,
+  gc-stress, grep twice, numerics, numerics-x86, stdlib, test), the first x86-64 runs of this
+  work. This file changed after that run; the commit that changed it is docs only.
 - **One void run, kept honest:** an early re-gate printed 503/510 with the self-compile killed
   (rc 137): another session's memory watchdog had killed it and seven test programs. The rerun
   alone passed. On a Mini shared with a swarm, a self-compile or a full suite goes through the
@@ -95,11 +95,21 @@ rerun and a code review then found. All are fixed in the branches above.
 
 ## Open
 
-1. **Merge order**: #227, #228, #229, then this branch's PR. Who: the owner. After each merge the next
-   PR's diff shrinks to its own commits; rerun its CI if GitHub does not.
-2. **The `cat` lines above.** Who: the owner schedules the edits to `rail-plasma` and
-   `ledatic-site`. Check after:
-   `grep -rn '^cat parts' ~/projects/ledatic-site/railgen ~/projects/rail-plasma` prints nothing.
+1. **Do not merge #229 or the PR above it until the `cat` lines are gone from the site
+   generators.** The daily deploy fast-forwards the cron clone to master at 06:20 and compiles
+   the 8 `ledatic-site/railgen` files with whatever is there: with step 4 on master and the
+   line still in them, each is refused and the deploy fails that morning. #227 and #228 refuse
+   nothing these programs do and can merge now. The beacon is safe either way: its offline
+   gate (`RAIL_BIN=<seed> bash gate.sh` on a scratch copy of `rail-plasma`) is 5/5 with the
+   cron clone's seed (`0552127b4095`) and with this branch's (`a82bf77ade7d`), and
+   `mhd_beacon.rail` does not carry the line.
+2. **The order.** Who: the owner. (a) merge #227, #228; (b) delete the `cat` line from the 8
+   `railgen` files (and, when convenient, the 8 `rail-plasma` files and the cron clone's
+   `tools/attest/pi_sign_server.rail`); check:
+   `grep -rn '^cat parts' ~/projects/ledatic-site/railgen` prints nothing; removing it first is
+   safe (the 8 build without it under the cron clone's current compiler, measured); (c) merge #229, then this
+   branch's PR. After each merge the next PR's diff shrinks to its own commits; rerun its CI if
+   GitHub does not.
 3. **Step 5**: needs 13 upward names moved in `tools/types.rail` and 29 stdlib import lines, and
    rewrites t506. Who: the owner decides when.
 4. **A CI job that shows `cancelled` with zero steps** was never given a runner (five macOS
