@@ -2230,6 +2230,8 @@ _float_arr_to_f32_file:
     mov [rbp-8], rdi          # path
     mov [rbp-16], rsi         # arr
     sar rdx, 1                # untag n
+    cmp rdx, [rsi]            # unsigned against the length: a count past it, or negative, is
+    ja _rail_arr_oob          #   refused before the open (2026-12-18, t633), as on arm64
     mov [rbp-24], rdx         # n (untagged)
     # fopen(path, "w")
     mov rdi, [rbp-8]
@@ -2294,6 +2296,8 @@ _float_arr_from_f32_file:
     mov [rbp-8], rdi
     mov [rbp-16], rsi
     sar rdx, 1
+    cmp rdx, [rsi]            # a count past the length, or negative: refused before the open
+    ja _rail_arr_oob          #   (2026-12-18, t633); until then the doubles went past the array
     mov [rbp-24], rdx
     mov rdi, [rbp-8]
     lea rsi, [rip+_mode_r]

@@ -119,7 +119,39 @@ _rail_shell:
     bl _malloc
     str x0, [x29, #40]
     str xzr, [x29, #48]
+    mov x0, #65536
+    str x0, [x29, #64]
+// The buffer grows (doubled and copied; [x29, #64] is its size) before a read could pass its
+// end (2026-12-18). It was 64 KB and the read ran on past it: 3.3 MB of output from one
+// `shell` call died with SIGSEGV, and `rail_native run` of a program printing 300000 lines
+// showed 116174 of them and exited 0.
 .Lsh_read:
+    ldr x1, [x29, #48]
+    add x1, x1, #4096
+    ldr x2, [x29, #64]
+    cmp x1, x2
+    b.lo .Lsh_room
+    lsl x0, x2, #1
+    str x0, [x29, #64]
+    bl _malloc
+    cbz x0, .Lsh_done
+    str x0, [x29, #72]
+    ldr x1, [x29, #40]
+    ldr x2, [x29, #48]
+    mov x3, #0
+.Lsh_grow:
+    cmp x3, x2
+    b.hs .Lsh_grown
+    ldrb w4, [x1, x3]
+    strb w4, [x0, x3]
+    add x3, x3, #1
+    b .Lsh_grow
+.Lsh_grown:
+    ldr x0, [x29, #40]
+    bl _free
+    ldr x0, [x29, #72]
+    str x0, [x29, #40]
+.Lsh_room:
     ldr w0, [x29, #24]
     ldr x1, [x29, #40]
     ldr x2, [x29, #48]

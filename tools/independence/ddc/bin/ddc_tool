@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""The commands stage 2 of ddc_gate.sh runs, in Python: xxd, mktemp, chmod, mv, rm, wc, tr.
+
+The compiler writes its output through `shell` (stdlib/macho.rail, macho_write_file): it names a
+temporary with mktemp, decodes the hex text of the binary with `xxd -r -p`, sets the mode with
+chmod, renames the temporary over the output with `mv -f`, and removes the hex with rm; it sizes
+each source with `wc -c | tr -d ' '` and makes and removes a scratch directory. The gate runs
+stage 2 with PATH holding only this directory and a link to python3, so none of the system's
+commands takes part: a trojaned xxd or mv that altered the seed when it was built, and alters
+stage 2 the same way, is never run.
+
+Each command is a link to this file, which acts by the name it was called by. Only the forms the
+compiler uses are implemented; anything else is refused (exit 2), so a new use shows up as a
+failed stage 2 rather than as a call to something else. With DDC_BIN_LOG set, each call appends a
+line to that file; xxd's line carries the sha256 and size of the bytes it decoded, and the gate
+requires that line to match the stage 2 binary.
+"""
+import hashlib
+import os
+import secrets
+import shutil
+import stat
+import string
+import sys
+
+PROG = os.path.basename(sys.argv[0])
+
+
+def log(line):
+    path = os.environ.get("DDC_BIN_LOG")
+    if path:
+        with open(path, "a") as f:
+            f.write(line + "\n")
+
+
+def refuse(argv):
+    sys.stderr.write("ddc %s: this form is not implemented: %s %s\n" % (PROG, PROG, " ".join(argv)))
+    return 2
+
+
+def xxd(argv):
+    if len(argv) != 3 or argv[0] != "-r" or argv[1] != "-p":
+        return refuse(argv)
+    with open(argv[2], "rb") as f:
+        text = f.read()
+    try:
+        data = bytes.fromhex(b"".join(text.split()).decode("ascii"))
+    except ValueError as e:
+        sys.stderr.write("ddc xxd: %s is not plain hex: %s\n" % (argv[2], e))
+        return 1
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    log("xxd %s bytes=%d sha256=%s" % (argv[2], len(data), hashlib.sha256(data).hexdigest()))
+    return 0
+
+
+def mktemp(argv):
+    flags = set()
+    while argv and argv[0] in ("-d", "-u"):
+        flags.add(argv.pop(0))
+    if len(argv) != 1 or not argv[0].endswith("XXX"):
+        return refuse(sorted(flags) + argv)
+    template = argv[0]
+    stem = template.rstrip("X")
+    n = len(template) - len(stem)
+    alphabet = string.ascii_letters + string.digits
+    for _ in range(100):
+        path = stem + "".join(secrets.choice(alphabet) for _ in range(n))
+        try:
+            if "-u" in flags:
+                if os.path.lexists(path):
+                    continue
+            elif "-d" in flags:
+                os.mkdir(path, 0o700)
+            else:
+                os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+        except FileExistsError:
+            continue
+        except OSError as e:
+            sys.stderr.write("ddc mktemp: %s: %s\n" % (template, e))
+            return 1
+        print(path)
+        log("mktemp %s%s -> %s" % ("".join(f + " " for f in sorted(flags)), template, path))
+        return 0
+    sys.stderr.write("ddc mktemp: no free name for %s\n" % template)
+    return 1
+
+
+PERM = {"r": 4, "w": 2, "x": 1}
+WHO = {"u": 6, "g": 3, "o": 0}
+
+
+def chmod_mode(spec, old):
+    """An octal mode, or a comma list of [ugoa]*[=+-][rwx]* clauses (what `umask -S` prints)."""
+    if all(c in "01234567" for c in spec):
+        return int(spec, 8)
+    mode = old & 0o777
+    for clause in spec.split(","):
+        i = 0
+        while i < len(clause) and clause[i] in "ugoa":
+            i += 1
+        who = clause[:i] or "a"
+        if i >= len(clause) or clause[i] not in "=+-" or any(c not in PERM for c in clause[i + 1:]):
+            raise ValueError(spec)
+        bits = sum(PERM[c] for c in set(clause[i + 1:]))
+        for w in ("ugo" if "a" in who else who):
+            shift = WHO[w]
+            if clause[i] == "=":
+                mode = (mode & ~(7 << shift)) | (bits << shift)
+            elif clause[i] == "+":
+                mode |= bits << shift
+            else:
+                mode &= ~(bits << shift)
+    return mode
+
+
+def chmod(argv):
+    if len(argv) < 2 or argv[0].startswith("-"):
+        return refuse(argv)
+    for path in argv[1:]:
+        try:
+            os.chmod(path, chmod_mode(argv[0], stat.S_IMODE(os.stat(path).st_mode)))
+        except ValueError:
+            return refuse(argv)
+        except OSError as e:
+            sys.stderr.write("ddc chmod: %s: %s\n" % (path, e))
+            return 1
+    log("chmod " + " ".join(argv))
+    return 0
+
+
+def mv(argv):
+    if argv and argv[0] == "-f":
+        argv = argv[1:]
+    if len(argv) != 2 or argv[0].startswith("-"):
+        return refuse(argv)
+    src, dst = argv
+    if os.path.isdir(dst):
+        dst = os.path.join(dst, os.path.basename(src.rstrip("/")))
+    try:
+        os.replace(src, dst)
+    except OSError as e:
+        sys.stderr.write("ddc mv: %s to %s: %s\n" % (src, dst, e))
+        return 1
+    log("mv %s %s" % (src, dst))
+    return 0
+
+
+def rm(argv):
+    flags = ""
+    while argv and argv[0].startswith("-") and len(argv[0]) > 1:
+        flags += argv.pop(0)[1:]
+    if any(c not in "rf" for c in flags):
+        return refuse(["-" + flags] + argv)
+    rc = 0
+    for path in argv:
+        try:
+            if os.path.isdir(path) and not os.path.islink(path):
+                if "r" not in flags:
+                    sys.stderr.write("ddc rm: %s is a directory\n" % path)
+                    rc = 1
+                    continue
+                shutil.rmtree(path)
+            else:
+                os.remove(path)
+        except FileNotFoundError:
+            if "f" not in flags:
+                sys.stderr.write("ddc rm: %s: no such file\n" % path)
+                rc = 1
+        except OSError as e:
+            sys.stderr.write("ddc rm: %s: %s\n" % (path, e))
+            rc = 1
+    log("rm -%s %s" % (flags, " ".join(argv)))
+    return rc
+
+
+def wc(argv):
+    if not argv or argv[0] != "-c":
+        return refuse(argv)
+    if len(argv) == 1:
+        n = len(sys.stdin.buffer.read())
+        print("%8d" % n)
+    else:
+        for path in argv[1:]:
+            with open(path, "rb") as f:
+                n = len(f.read())
+            print("%8d %s" % (n, path))
+    log("wc " + " ".join(argv))
+    return 0
+
+
+def tr(argv):
+    if len(argv) != 2 or argv[0] != "-d":
+        return refuse(argv)
+    drop = set(argv[1].encode().decode("unicode_escape").encode("latin-1"))
+    data = sys.stdin.buffer.read()
+    sys.stdout.buffer.write(bytes(b for b in data if b not in drop))
+    log("tr " + " ".join(argv))
+    return 0
+
+
+COMMANDS = {"xxd": xxd, "mktemp": mktemp, "chmod": chmod, "mv": mv, "rm": rm, "wc": wc, "tr": tr}
+
+if __name__ == "__main__":
+    if PROG not in COMMANDS:
+        sys.stderr.write("ddc_tool: run it as one of %s\n" % ", ".join(sorted(COMMANDS)))
+        sys.exit(2)
+    sys.exit(COMMANDS[PROG](sys.argv[1:]))

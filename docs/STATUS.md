@@ -8,11 +8,11 @@
 | Fact | Value | Verify it yourself |
 |---|---|---|
 | Release | v5.6.0 | `git describe --tags` |
-| Compiler | 12885 lines of Rail | `wc -l tools/compile.rail` |
-| Seed binary | 1569176 bytes | `wc -c rail_native` |
-| Seed sha256 | `0552127b4095110cd7ae9d15ec3c8f0e917d1e6a7d4b9d85fb891cb8bfbea60e` | `shasum -a 256 rail_native` |
+| Compiler | 14759 lines of Rail | `wc -l tools/compile.rail` |
+| Seed binary | 1866200 bytes | `wc -c rail_native` |
+| Seed sha256 | `76e1da9077910d0b9fde570917aed4b86fd654b00207ac09f6d5b645d9ceb194` | `shasum -a 256 rail_native` |
 | Stdlib | 65 modules | `ls stdlib/*.rail \| wc -l` |
-| Non-Rail surface | 31 in-tree files | `SHIMS.md` |
+| Non-Rail surface | 32 in-tree files | `SHIMS.md` |
 | Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |
 | Self-host | byte-identical fixed point | `./rail_native self && cmp rail_native /tmp/rail_self` |
 
@@ -23,7 +23,7 @@ compiler, and since v5.2.0 it assembles, links, and code-signs itself (no `as` /
 `codesign`). It links one system library, `libSystem` (`otool -L rail_native`), the
 kernel interface every macOS process has. Since 2026-10-21 (Tier 3 step 6) every
 `./rail_native file.rail` build takes the same in-process path. The Linux and x86 syscall
-shims, the Pi display driver and the assembler fixtures are a small asm/C boundary: 31 in-tree
+shims, the Pi display driver and the assembler fixtures are a small asm/C boundary: 32 in-tree
 non-Rail files, each named in [`SHIMS.md`](../SHIMS.md).
 
 ## Backends
@@ -43,9 +43,9 @@ Other `RAIL_*` names in the tree belong to one tool each and are read by that to
 Compilation proves a program is *accepted by the binary you run*, not that it is
 *correct*. These are defined, but easy to trip over:
 
-- Integers are 63-bit and wrap silently on overflow
-- `error "msg"` outside `try` returns an error value and the program goes on; one nobody tests (`is_error`) makes the exit code 1 when `main` returns
-- Deep recursion that is not a tail call ends with `rail: stack overflow` and exit 1
+- Integers are 63-bit and wrap silently on overflow, unless compiled with --trap-overflow (ARM64; docs/NUMERICS.md sentence 1)
+- `error "msg"` outside `try` stops the program: `rail: unhandled error: msg` and where it was raised on stderr, exit 1; a binding the program tests with `is_error` or `err_msg` gets the error as a value (x86-64 still keeps every error as a value)
+- Deep recursion that is not a tail call ends with `rail: stack overflow in NAME (recursion too deep)` and exit 1, on the main stack, a thread, a fiber and Linux ARM64 (the x86-64 back end has no check)
 - Linux ARM64 has no threads and a fixed 1 GB heap; x86-64 is executed by CI only
 - `length` of a string counts bytes, not characters
 - `split` takes a single-character delimiter (use `str_split` for multi-char)

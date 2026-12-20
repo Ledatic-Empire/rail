@@ -549,6 +549,8 @@ hm_bi2 st n a b i f s bo d =
   else if n == "float_arr_set" then TFn [TFarr, i, f] i
   else if n == "float_arr_len" then TFn [TFarr] i
   else if n == "error" then TFn [s] a
+  -- a failed contract check (tools/compile.rail, ct_chain): never returns, so it is any type
+  else if n == ".contract_fail" then TFn [s, s] a
   else if n == "try" then TFn [TFn [d] a, TFn [d] a] a
   else if n == "is_error" then TFn [a] bo
   else if n == "err_msg" then TFn [a] s
@@ -1035,6 +1037,13 @@ hm_bool_int st a b =
 hm_cond st t what =
   let ct = hm_prune st t
   if hm_head ct == "int" then 0 else if hm_unify st ct TBool then 0 else hm_err st (cat [what, " is ", hm_show st ct, ", not a bool"])
+-- A contract clause (docs/CONTRACTS.md) is a bool: unlike an `if` condition, an int is refused.
+-- `fail` is the check's failure call, whose message says which kind of clause it is.
+hm_clause st t c fail =
+  let ct = hm_prune st t
+  let (h, args) = ast_flat fail
+  let kind = if str_contains ": contract violated: ensures " (nd_s1 (at_peel (head (tail args)))) then "ensures" else "requires"
+  if hm_unify st ct TBool then 0 else hm_err st (cat [kind, " clause `", hm_ast c, "` is ", hm_show st ct, ", not a bool"])
 hm_is_order op = let b = op_base op in if b == "<" then true else if b == ">" then true else if b == "<=" then true else b == ">="
 hm_num_mix st a b =
   let x = hm_prune st a
@@ -1086,7 +1095,7 @@ hm_arith_same st lt rt node op =
   else let _ = hm_err st (cat ["`", hm_ast node, "` mixes ", hm_show st lt, " and ", hm_show st rt]) in TDyn
 
 hm_if st env cx c t e =
-  let _ = hm_cond st (hm_infer st env cx c) (cat ["condition `", hm_ast c, "`"])
+  let _ = if ct_is_fail e then hm_clause st (hm_infer st env cx c) c e else hm_cond st (hm_infer st env cx c) (cat ["condition `", hm_ast c, "`"])
   let res = hm_fresh st
   let _ = hm_join st res (hm_infer st env cx t) "then-branch" t
   let _ = hm_join st res (hm_infer st env cx e) "else-branch" e

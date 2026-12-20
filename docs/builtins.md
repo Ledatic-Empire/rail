@@ -290,21 +290,95 @@ nothing downstream of it is checked until it meets a typed slot.
 
 ### `error`, `is_error`, `err_msg`, `try`
 
-`error "msg"` makes an error value. Outside `try` it does not stop the program at once: the
-value is returned like any other and execution goes on. `is_error v` tells it from an ordinary
-value and `err_msg v` gives its message. Inside `try (\_ -> body) (\e -> handler)` an `error`
-leaves the body and the handler runs.
+`error "msg"` raises an error. Inside `try (\_ -> body) (\e -> handler)` it leaves the body
+and the handler runs with the message. With no handler it stops the program (since
+2026-12-18): stderr gets `rail: unhandled error: <msg>` and, on the next line, `  raised at
+<file>:<line>:<column>` (the file an imported function came from, or the program's own), and
+the exit code is 1. Nothing after it runs. Until that day the error was returned as a value
+and the program went on (it printed, wrote files and computed with the value) until `main`
+returned.
 
-An error nobody looked at is reported when `main` returns: the program prints
-`rail: unhandled error: <msg>` on stderr and exits 1 (since 2026-11-19; before, it exited 0
-in silence). Looking at it means `is_error`, `err_msg` or a `try` around it. When several were
-raised, the last one not looked at is named.
+A value the program looks at keeps the old meaning: the compiler evaluates it inside a handler
+of its own (`err_capture`, `tools/compile.rail`) that turns an error into an error value, which
+`is_error v` tells from an ordinary value and `err_msg v` reads. It does so for `let r = E` when
+the rest of the body inspects `r`, for `E` written directly as the argument of `is_error` or
+`err_msg`, and for an argument passed to a parameter the function inspects. A name is inspected
+where `is_error` or `err_msg` is applied to it, where it is passed straight to a parameter that
+is inspected (so `let r = safe_div 4 0` then `check r` keeps `r` a value when `check` tests its
+parameter, and so does a wrapper `report r = check r`), and where `let s = r` binds an `s` that
+is. "Straight" takes in an `if` or a `match` that yields the name in a branch: `let s = if c
+then r else 0` followed by `is_error s` inspects `r`. A name bound again (`let r = ...` a second
+time, a lambda's parameter, a pattern variable) is another name from there on, so the first
+binding is inspected only by what is written before the second (t724), and `_` is a binding
+like any other. A local named like a function is a closure where it is called, not that
+function: in `run check v = check (may v)` the parameter `check` says nothing about what it
+inspects, even when a function `check` exists that does, so `may v` is not captured and an
+error stops the program there (t725; until 2026-12-20 it was captured and the program went on).
+Where the local's scope ends the name is the function again.
+
+An expression is wrapped only when it can raise: a call of `error`, of a function whose body can
+reach one (a function of no parameters is called by its name alone, so `boom = error "b"` then
+`let r = boom` is one), of a local (a parameter, a `let`, a lambda parameter or a pattern variable is a
+closure whose body is not known, even when it is named like a function), of an expression, or
+of a builtin that runs a closure it is given where it is called (`map`, `filter`, `fold`, `try`
+and `fiber_await`), so `let r = map inv [1, 0]` followed by `is_error r` keeps the error `inv 0`
+raised. An expression whose calls reach no `error` is left alone, so a recursion or a loop that
+inspects what cannot raise costs nothing (t718). `spawn`, `spawn_thread` and `join_thread` run
+nothing in the caller: a fiber's body runs at its `fiber_await`, and a worker's error is its own
+thread's (below).
+
+A raise ends the evaluation where it happens. The wrapped expression stops at the `error` and
+the binding becomes the error value, so whatever the called function would have done after that
+point does not run. With `process x = let r = may_fail x` / `let _ = print "cleanup"` / `r`,
+the call `let v = process (0 - 1)` followed by `is_error v` prints nothing from `process`, where
+before 2026-12-18 it printed `cleanup` and returned the error value. Code that must run either
+way goes before the call or into a `try` handler.
+
+What is not followed raises past the capture and stops the program: an error kept in a list, a
+tuple or a closure before anyone looks, and an error passed through a closure call, such as
+`apply check (safe_div 4 0)` with `apply f x = f x` (the compiler does not know what a
+parameter's call will inspect). Each needs a `try` where the value is computed (`apply check
+(try (\_ -> safe_div 4 0) (\m -> 0 - 1))`), or a direct call (`check (safe_div 4 0)`).
+t719 pins both the limit (a closure call; a list, a tuple and a closure) and the fix.
+
+Each thread has its own handlers (since 2026-12-18, t710, t711, t719): a capture or a `try` on
+a `spawn_thread` worker catches only what that worker raises, a worker's `error` is not caught by
+a `try` its spawner is in (it stops the program), and two workers capturing at the same time do
+not touch each other's handlers. A value a worker captured and nobody inspected is counted when
+`main` returns, whether the worker has been joined or is still running, and is named with its
+own message and place. An error one thread captured and another inspected is inspected (t726):
+a worker's error that `main` looks at after `join_thread` does not count, and does not hide one
+`main` kept itself. The report names the last error kept by a thread that has one of its own
+it never inspected, the main thread first, then the latest spawned. That can be an error the
+program did inspect: a thread's last kept one when an earlier one of its is the one nobody
+looked at, or a worker's own when another thread inspected it and a second worker's is the one
+left. The exit code is right in each case. A `main` that returns while a worker is between
+capturing an error and inspecting it sees that error as kept. A capture on the main thread
+while a worker is live uses main's own handlers. A reported message is cut at 255 bytes.
+
+The cost of a capture that can raise is a `try` per evaluation: one closure allocated for the
+expression (t722), a handler frame and a closure call. Measured 2026-12-20 on the Mini, with
+the three programs written out in `docs/LOUD_ERROR_AUDIT.md`: 10 million iterations of `let r =
+half i` / `is_error r`, where `half` can raise but never does, take 0.06 s of user time, against
+0.03 s on cd15efd (master before this change, which had no capture and let the error through
+as a value). With four `spawn_thread` workers running 20 million such iterations each, the run
+takes 3.4 to 3.7 s (7.4 s of system time), against 0.06 to 0.07 s on cd15efd, whose loop
+allocates nothing: each capture allocates its closure, and while a thread is live every allocation takes
+the allocator's mutex. On the stack, a recursion that can raise and captures at every level
+runs out of the 256 MB main stack several times sooner than a plain one (`rail: stack overflow`;
+700000 levels ran and 800000 did not, where cd15efd ran 4000000). Inside a `try`, such a
+binding's own check sees the error first. A captured error nobody looks at still ends the
+program with exit 1 when `main` returns, named with its place.
+Errors the compiler writes itself (an authenticated verifier's `reject:`) carry no place. The
+x86-64 back end, which has no `try`, keeps every error as a value.
 
 ```rail
-let e = error "oops"
-is_error e                                   -- true; the next line still runs
-err_msg e                                    -- "oops"
+safe_div a b = if b == 0 then error "div by zero" else a / b
+let r = safe_div 4 0
+is_error r                                   -- true: r is inspected, so it is a value
+err_msg r                                    -- "div by zero"
 try (\_ -> error "boom") (\e -> 0 - 1)       -- -1
+let x = safe_div 1 0                         -- x is never inspected: the program stops here
 ```
 
 ### Arrays
@@ -366,9 +440,20 @@ and `a % 0` is `a` (measured on ARM64; the x86_64 backend has emitted the same a
 ### Recursion depth
 
 A call that is not a tail call uses the machine stack. A recursion deep enough to exhaust it
-(tens of millions of frames on macOS) ends the program with `rail: stack overflow` on stderr
-and exit code 1 (since 2026-11-19; before, a bare `Bus error: 10`). Write the loop as a tail
-call (an accumulator) and it runs in constant stack.
+ends the program with `rail: stack overflow in NAME (recursion too deep)` on stderr, NAME the
+function whose frame did not fit, and exit code 1. The stacks: the main thread's 256 MB (tens of
+millions of frames; the check stops 254 MB down), a `spawn_thread` thread's 528 KB (512 KB for
+Rail frames), a `spawn` fiber's 64 KB (with 16 KB more below it for the runtime), and on Linux
+ARM64 the main stack's `ulimit -s` less 1 MB. Every function and every lambda compares its new
+frame with the stack's limit (x28) after its prologue, two instructions a call (a lambda is named
+`<lambda>`, since 2026-12-18; before, only
+the main stack's overflow said so, without the name, since 2026-11-19, and a thread's died as
+`Illegal instruction: 4`, a fiber's as `Bus error: 10`, Linux's as `Segmentation fault`). A
+runtime function that recurses past the limit (`show` of a list nested a million deep) says
+`rail: stack overflow (recursion too deep)` on the main stack and dies by its signal elsewhere.
+The x86-64 back end has no check (`tools/x86_rt.s` installs no handler, so a runaway recursion
+meets the kernel's SIGSEGV; not executed here, CI runs x86-64). Write the loop as a tail call (an
+accumulator) and it runs in constant stack.
 
 ### Bits and bytes
 

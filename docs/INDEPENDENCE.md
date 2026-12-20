@@ -55,7 +55,8 @@ GNU Mes / Wheeler's DDC with a genuinely different compiler).
    the corpus. Genuine independence, tractable, reuses the conformance suite.
 2. **Phase 3b (Option B)**: wire the x86 cross-compile diff as a complementary
    cross-backend consistency check in CI.
-3. **Phase 3c (Option C)**: a minimal independently-bootstrapped core, when warranted.
+3. **Phase 3c (Option C)**: a minimal independently-bootstrapped core, when warranted. The DDC
+   half of it is done (2026-12-18, below); a bootstrap from a hand-auditable core is not.
 
 ## What to claim (and not) once 3a exists
 
@@ -78,9 +79,77 @@ second implementation, in another language, that the Rail toolchain cannot reach
 what a reader must trust to "the loader accepts these bytes", which Apple's `codesign` and
 `otool` can be asked about without Rail.
 
+## The instructions, independently read (2026-12-18)
+
+The container is rebuilt without Rail; the instructions inside it were still read only by
+Rail's assembler and the CPU. `tools/independence/arm64/` is a third reader: an executable
+model of the ARM64 forms Rail emits, in Python, written from the Arm Architecture Reference
+Manual's decode and Operation pseudocode (floating point on exact rationals, rounded once),
+never from `tools/v5/`. It is held to Rail's binaries three ways (every instruction word
+decodes; Rail's word equals clang's for the same `.s`, and the model's decoding equals
+objdump's) and to the CPU by differential execution: every distinct word Rail emitted, mutants
+of each form, and whole functions of the self-compile, run on this Mac's core and on the model
+from stratified random states, compared register for register, flag for flag and byte for
+byte. Its README states the claim and its bound: tested on the vectors run, on one core under
+Darwin, for the forms Rail emits; not proved. It is the ground a proof about Rail's output
+would stand on, the role Rattle's x86 model plays for its executables.
+
+## Each function's code against its source (2026-12-18)
+
+`tools/independence/tv/` stands on that model. For one compiled program it takes each function
+whose meaning `railsem.py` can give (a Rail subset read from the language reference and
+NUMERICS.md, never from the compiler: ints, bools, tuples of them) and checks the function's
+machine code against its source two ways: sampled (the code on the model, the source on
+`railsem.py`, edge values and the function's own literals first) and symbolically, for all
+inputs (the code and the source over the same terms, every path, loops by induction). A
+function is refuted only with a concrete input on which the two differ: a different value, a
+fault, no return where the source returns, code the model cannot follow (a system call, a word
+it does not decode) where the source returns, or x19 to x29 or sp not restored. Inputs the source
+has no value for are skipped and counted, and a proof the concrete replay contradicts fails the
+validation as the checker's own fault. On the self-compile it
+reaches the instruction encoders and the format constants, about one function in twenty
+(counts in its README), and it found one miscompile in Rail: a loop made from a tail call keeps
+a value the source wraps to 63 bits in 64 (`tools/independence/tv/known/loop_wrap.rail`; fixed
+2026-12-18, suite t680 to t690).
+
 ## Decision needed before the prototype (Phase 3b/3c-independent #11)
 
 The reference interpreter introduces **non-Rail code** into the repo for the first
 time on purpose. That is the right call for an independence checker, but it deviates
 from the Rail-on-Rail convention and should be an explicit, owned decision; hence
 the prototype is gated.
+
+## Diverse double-compiling, done (Phase 3c, 2026-12-18)
+
+`tools/independence/ddc/` is a second implementation of Rail in Python and C: a translator from
+Rail to C (`rail2c.py`, with its own parser) and a C runtime with its own collector (`rt.c`),
+written from this repository's documents and black-box runs of `rail_native`, never from
+`tools/compile.rail`'s parser, code generator or runtime. clang builds the C. The result is a
+Rail compiler no Rail compiler built, and it compiles `tools/compile.rail` to the seed:
+
+```bash
+bash tools/independence/ddc/ddc_gate.sh --stage3
+# PASS ddc: the seed (1569176 bytes, sha256 0552127b...) is byte-identical to tools/compile.rail
+# compiled by a compiler built from it with Python and clang
+```
+
+That is Wheeler's diverse double-compiling: the seed's bytes are what its source means under an
+implementation that shares no code with it, so a trojan in the seed would have to live in Python,
+clang or libc as well, and recognise this translation of the compiler there. The gate fails on a
+seed with one instruction changed, on a runtime wrong for one shift amount, on a source with
+one string changed, on a runtime whose `%` floors negative operands (the corpus step's numerics
+probe), on a runtime `str_replace` that replaces only the first occurrence and a translated `&&`
+that evaluates its right side (the corpus step, held to `corpus.known`), on a trojaned system `xxd`
+paired with the seed it would have made, and on a trojaned system `mv` that renames a same-size
+trojan over the output, and on a seed that rewrites the gate's own files when it runs (the seed
+runs only after the verdict; `docs/research/ddc-progress.md`, plants A to N). Every byte the compiler
+writes passes through `xxd -r -p` and its file is renamed into place by `mv -f`, in the seed's own
+builds as in stage 2, so stage 2 runs with `PATH` holding only the gate's own Python commands
+(`bin/`: `xxd`, `mktemp`, `chmod`, `mv`, `rm`, `wc`, `tr`) and `python3`, and the gate requires
+that the stage 2 binary be the bytes `bin/xxd` logged decoding (size and sha256). What it still
+trusts: `python3` and `clang` as `PATH` finds them, `/usr/bin/env` (it starts each of the gate's
+Python commands), libc, `/bin/sh` and its builtins, the kernel,
+and that nothing the seed built ran on the machine before the gate (CI runs the gate as the test
+job's first step in a fresh checkout). The table is in `tools/independence/ddc/README.md`, Trust.
+`tools/independence/ddc/ddc_selftest.py` attacks each of the gate's checks and fails if one is
+undone.

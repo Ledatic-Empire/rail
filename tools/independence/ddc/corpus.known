@@ -1,0 +1,47 @@
+# corpus.known: the corpus cases the translator is known not to agree on, one per line as
+# VERDICT NAME (VERDICT is TRANSLATE, FAIL, COMPILE or TIMEOUT, as corpus.py prints it).
+# corpus.py exits 0 only when the set of cases that do not agree is exactly this list: a case that
+# newly disagrees, or a case here that now agrees, is a failure (remove its line in the same
+# change). Measured 2026-12-20: 295 of 324 agree, these 29 do not (earlier that day 295 of 323;
+# 2026-12-18: 266 of 294).
+
+# The #grad and #rgrad code generators and #generate are refused at translation (README, Not covered).
+TRANSLATE generate_ct
+TRANSLATE grad_inactive_call_is_zero
+TRANSLATE invented_grad_parameter
+TRANSLATE invented_rgrad_parameter
+TRANSLATE p3_grad_forward_scalar
+TRANSLATE p3_grad_if
+TRANSLATE p3_grad_let
+TRANSLATE p3_grad_match
+TRANSLATE p3_grad_multi_input
+TRANSLATE p3_grad_rev_if
+TRANSLATE p3_grad_rev_match
+TRANSLATE p3_grad_transcendental
+TRANSLATE p3_rgrad_let
+TRANSLATE p3_rgrad_multi
+TRANSLATE p3_rgrad_trans
+
+# The authenticated-type generators (digest_T, fetch__prove, unauth) are not implemented.
+TRANSLATE auth_digest_merkle
+TRANSLATE auth_ideal_unauth
+TRANSLATE auth_prove_proof
+TRANSLATE auth_verify_accept
+TRANSLATE auth_verify_bad_root
+TRANSLATE auth_verify_tamper_leaf
+TRANSLATE auth_verify_tamper_node
+TRANSLATE invented_prover_buffer
+FAIL auth_field_parse_plain
+
+# A bare `import name` of a package outside stdlib/, and `import ... as`.
+TRANSLATE bare_import
+TRANSLATE bare_import_as
+
+# Known differences on values the type gate would refuse or dyn hides (README).
+FAIL char_from_int_nul
+FAIL dyn_flow_keeps_generic
+
+# The loud error (2026-12-18): in this runtime an `error` outside `try` is still a value, counted
+# when the program ends, and no place is named. A program that inspects what it binds agrees; one
+# that goes on past an error nobody inspects does not (README, Not covered).
+FAIL in_process_compile_names_the_place

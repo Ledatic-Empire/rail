@@ -29,13 +29,24 @@ is its output on macOS, and the Linux run differed only on the two lines sentenc
 1. An int is a 63-bit two's complement value in [-2^62, 2^62); `+`, `-` and `*` past either end
    wrap modulo 2^63 and nothing traps.
    Test t262. Measured `arm64-apple-darwin25.6`, `aarch64-linux`.
+   Compiled with `--trap-overflow` (first on the command line) or `trap-overflow = true` under
+   `[build]` in `rail.toml`, an int result of `+`, `-`, `*`, `/` (only -2^62 / -1), `to_int`,
+   `float_to_int` or `parse_int` that leaves that range instead ends the program with
+   `rail: integer overflow in <function>: the result of <op> does not fit in a 63-bit int` on
+   stderr and exit 1; the constant folder leaves such an operation to run time. ARM64 only (the
+   x86-64 backend refuses the setting; the Linux ARM64 target links the checks but is unrun).
+   Off by default, and off no check is emitted; an overflowing constant operation is computed at
+   run time rather than folded, to the same wrapped value. Tests t640 to t648 (2026-12-18).
+   Measured `arm64-apple-darwin25.6`.
 2. An integer literal anywhere in that range denotes that integer. (Until 2026-10-22 a literal
    at or past 2^61 in either direction was emitted with its tag overflowed inside the
    compiler: 2^61 read as -2^61 and 2^62 - 1 as -1, while the same values computed at run
    time were right. `emit_load_tagged_reg` in `tools/compile.rail`.)
    Test t262. Measured `arm64-apple-darwin25.6`, `aarch64-linux`.
 3. `/` truncates toward zero and `%` carries the dividend's sign, so `a == (a / b) * b + a % b`;
-   a zero divisor gives `a / 0 == 0` and `a % 0 == a` (ARM64 `sdiv` and `msub`; no trap).
+   a zero divisor gives `a / 0 == 0` and `a % 0 == a` (ARM64 `sdiv` and `msub`; no trap). The one
+   quotient outside the range, `-2^62 / -1`, is 2^62 and wraps by sentence 1 to -2^62
+   (`-2^62 % -1 == 0`), folded or not, and in a self-loop register (t683, t685).
    Test t261. Measured `arm64-apple-darwin25.6`, `aarch64-linux`.
 4. The compiler's constant folder agrees with the run-time path on sentences 1 to 3: a folded
    `(0 - 7) / 2` and a folded literal give what a function call gives.

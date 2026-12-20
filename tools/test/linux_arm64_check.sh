@@ -9,7 +9,8 @@
 #
 # Nothing in CI executes this backend, so this script is the gate; run it after any change to
 # tools/linux_libc.s or build_linux. Needs aarch64-elf-as and aarch64-elf-ld, and ssh to the
-# host. It writes one mktemp directory there and removes it.
+# host. It writes one mktemp directory there and removes it. Each ELF is built at a path of this
+# run's own (--out-prefix, since 2026-12-20: the shared /tmp/rail_linux is every other build's too).
 # First run 2026-11-19 on a Pi Zero 2 W: try, error inside try, and float text were all wrong
 # before that day (see tools/linux_libc.s).
 set -u
@@ -26,9 +27,8 @@ for src in tools/test/linux_arm64/*.rail; do
   ./rail_native --out-prefix "$work/$name.mac" run "$src" > "$work/$name.mac.raw" 2>&1
   mrc=$?
   grep -v -e '^Compiling' -e 'wrote' -e '^  link:' "$work/$name.mac.raw" > "$work/$name.mac.out"
-  ./rail_native linux "$src" > "$work/$name.build" 2>&1
+  ./rail_native --out-prefix "$work/$name.elf" linux "$src" > "$work/$name.build" 2>&1
   if ! grep -q 'ld: OK' "$work/$name.build"; then echo "FAIL: $name: cross-build"; fail=1; continue; fi
-  cp /tmp/rail_linux "$work/$name.elf"
   scp -q -o BatchMode=yes "$work/$name.elf" "$host:$rdir/" || { echo "FAIL: $name: copy"; fail=1; continue; }
   ssh -o BatchMode=yes "$host" "cd $rdir && timeout 60 ./$name.elf 2>&1; echo \"[rc \$?]\"" > "$work/$name.pi.raw"
   prc="$(tail -1 "$work/$name.pi.raw")"

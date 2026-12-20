@@ -5075,3 +5075,16 @@ eb4efdac subs x12, x13, x14, lsr #63
 71000442 subs w2, w2, #1
 f13fffbe subs x30, x29, #4095
 714024e6 subs w6, w7, #9, lsl #12
+ab000020 adds x0, x1, x0
+ab090131 adds x17, x9, x9
+ab130271 adds x17, x19, x19
+ab000000 adds x0, x0, x0
+ab0c0191 adds x17, x12, x12
+b1000420 adds x0, x1, #1
+b13ffce3 adds x3, x7, #4095
+ab070cc5 adds x5, x6, x7, lsl #3
+9b407c31 smulh x17, x1, x0
+9b547e70 smulh x16, x19, x20
+eb10023f cmp x17, x16
+eb11021f cmp x16, x17
+eb000020 subs x0, x1, x0

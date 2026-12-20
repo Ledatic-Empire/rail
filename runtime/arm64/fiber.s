@@ -11,6 +11,10 @@
 // and a block bumped after arena_reset holds whatever lay there. Until 2026-12-11 the stack's
 // first word (its deepest slot, untouched) was not written: a stale tag there, and the sweep
 // freed the stack under the running fiber (exit 139, t429).
+// The stack is 80 KB since 2026-12-18: _rail_await puts the stack limit (x28, effects.s) 64 KB
+// below its top, so a Rail frame has the 64 KB it had and the 16 KB under it is left for the
+// runtime and libSystem calls made from the deepest frame. Until then a recursion deeper than
+// 64 KB wrote on below the stack into whatever the arena held there.
 //@ let rspawn
 _rail_spawn:
     stp x29, x30, [sp, #-32]!
@@ -25,10 +29,11 @@ _rail_spawn:
     ldr x1, [x29, #16]
     str x1, [x0, #16]
     str xzr, [x0, #24]
-    movz x0, #1, lsl #16
+    movz x0, #0x4000
+    movk x0, #1, lsl #16
     bl _rail_alloc
     str xzr, [x0]
-    add x0, x0, #16, lsl #12
+    add x0, x0, #20, lsl #12
     and x0, x0, #-16
     ldr x1, [x29, #24]
     str x0, [x1, #8]
@@ -39,7 +44,8 @@ _rail_spawn:
 // _rail_await runs the fiber's closure on its own stack and returns its result. The caller's
 // callee-saved registers are saved INSIDE this frame (fp+16 up), where the collector's frame
 // walk scans them; pushed below the frame (as until 2026-10-19) they sat between this frame
-// and the closure's frame on the other stack, a gap no frame's range covers.
+// and the closure's frame on the other stack, a gap no frame's range covers. x28 (the stack
+// limit, saved with the rest) is the fiber's while its closure runs: 64 KB below its top.
 //@ let rawait
 _rail_await:
     stp x29, x30, [sp, #-112]!
@@ -53,6 +59,7 @@ _rail_await:
     mov x19, sp
     ldr x4, [x20, #8]
     mov sp, x4
+    sub x28, x4, #16, lsl #12
     ldr x15, [x20, #16]
     ldr x16, [x15, #8]
     mov x0, #1

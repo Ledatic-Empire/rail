@@ -68,9 +68,6 @@ _rail_argv:
 _rail_envp:
     .quad 0
 .p2align 3
-_rail_handler_top:
-    .quad 0
-.p2align 3
 .global _rail_young_base
 _rail_young_base:
     .quad _rail_young_a

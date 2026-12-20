@@ -29,7 +29,8 @@ main =
 ## Names the compiler makes up
 
 The names the compiler makes up for itself (the binder of a match on an expression, its
-markers, lambda labels, the helpers `#grad` and `auth` types add) each have a `.`, which no
+markers, lambda labels, the helpers `#grad` and `auth` types add, the `f.contract` that holds
+the body of a function with an `ensures` clause) each have a `.`, which no
 identifier has, so no name a program writes can meet one (t445, t446). The names you call stay
 identifiers: `f__grad`, `f__rgrad`, `f__prove`, `f__verify`, `proj_of_T`, `digest_T`.
 
@@ -255,6 +256,31 @@ fib n =
   if n <= 1 then n
   else fib (n - 1) + fib (n - 2)
 ```
+
+### Contracts: `requires` and `ensures`
+
+A function may state what it needs from its caller and what it promises back, between its
+parameters and its `=`:
+
+```rail
+safe_div a b requires b != 0 = a / b
+
+clamp x lo hi
+  requires lo <= hi
+  ensures result >= lo && result <= hi
+  = if x < lo then lo else if x > hi then hi else x
+```
+
+Each clause is a bool expression over the parameters (and, in an `ensures` clause, `result`,
+the value the function returns). Both are checked at run time: every `requires` clause when the
+function is entered, every `ensures` clause before it returns. A clause that does not hold stops
+the program with `file:line: contract violated: requires b != 0 in safe_div` on stderr and exit
+code 1. A self tail call stays a loop: `requires` is checked again on each turn, `ensures` once,
+when the loop returns to its caller. The type gate refuses a clause that is not a bool (an int
+included), and the parser a function with an `ensures` clause and a parameter named `result`. A program
+without a clause compiles to the same assembly as before contracts existed. `requires` and
+`ensures` are reserved in a definition's head (not as parameter names); anywhere else they are
+ordinary names. The full rules, and what is not checked: [CONTRACTS.md](CONTRACTS.md).
 
 ### Tail-Call Optimization
 

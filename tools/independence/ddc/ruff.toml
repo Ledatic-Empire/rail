@@ -1,0 +1,5 @@
+# For `ruff check tools/independence/ddc tools/independence/ddc/bin/ddc_tool`, run by hand: errors
+# (pyflakes and syntax), not style.
+line-length = 120
+[lint]
+select = ["E9", "F"]

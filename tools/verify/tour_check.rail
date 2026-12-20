@@ -20,7 +20,13 @@
 --      VERIFY.md, docs/getting-started.md, docs/site/quickstart.md (read since 2026-12-13: it
 --      said 473 while the suite said 482), docs/INDEPENDENCE.md, docs/STATUS.md, or in
 --      README.md above its `## Releases` header (a badge's `%2F` counts as a slash), is not the
---      count the suite compares with at the end of run_tests (the `/N tests passed` literal).
+--      count the suite compares with at the end of run_tests (the `/N tests passed` literal);
+--   6. a row of SHIMS.md's table whose first cell names files in backticks (a glob expanded) does
+--      not hold as many files and bytes as its Files and Bytes cells say, or the bold headline is
+--      not the rows' sum (2026-12-18: the Linux row said 1,809 bytes of tools/linux_system.s, a
+--      file of 1,914, and three of the five rows had drifted since 2026-10-21 with nothing to say so),
+--      or, in a git checkout, SHIMS.md does not say how many files its own recount command lists
+--      and how many of them no row counts (2026-12-19: it said eleven of twelve).
 --
 -- Every finding is printed; the last line is PASS or FAIL. Exit 0 iff PASS.
 -- Run from the repo root:  ./rail_native run tools/verify/tour_check.rail
@@ -449,11 +455,12 @@ main =
   let n3 = check_doc "CLAUDE.md" syms want false
   let n4 = check_docs ["docs/getting-started.md", "docs/site/quickstart.md", "VERIFY.md", "STRUCTURE.md", "docs/INDEPENDENCE.md", "docs/STATUS.md"] syms want false
   let n5 = check_doc_to "README.md" syms want false "## Releases"
-  let n = n1 + n2 + n3 + n4 + n5
+  let n6 = check_shims "SHIMS.md"
+  let n = n1 + n2 + n3 + n4 + n5 + n6
   let _ = if want == "" then print "  FAIL tools/compile.rail: no `/N tests passed` literal found" else 0
   let total = if want == "" then n + 1 else n
   if total == 0 then
-    let _ = print (cat ["PASS tour_check: ", show (length banners), " sections in file order; every cited symbol and path exists; every test count is ", want])
+    let _ = print (cat ["PASS tour_check: ", show (length banners), " sections in file order; every cited symbol and path exists; every test count is ", want, "; SHIMS.md's table is the tree's"])
     0
   else
     let _ = print (cat ["FAIL tour_check: ", show total, " finding(s)"])
@@ -464,3 +471,53 @@ check_docs docs syms want paths = if docs == [] then 0 else check_doc (head docs
 -- the shell result without its trailing newline
 trim_all s = rstrip_nl_chars (chars s)
 rstrip_nl_chars cs = join "" (reverse (drop_nl (reverse cs)))
+
+-- 6: SHIMS.md's table against the tree. Each row that starts with "| `" names its files in the first cell (a
+-- glob is expanded by the shell); its Files and Bytes cells must be what `wc -c` measures, and the one bold line
+-- `**N in-tree files in the build and runtime, B bytes.**` must be the rows' sum.
+check_shims path =
+  let lines = split "\n" (read_file path)
+  let rows = filter (\l -> starts_with "| `" l) lines
+  let heads = filter (\l -> starts_with "**" l && str_contains " in-tree files in the build and runtime, " l) lines
+  let (bad, nf, nb) = shims_rows path rows 0 0 0
+  if length rows == 0 || length heads != 1 then shims_fail (cat [path, ": no table rows, or not one headline, to check"]) bad
+  else
+    let want = cat ["**", show nf, " in-tree files in the build and runtime, ", commas nb, " bytes.**"]
+    let bad2 = if starts_with want (head heads) then bad else shims_fail (cat [path, ": the headline should begin ", want, " (the sum of the rows)"]) bad
+    shims_listing path (read_file path) nf bad2
+
+-- SHIMS.md's recount command lists more files than its rows count (fixtures, a reference note): the document
+-- says how many the command lists and how many of those no row counts, and both are measured here. Outside a
+-- git checkout (a tarball) there is no listing to count: said, and not a finding.
+shims_listing path text nf bad =
+  let n = trim_all (shell "git ls-files 2>/dev/null | grep -E '\\.(s|c|m|h|S)$' | grep -v '^tree-sitter-rail/' | wc -l | tr -d ' '")
+  if n == "" || n == "0" then
+    let _ = print (cat ["  note ", path, ": not a git checkout, so the recount command's listing is not compared"])
+    bad
+  else
+    let want = cat ["That listing shows ", n, " files, ", show (parse_int n - nf), " more than are counted here"]
+    if str_contains want text then bad
+    else shims_fail (cat [path, ": should say \"", want, "\" (git ls-files, the recount command)"]) bad
+
+shims_fail msg bad =
+  let _ = print (cat ["  FAIL ", msg])
+  bad + 1
+
+shims_rows path rows bad nf nb =
+  if rows == [] then (bad, nf, nb)
+  else
+    let cells = split "|" (head rows)
+    let paths = ticked (nth_pair cells 1)
+    let said_f = strip_sp (nth_pair cells 2)
+    let said_b = str_replace "," "" (strip_sp (nth_pair cells 3))
+    let got = split " " (trim_all (shell (cat ["set -- ", join " " paths, "; n=0; for f in \"$@\"; do [ -f \"$f\" ] && n=$((n+1)); done; printf '%s %s' $n $(cat \"$@\" 2>/dev/null | wc -c | tr -d ' ')"])))
+    let gf = head got
+    let gb = head (tail got)
+    let b1 = if gf == said_f && gb == said_b then bad else shims_fail (cat [path, ": the row for ", join ", " paths, " says ", said_f, " file(s) and ", said_b, " bytes; the tree has ", gf, " and ", gb]) bad
+    shims_rows path (tail rows) b1 (nf + parse_int gf) (nb + parse_int gb)
+
+strip_sp s = rstrip (join "" (skip_spaces (chars s)))
+
+-- 220677 -> "220,677"
+commas n = if n < 1000 then show n else cat [commas (n / 1000), ",", pad3 (n - (n / 1000) * 1000)]
+pad3 k = if k < 10 then cat ["00", show k] else if k < 100 then cat ["0", show k] else show k

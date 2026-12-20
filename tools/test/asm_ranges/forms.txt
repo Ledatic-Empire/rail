@@ -96,6 +96,12 @@
 1021247520	ldr q0, [x1, #-16]
 4162815008	str x0, [x1], #-8
 3089091616	str w0, [x1, #-4]!
+2470508576	sbfx x0, x1, #0, #63
+2470508819	sbfx x19, x8, #0, #63
+2470508885	sbfx x21, x10, #0, #63
+2470718496	sbfx x0, x1, #4, #8
+2474638368	sbfx x0, x1, #63, #1
+2470510560	sbfx x0, xzr, #0, #64
 # no encoding: both refuse
 refuse	mov x0, #70000
 refuse	mov x0, #-70000
@@ -161,6 +167,18 @@ refuse	cmn x0, #5000
 refuse	cmp w0, #5000
 refuse	movk w0, #5, lsl #32
 refuse	add x0, x1, #16777216
+refuse	sbfx x0, x1, #0, #65
+refuse	sbfx x0, x1, #60, #5
+refuse	sbfx x0, x1, #0, #0
+refuse	sbfx x0, x1, #4, #0
+refuse	sbfx sp, x1, #0, #63
+refuse	sbfx x0, w1, #0, #31
+refuse	sbfx x0, x1, #-1, #8
+refuse	sbfx x0, x1, #-4611686018427387904, #8
+refuse	sbfx x0, x1, #2305843009213693952, #2305843009213693953
+refuse	sbfx x0, x1, #64, #1
+refuse	sbfx x0, x1, #0
+refuse	sbfx x0, x1, #0, #63, #1
 # the system assembler takes these; ours refuses them (unimplemented, never mis-encoded)
 refuse	mov x0, #0x100000001
 refuse	mvn x0, x1
@@ -169,3 +187,6 @@ refuse	ldrb w0, [x1, w2, uxtw]
 refuse	ldr x0, [x1, w2, uxtw #3]
 refuse	ldr x0, [x1, w2, sxtw]
 refuse	ldp w0, w1, [sp, #8]
+refuse	sbfx w0, w1, #0, #31
+refuse	sbfx x0, x31, #0, #63
+refuse	sbfx x31, x1, #0, #63

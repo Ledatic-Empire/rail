@@ -188,7 +188,7 @@ ast_key n = match n
   | NNull -> "N"
   | NVar v -> ast_key_s "V" v
   | NOp o l r -> cat [ast_key_s "O" o, ast_key l, ast_key r]
-  | NApp f a -> cat ["A", ast_key f, ast_key a]
+  | NApp f a -> cat ["A", ast_key_callee f, ast_key a]
   | NLam p b -> cat [ast_key_s "L" p, ast_key b]
   | NList es -> cat ["[", show (length es), ast_keys es]
   | NTup es -> cat ["(", show (length es), ast_keys es]
@@ -199,6 +199,12 @@ ast_key n = match n
   | NErr m p -> cat [ast_key_s "E" m, ast_key_s "p" p]
   | NAt p n -> ast_key n
   | NSrc f n -> ast_key n
+-- A contract check's `.contract_fail FILE REST` is keyed without FILE: the file is where the copy
+-- was read from, not part of what the function is, so one library imported under two spellings
+-- (or the same text in two files) is still one definition (docs/CONTRACTS.md)
+ast_key_callee f = match f
+  | NApp g x -> if nd_s1 (at_peel g) == ".contract_fail" && nd_tag (at_peel g) == "V" then cat ["A", ast_key g, ast_key_s "S" ""] else ast_key f
+  | _ -> ast_key f
 ast_key_s tag s = cat [tag, show (length s), ":", s]
 ast_keys ns = if ns == [] then "" else cat [ast_key (head ns), ast_keys (tail ns)]
 ast_key_ss ss = if ss == [] then "" else cat [ast_key_s "s" (head ss), ast_key_ss (tail ss)]
@@ -276,7 +282,7 @@ at_strip_decl d = match d
 -- path came through a deeper import and keeps it)
 at_src_decls path ds = if ds == [] then [] else cons (at_src_decl path (head ds)) (at_src_decls path (tail ds))
 at_src_decl path d = match d
-  | DFn n ps b -> DFn n ps (at_src_node path b)
+  | DFn n ps b -> DFn n ps (at_src_node path (ct_stamp path b))
   | DType n vs f -> if f == "" then DType n vs path else d
   | DForeign n a r f -> if f == "" then DForeign n a r path else d
   | DGradMark g f -> if f == "" then DGradMark g path else d
@@ -286,3 +292,24 @@ at_src_decl path d = match d
 at_src_node path b = match b
   | NSrc f x -> b
   | _ -> NSrc path b
+
+-- A contract check that fails calls `.contract_fail FILE REST` (tools/compile.rail, ct_chain), and
+-- the parser leaves FILE "" since it does not know the file: an imported file's functions get its
+-- path here (at_src_decl), the program's own get the path it was compiled as (ct_stamp_decls, in
+-- compile_checked and the x86 driver). Only the checks the parser wrote are visited: they sit at
+-- the top of a body, so a function without a contract is looked at once and returned as it is.
+ct_stamp f n = match n
+  | NAt p x -> NAt p (ct_stamp f x)
+  | NLet x v b -> if x == "result" then NLet x v (ct_stamp f b) else n
+  | NIf c t e -> if ct_is_fail e then NIf c (ct_stamp f t) (ct_fill f e) else n
+  | _ -> n
+ct_is_fail n = match n
+  | NApp g a -> let (h, args) = ast_flat n in h == ".contract_fail"
+  | _ -> false
+ct_fill f n =
+  let (h, args) = ast_flat n
+  if nd_s1 (at_peel (head args)) == "" then NApp (NApp (NVar h) (NStr f)) (head (tail args)) else n
+ct_stamp_decls ds f = if ds == [] then [] else cons (ct_stamp_decl (head ds) f) (ct_stamp_decls (tail ds) f)
+ct_stamp_decl d f = match d
+  | DFn n ps b -> DFn n ps (ct_stamp f b)
+  | _ -> d

@@ -16,8 +16,11 @@ type_decl   = "type" IDENT "=" { "|" IDENT { IDENT } } ;
 # Foreign function declarations (FFI)
 foreign_decl = "foreign" IDENT { IDENT } [ "->" IDENT ] ;
 
-# Function declarations
-func_decl   = IDENT { IDENT } "=" expr ;
+# Function declarations; a contract (docs/CONTRACTS.md, 2026-12-18) goes between the parameters
+# and the "=". "requires" and "ensures" end the parameters; a clause is a bool expression, and an
+# ensures clause names the value returned `result`. A clause may go on over indented lines.
+func_decl   = IDENT { IDENT } { contract } "=" expr ;
+contract    = ( "requires" | "ensures" ) expr ;
 
 # Expressions (ordered by precedence, low to high)
 expr        = let_expr | if_expr | match_expr | pipe_expr ;

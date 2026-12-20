@@ -32,6 +32,17 @@ jobs:
       runs-on: macos-latest
       steps:
         - uses: actions/checkout@v4
+        - name: Diverse double-compiling reproduces the committed seed
+          # docs/INDEPENDENCE.md Phase 3c: Python (tools/independence/ddc/rail2c.py) and clang build
+          # tools/compile.rail with no Rail compiler; that compiler compiles tools/compile.rail, with
+          # only the gate's own Python commands on PATH, and the binary must be the seed's bytes.
+          # First the suite's literal programs and the numerics probe go through the translator,
+          # held to tools/independence/ddc/corpus.known (measured 2026-12-18 on a 24 GB Mac: about
+          # a minute for the corpus, 5 s to build, 15 s and 517 MB peak to compile; this runner is
+          # not measured). It is this job's first step: anything the seed built that ran before it
+          # in this checkout could have rewritten the gate's own files (the third review's plant N).
+          # tools/independence/ddc/ddc_selftest.py fails if it moves.
+          run: bash tools/independence/ddc/ddc_gate.sh
         - name: The runtime's source and the compiler's copy agree
           # runtime/arm64/*.s is the runtime; tools/runtime_arm64.rail is generated from it and
           # is what the compiler imports. Exits 1 when the two disagree (runtime/arm64/README.md).
@@ -90,9 +101,14 @@ jobs:
           # Since Tier 3 step 6 every compile assembles, links and signs in process
           # (tools/v5/link_lib.rail); there is no as/ld path for CI to fall back to.
           # No arena setting (until 2026-12-11 this ran at RAIL_ARENA_MB=3000; a bare self
-          # refused below 2000). The seed is the same bytes at any arena; the default gives the
-          # lowest peak (measured 2026-12-11 on a 24 GB Mac: 7.4 GB peak footprint unset, 9.1 GB
-          # at 3000 and at 6000; this runner is not measured). The first cmp is the plan's
+          # refused below 2000). The seed is the same bytes at any arena. On 2026-12-11 the
+          # default gave the lowest peak (a 24 GB Mac: 7.4 GB peak footprint unset, 9.1 GB at 3000
+          # and at 6000). It no longer does (2026-12-20, the same Mac, the compiler 1.87 MB:
+          # 12.8 GB and 27 s unset, 9.7 GB and 21 s at 1280, 9.5 GB and 19 s at 2500): the arena
+          # doubles when a collection frees under a quarter, and the compile now crosses 8 GB, so
+          # unset it steps to 16. This runner is not measured; if this step is killed or crawls
+          # here, RAIL_ARENA_MB=2500 on its two `self` lines is the measured way down, and the
+          # arena's growth step is the thing to change. The first cmp is the plan's
           # proof: a machine the house does not own rebuilds the seed from source; the second is
           # the fixed point.
           run: |
@@ -106,6 +122,26 @@ jobs:
           # (tools/independence/seed_writer.py) each build tools/independence/exit42.s; the
           # bytes must be identical and the file must run and exit 42 (Tier 3 step 9).
           run: bash tools/independence/seed_format_gate.sh
+        - name: The ARM64 model reads Rail's words as clang, objdump and this runner's CPU do
+          # tools/independence/arm64/README.md: a model of the ARM64 forms Rail emits, written
+          # from the Arm ARM's pseudocode. The self-compile above (/tmp/rail_self and its .s) and
+          # the quick corpus (the suite's linked kernels, examples/): every word decodes, Rail's
+          # word equals clang's, the model's reading equals objdump's, and a sample of the words
+          # and the self-compile's stand-alone functions run alike on the model and on this
+          # runner's core (another core than the Mac it was built on). About a minute.
+          run: |
+            python3 tools/independence/arm64/corpus.py --quick --rail ./rail_native /tmp/arm64c
+            ARM64_MAX_WORDS=300 ARM64_STATES=2 ARM64_MUTANTS=100 ARM64_FUNC_STATES=5 \
+              bash tools/independence/arm64/gate.sh /tmp/rail_self $(ls /tmp/arm64c/*.s | sed 's/\.s$//')
+        - name: Each function's code against its source (translation validation, seven plants)
+          # tools/independence/tv/README.md: the fixture's functions, every one sampled on the
+          # ARM64 model and proved symbolically against an independent semantics of their source;
+          # then six planted miscompiles (an add made a sub, a guard constant off by one, a loop
+          # that never ends, x19 restored from the wrong slot, a tail call sent to main, a ret
+          # made a word the model does not decode), each refused by each method alone, and a
+          # fault planted in a copy of the checker, which must fail closed. About a minute here;
+          # the model runs in Python, no CPU harness.
+          run: bash tools/independence/tv/gate.sh ./rail_native
     examples:
       # Every program in examples/ is a claim about the language: it must compile, run and print
       # the output committed beside it in examples/expected/ (tools/verify/examples_check.rail).
@@ -127,6 +163,11 @@ jobs:
           run: python3 tools/fuzz/semantic.py --seed 42 --cases 20 --timeout 60 --output semantic-repros
         - name: Known-miscompile corpus (fixed pass, live still fail)
           run: python3 tools/fuzz/known_cases.py
+        - name: The DDC gate fails when it should (its own negative controls)
+          # Each check of tools/independence/ddc/ddc_gate.sh, verdict.py, corpus.py and bin/ddc_tool
+          # attacked on small trees: a seed that rewrites the gate when run, output not decoded by
+          # bin/xxd, a system program named by path, a command bin/ lacks, a corpus not as known.
+          run: python3 tools/independence/ddc/ddc_selftest.py
         - uses: actions/upload-artifact@v4
           if: failure()
           with:
@@ -181,6 +222,14 @@ jobs:
           with:
             name: x86-known
             path: tools/fuzz/known/x86_emit
+        - name: Build the bounds cases for Linux ARM64 (tools/verify/linux_arm64_bounds.sh) for the job below
+          run: |
+            HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_CLEANUP=1 brew install aarch64-elf-binutils
+            bash tools/verify/linux_arm64_bounds.sh emit /tmp/linux_bounds
+        - uses: actions/upload-artifact@v4
+          with:
+            name: linux-arm64-bounds
+            path: /tmp/linux_bounds
     numerics-x86:
       # The same probe on an x86-64 Linux runner: C through gcc, Rail through the assembly the
       # seed emitted in the job above. An open defect would be a line in known_live.txt, printed
@@ -205,3 +254,20 @@ jobs:
             path: tools/fuzz/known/x86_emit
         - name: The x86-64 known cases, assembled, linked and run on this chip
           run: python3 tools/fuzz/x86_known.py run tools/fuzz/known/x86_emit
+    bounds-linux-arm64:
+      # The bounds checks executed on Linux ARM64 (2026-12-18): an index outside an array, a negative
+      # length and a float32 file count past the array each end the program with the macOS words on
+      # stderr and exit 1, and a float32 transfer of exactly the length is accepted. The binaries
+      # are the seed's `linux` builds from the job above; until 2026-12-18 the refusal was a
+      # Darwin svc and the message was lost on Linux.
+      needs: numerics
+      runs-on: ubuntu-24.04-arm
+      timeout-minutes: 10
+      steps:
+        - uses: actions/checkout@v4
+        - uses: actions/download-artifact@v4
+          with:
+            name: linux-arm64-bounds
+            path: /tmp/linux_bounds
+        - name: The bounds cases, run on this chip
+          run: bash tools/verify/linux_arm64_bounds.sh run /tmp/linux_bounds

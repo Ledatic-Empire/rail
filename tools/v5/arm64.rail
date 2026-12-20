@@ -314,6 +314,7 @@ enc_bge_byte_off byte_off = enc_bcond_byte_off 10 byte_off
 enc_blt_byte_off byte_off = enc_bcond_byte_off 11 byte_off
 enc_bgt_byte_off byte_off = enc_bcond_byte_off 12 byte_off
 enc_ble_byte_off byte_off = enc_bcond_byte_off 13 byte_off
+enc_bvs_byte_off byte_off = enc_bcond_byte_off 6 byte_off
 
 -- ── Compare-and-branch (non-zero variant of cbz) ────────────────────────
 -- cbnz xR, #byte_off    Base: 0xB5000000 | ((off19 & 0x7FFFF) << 5) | R
@@ -739,6 +740,11 @@ enc_lsl_imm_w d n shift =
 -- sxtw xD, wN                   (sbfm xD, xN, #0, #31: a 32-bit result, a lane sum, signed into x)
 -- Base: 0x93407C00 | (N << 5) | D
 enc_sxtw d n = bit_or 2470476800 (bit_or (shl n 5) d)
+
+-- sbfx xD, xN, #lsb, #width     (sbfm xD, xN, #lsb, #(lsb + width - 1)): a field, sign-extended.
+-- The self-loop keeps a computed loop register in 63 bits with `sbfx xD, xS, #0, #63` (2026-12-18).
+-- Base: 0x93400000 | (immr << 16) | (imms << 10) | (N << 5) | D
+enc_sbfx d n lsb width = bit_or 2470445056 (bit_or (shl lsb 16) (bit_or (shl (lsb + width - 1) 10) (bit_or (shl n 5) d)))
 
 -- ---- lowbit speed B2 (2026-11-08): the batched 4-bit kernel's vector forms (l2/qmatvecb.s), each
 -- held to Apple clang in tools/verify/neon_enc.cases (rail-lab lowbit/l2/blk_cases.py) ----
