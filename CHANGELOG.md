@@ -24,6 +24,18 @@ All notable changes to Rail are documented here.
   (t270, t473, t495 to t499, t501, t502, t508 to t512, t514 to t518: 18) now reach that import
   through a wrapper file that imports it and defines nothing (`mw`), so each still exercises
   the renaming it was written for; t515's row c18 (the `cat` idiom twice) is now two errors.
+  From a review before this landed (2026-12-20; rows main, asw, copy and ypoc of t525, pv2 of
+  t524): the rule is judged by what the file's own import line brings in (`mod_sees`; an import
+  line now carries its `as` prefix, `DImport`'s third field), so `import "lib.rail" as M` beside
+  the file's own `x` builds whatever another file's plain import of `lib.rail` brought in, and
+  the `as` the message recommends clears the clash (it was refused; master printed `2 2 100`).
+  A merge's copy is judged as its original is: a program whose `helper` had one import's text
+  and differed from the other's built with no message (`6 7 6`) and is now refused, in either
+  import order. `main` is not judged (an import with a `main` of its own was refused; master
+  printed 2), nor a file's `_` names (a library and a file it imports, each with a `_h`, was
+  refused as `'_h.priv'` defined twice). The `cat` refusal now says a builtin has no value
+  form: where `cat` is passed as a value (`map cat xss`), write `\xs -> cat xs`, since deleting
+  the line alone leaves that use undefined.
 - **`import ... as M` and a file's `_` names are the file's own** (2026-12-18, t524; step 3 of
   `docs/research/2026-12-18-module-names-loud.md`, cases c01 to c05). Under `as M` a library's
   functions were renamed `M_<name>` but its own calls kept the bare name: beside a program's

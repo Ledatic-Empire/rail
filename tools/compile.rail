@@ -1640,8 +1640,8 @@ import_line path imp_decls r2 pin stk =
   let r3 = sn r2
   if ct r3 == "id" && cv r3 == "as" then
     let (qname, r4) = xp "id" (ad r3)
-    cons (DImport path "") (import_merge (prefix_decls_ast (append qname "_") imp_decls) (pprog_stk r4 pin stk))
-  else cons (DImport path "") (import_merge imp_decls (pprog_stk r2 pin stk))
+    cons (DImport path "" (append qname "_")) (import_merge (prefix_decls_ast (append qname "_") imp_decls) (pprog_stk r4 pin stk))
+  else cons (DImport path "" "") (import_merge imp_decls (pprog_stk r2 pin stk))
 
 -- pprog_at: the program with positions (NAt, NSrc), for the type gate, through the resolver
 -- (mod_decls). pprog_ast: the same program with them stripped, which is what every other pass
@@ -1781,7 +1781,7 @@ decl_origin d = match d
   | DType n vs f -> f
   | DForeign n a r f -> f
   | DGradMark g f -> f
-  | DImport p f -> f
+  | DImport p f q -> f
   | _ -> ""
 decl_dup_in d n bucket =
   if bucket == [] then false
@@ -1950,7 +1950,7 @@ mod_go ds idx =
       let (rest, slow) = mod_go (tail ds) idx
       (cons d rest, slow || differs)
 mod_consumed d = match d
-  | DImport p f -> true
+  | DImport p f q -> true
   | DCopy x -> true
   | _ -> false
 mod_differs d idx = match d
@@ -1997,7 +1997,8 @@ mod_slow ds fname =
   let msgs = arr_new n []
   let _ = mod_mark ds 0 keep
   let _ = mod_decide infos set classes tab keep rename msgs
-  let _ = mod_import_clash infos edges fname msgs
+  let pedges = mod_pedges ds ids []
+  let _ = mod_import_clash infos (pedges, mod_pfx pedges) fname keep msgs
   let _ = mod_gen_check classes msgs ds (auth_gen_on ds, grad_gen_on ds)
   let _ = mod_grad_check ds 0 ids classes fname msgs
   mod_out ds 0 0 (fname, ids, views, keep, rename, msgs)
@@ -2010,7 +2011,7 @@ mod_ids ds acc =
     let d = head ds
     mod_ids (tail ds) (mod_id_add (mod_read d) (mod_id_add (mod_origin d) acc))
 mod_read d = match d
-  | DImport p f -> p
+  | DImport p f q -> p
   | _ -> ""
 mod_id_add s acc = if s == "" then acc else if mod_has_key s acc then acc else cons (s, file_identity s) acc
 mod_has_key k ps = if ps == [] then false else let (a, b) = head ps in if a == k then true else mod_has_key k (tail ps)
@@ -2037,6 +2038,52 @@ mod_edges ds ids acc =
       let a = mod_id (mod_origin d) ids
       let b = mod_id p ids
       mod_edges (tail ds) ids (if mod_has_edge a b acc then acc else cons (a, b) acc)
+-- (importer, imported, prefix) for each import line, each once: the edge with what the line puts
+-- before each name it brings in ("M_" for `as M`, "" without). One file read plain by one line
+-- and `as M` by another is two edges.
+mod_pedges ds ids acc =
+  if ds == [] then acc
+  else match head ds
+    | DImport p f q ->
+      let a = mod_id f ids
+      let b = mod_id p ids
+      mod_pedges (tail ds) ids (if mod_has_pedge a b q acc then acc else cons (a, b, q) acc)
+    | _ -> mod_pedges (tail ds) ids acc
+mod_has_pedge a b q es = if es == [] then false else let (x, y, z) = head es in if x == a && y == b && z == q then true else mod_has_pedge a b q (tail es)
+-- (module, the prefixes its names carry): every chain of `as` prefixes from the program's own
+-- file down to it, outermost first ("" along plain lines). `import a as A` over a's
+-- `import b as B` spells b's x as A_B_x, so b carries "A_B_". Each round follows every edge
+-- once; the lines have no cycle (import_cycle_msg), so the table stops growing.
+mod_pfx pedges = mod_pfx_fix pedges [("", [""])] (length pedges + 1)
+mod_pfx_fix pedges tab n =
+  if n == 0 then tab
+  else
+    let tab2 = mod_pfx_round pedges tab
+    if mod_pfx_size tab2 == mod_pfx_size tab then tab else mod_pfx_fix pedges tab2 (n - 1)
+mod_pfx_round es tab =
+  if es == [] then tab
+  else
+    let (a, b, q) = head es
+    mod_pfx_round (tail es) (mod_pfx_add_all b (mod_lookup a tab []) q tab)
+mod_pfx_add_all b fs q tab = if fs == [] then tab else mod_pfx_add_all b (tail fs) q (mod_pfx_add b (append (head fs) q) tab)
+mod_pfx_add b p tab =
+  if tab == [] then [(b, [p])]
+  else
+    let (m, ps) = head tab
+    if m == b then (if str_in p ps then tab else cons (m, cons p ps) (tail tab)) else cons (head tab) (mod_pfx_add b p (tail tab))
+mod_pfx_size tab = if tab == [] then 0 else let (m, ps) = head tab in 1 + length ps + mod_pfx_size (tail tab)
+-- whether one of module m's import lines brings the spelling nm in from module m2: the line's
+-- prefix, after a prefix m's own names carry, begins nm. `import "lib.rail" as M` brings in
+-- M_x and not x, whatever another file's plain import of lib.rail put in the program.
+mod_sees m m2 nm pe =
+  let (pedges, pfx) = pe
+  mod_sees_go m m2 nm pedges (mod_lookup m pfx [""])
+mod_sees_go m m2 nm es fs =
+  if es == [] then false
+  else
+    let (a, b, q) = head es
+    if a == m && b == m2 && mod_starts_any nm fs q then true else mod_sees_go m m2 nm (tail es) fs
+mod_starts_any nm fs q = if fs == [] then false else if str_starts_with (append (head fs) q) nm then true else mod_starts_any nm (tail fs) q
 mod_has_edge a b es = if es == [] then false else let (x, y) = head es in if x == a && y == b then true else mod_has_edge a b (tail es)
 -- the modules m reaches through its import lines, m itself included; a module is visited once,
 -- so a cycle in the lines ends here (the parser's own hang on one is another matter)
@@ -2346,31 +2393,38 @@ mod_flag_at j msg msgs = arr_set msgs j (cons (msg, 1) (arr_get msgs j))
 -- in that file the name would have two meanings, its own and the import's, and until then its
 -- own won with no message. Said at the file's own definition, naming the import's. A name two
 -- files define the same way is one definition; one that only a deeper import defines is not
--- seen by this rule (the file did not import it by name).
-mod_import_clash infos edges fname msgs =
+-- seen by this rule (the file did not import it by name). Judged by what the file's own import
+-- line brings in (mod_sees): `import "lib.rail" as M` brings in M_x, so the file's own x beside
+-- it is one meaning, and the `as` the message recommends clears the clash (2026-12-20; until
+-- then a plain import of lib.rail by any other file kept the refusal). A merge's copy is judged
+-- as its original is (the file's text equal to one import's and different from another's is
+-- still two meanings), and kept so the message is said in its place. Not judged: `main` (each
+-- file's is its own, and only the program's runs) and a file's `_` names (<name>.priv: never
+-- brought in by an import line).
+mod_import_clash infos pe fname keep msgs =
   if infos == [] then 0
   else
     let (nm, kind, defs, flags) = head infos
-    let _ = mod_clash_defs nm defs defs edges fname msgs
-    mod_import_clash (tail infos) edges fname msgs
-mod_clash_defs nm es all edges fname msgs =
+    let _ = if nm == "main" || str_contains ".priv" nm then 0 else mod_clash_defs nm defs defs pe fname keep msgs
+    mod_import_clash (tail infos) pe fname keep msgs
+mod_clash_defs nm es all pe fname keep msgs =
   if es == [] then 0
   else
-    let (m, j, d, c) = head es
-    let _ = if c then 0 else mod_clash_one nm (head es) all edges fname msgs
-    mod_clash_defs nm (tail es) all edges fname msgs
-mod_clash_one nm e all edges fname msgs =
+    let _ = mod_clash_one nm (head es) all pe fname keep msgs
+    mod_clash_defs nm (tail es) all pe fname keep msgs
+mod_clash_one nm e all pe fname keep msgs =
   if all == [] then 0
   else
     let (m, j, d, c) = e
     let (m2, j2, d2, c2) = head all
-    if m2 != m && mod_has_edge m m2 edges && decl_key d != decl_key d2 then
+    if m2 != m && decl_key d != decl_key d2 && mod_sees m m2 nm pe then
       let (file, ln, what) = mod_place d fname
       let (file2, ln2, what2) = mod_place d2 fname
       let msg = cat [dup_at file ln, ": error: '", nm, "' is defined ", what, "here and ", what2, "in ", dup_at file2 ln2, ", which this file imports: in this file the name would mean two things; rename this one, or give that import a prefix with `as`"]
       let _ = arr_set msgs j (cons (msg, 0) (arr_get msgs j))
+      let _ = if c then arr_set keep j 0 else 0
       0
-    else mod_clash_one nm e (tail all) edges fname msgs
+    else mod_clash_one nm e (tail all) pe fname keep msgs
 -- the first class whose definition has the shape synth_clones reads (in a program whose prover
 -- and verifier are made, it walks an authenticated type), as a list of one, or []
 mod_cls_auth cls ds =
@@ -2505,7 +2559,7 @@ decl_nm d = match d
   | DLink l s -> cat ["#link:", l]
   | DGradMark g f -> cat ["#grad:", g]
   | DErr m p -> ""
-  | DImport p f -> ""
+  | DImport p f q -> ""
   | DCopy x -> ""
 -- a string two declarations share only when they are the same declaration (where it came from
 -- is not part of it: decl_origin)
@@ -2516,7 +2570,7 @@ decl_key d = match d
   | DLink l s -> cat ["L", l]
   | DGradMark g f -> cat ["G", g]
   | DErr m p -> cat ["E", m, p]
-  | DImport p f -> cat ["I", p, "<", f]
+  | DImport p f q -> cat ["I", p, "<", f, ">", q]
   | DCopy x -> cat ["C", decl_key x]
 variants_key vs = if vs == [] then "" else cat [variant_key (head vs), ";", variants_key (tail vs)]
 variant_key v = match v
@@ -4875,7 +4929,7 @@ get_arities_decl d base rest = match d
   | DGradMark g f -> cons (g, 0) rest
   | DErr m p -> cons (m, length p) rest
   -- the resolver consumes these before any pass that asks
-  | DImport p f -> rest
+  | DImport p f q -> rest
   | DCopy x -> rest
 
 ctor_arities variants base =
@@ -10141,7 +10195,7 @@ driver_mod_gen_gated sd =
   let ok = has_all ["\nzero\nrc=0;", "\ncharlie\nrc=0;\n", "\nmine\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\nrc=0;", "\nmine\nba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n9\nrc=0;"] o && length (str_split "\n42\n18\nrc=0;" o) == 3 && length (str_split "\ncharlie\nrc=0;" o) == 3 && str_contains "error" o == false && gates == "ttfff"
   mr_say "each runs, each file's callers reaching their own; the gates read through DCopy" ok (cat [o, "\n--- gates (want ttfff): ", gates])
 mr_tf b = if b then "t" else "f"
-mr_dcopies ds = if ds == [] then [] else cons (DImport "mgg_i.rail" "") (cons (DCopy (head ds)) (mr_dcopies (tail ds)))
+mr_dcopies ds = if ds == [] then [] else cons (DImport "mgg_i.rail" "" "") (cons (DCopy (head ds)) (mr_dcopies (tail ds)))
 -- t517: the one-text rule to its fixed point: a function whose one text uses a function whose
 -- one text uses a name two files define differently is split too, two levels down and three
 -- (the reviewer's chain printed 6 6 500 when the question saw only the first name of the set,
@@ -10637,7 +10691,13 @@ driver_as_and_private sd =
   let q = cat [sd, "/ap_priv.rail"]
   let _ = write_file l "helper x = x + 1\npub x = helper x\n"
   let _ = write_file q "_p x = 5\npub2 x = _p x\n"
-  let progs = [("c01", cat ["import \"", l, "\" as M\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (M_pub 5), \" \", show (helper 5)])\n  0\n"], "6 500\nrc=0;"), ("c02", cat ["import \"", l, "\" as M\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "6\nrc=0;"), ("c03", cat ["import \"", q, "\"\n_p x = 7\nmain =\n  let _ = print (cat [show (pub2 1), \" \", show (_p 1)])\n  0\n"], "5 7\nrc=0;"), ("c04", cat ["import \"", q, "\"\nmain =\n  let _ = print (show (pub2 1))\n  0\n"], "5\nrc=0;"), ("c05", cat ["import \"", l, "\" as M\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "'pub' is not defined"), ("prv", cat ["import \"", q, "\"\nmain =\n  let _ = print (show (_p 1))\n  0\n"], "'_p' is not defined")]
+  -- a library and a file it imports directly each with a `_h` of its own (2026-12-20: refused as
+  -- '_h.priv' defined twice)
+  let q3 = cat [sd, "/ap_priv3.rail"]
+  let q2 = cat [sd, "/ap_priv2.rail"]
+  let _ = write_file q3 "_h x = 1\nbpub x = _h x\n"
+  let _ = write_file q2 (cat ["import \"", q3, "\"\n_h x = 2\napub x = _h x + bpub x\n"])
+  let progs = [("c01", cat ["import \"", l, "\" as M\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (M_pub 5), \" \", show (helper 5)])\n  0\n"], "6 500\nrc=0;"), ("c02", cat ["import \"", l, "\" as M\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "6\nrc=0;"), ("c03", cat ["import \"", q, "\"\n_p x = 7\nmain =\n  let _ = print (cat [show (pub2 1), \" \", show (_p 1)])\n  0\n"], "5 7\nrc=0;"), ("c04", cat ["import \"", q, "\"\nmain =\n  let _ = print (show (pub2 1))\n  0\n"], "5\nrc=0;"), ("c05", cat ["import \"", l, "\" as M\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "'pub' is not defined"), ("prv", cat ["import \"", q, "\"\nmain =\n  let _ = print (show (_p 1))\n  0\n"], "'_p' is not defined"), ("pv2", cat ["import \"", q2, "\"\nmain =\n  let _ = print (show (apub 0))\n  0\n"], "3\nrc=0;")]
   let bad = ap_bad sd progs
   let x = cat [sd, "/ap_x86.rail"]
   let _ = write_file x (cat ["import \"", q, "\"\n_p x = 7\nmain =\n  let _ = print (cat [show (pub2 1), \" \", show (_p 1)])\n  0\n"])
@@ -10661,6 +10721,10 @@ ap_bad sd progs =
 -- Controls: two imports that each keep a helper the program does not define (c17), a name only
 -- a deeper import defines (the program's hex_digit beside stdlib/sha256.rail, which has it
 -- through stdlib/bytes.rail: c27), and the same text in the program and its import.
+-- 2026-12-20, from the review: an import with a `main` of its own builds (main); a library
+-- imported `as M` here and plain by another file leaves the program's own name alone (asw);
+-- and the program's text equal to one import's and different from the other's is refused, in
+-- either import order (copy, ypoc: it built with no message).
 driver_import_clash sd =
   let _ = print "  --- own_definition_beside_a_direct_import_refused ---"
   let l = cat [sd, "/ic_lib.rail"]
@@ -10673,7 +10737,11 @@ driver_import_clash sd =
   let _ = write_file r "str_unwrap x = x + 1\nrpub x = str_unwrap x\n"
   let _ = write_file a "helper x = x + 1\npa x = helper x\n"
   let _ = write_file b "helper x = x + 2\npb x = helper x\n"
-  let progs = [("c15", cat ["import \"", l, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (pub 5), \" \", show (helper 5)])\n  0\n"], "'helper' is defined here and in "), ("c06", cat ["import \"", l, "\" as M\nM_pub x = x * 100\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "'M_pub' is defined here and in "), ("c23", cat ["import \"", f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 1))\n  0\n"], "'abs' is defined here and as a foreign function in "), ("c20", cat ["import \"", r, "\"\nstr_unwrap x = x * 100\nmain =\n  let _ = print (show (rpub 5))\n  0\n"], "'str_unwrap' is defined here and in "), ("c17", cat ["import \"", a, "\"\nimport \"", b, "\"\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5)])\n  0\n"], "6 7\nrc=0;"), ("c27", "import \"stdlib/sha256.rail\"\nhex_digit c = 7\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (show (hex_digit 48))\n  0\n", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n7\nrc=0;"), ("same", cat ["import \"", l, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "6\nrc=0;")]
+  let mn = cat [sd, "/ic_main.rail"]
+  let w = cat [sd, "/ic_w.rail"]
+  let _ = write_file mn "mpub x = x + 1\nmain = 7\n"
+  let _ = write_file w (cat ["import \"", l, "\"\nwpub x = pub x\n"])
+  let progs = [("c15", cat ["import \"", l, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (pub 5), \" \", show (helper 5)])\n  0\n"], "'helper' is defined here and in "), ("c06", cat ["import \"", l, "\" as M\nM_pub x = x * 100\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "'M_pub' is defined here and in "), ("c23", cat ["import \"", f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 1))\n  0\n"], "'abs' is defined here and as a foreign function in "), ("c20", cat ["import \"", r, "\"\nstr_unwrap x = x * 100\nmain =\n  let _ = print (show (rpub 5))\n  0\n"], "'str_unwrap' is defined here and in "), ("c17", cat ["import \"", a, "\"\nimport \"", b, "\"\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5)])\n  0\n"], "6 7\nrc=0;"), ("c27", "import \"stdlib/sha256.rail\"\nhex_digit c = 7\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (show (hex_digit 48))\n  0\n", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n7\nrc=0;"), ("same", cat ["import \"", l, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "6\nrc=0;"), ("main", cat ["import \"", mn, "\"\nmain =\n  let _ = print (show (mpub 1))\n  0\n"], "2\nrc=0;"), ("asw", cat ["import \"", l, "\" as M\nimport \"", w, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (M_pub 5), \" \", show (wpub 5), \" \", show (helper 5)])\n  0\n"], "6 6 500\nrc=0;"), ("copy", cat ["import \"", a, "\"\nimport \"", b, "\"\nhelper x = x + 1\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5), \" \", show (helper 5)])\n  0\n"], cat ["'helper' is defined here and in ", b]), ("ypoc", cat ["import \"", b, "\"\nimport \"", a, "\"\nhelper x = x + 1\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5), \" \", show (helper 5)])\n  0\n"], cat ["'helper' is defined here and in ", b])]
   let bad = ap_bad sd progs
   let _ = print (if bad == "" then "  PASS: each own definition beside a direct import's is refused by name; the controls build" else cat ["  FAIL: ", bad])
   bad == ""
@@ -12790,7 +12858,7 @@ run_tests _ =
   let t523 = driver_import_cycle sd
   let t524 = driver_as_and_private sd
   let t525 = driver_import_clash sd
-  let t526 = driver_expect_error sd "cat_idiom_refused" "asm" "cat parts = join \"\" parts\nmain =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n" "'cat' is a builtin, and this definition says what it does: delete it"
+  let t526 = driver_expect_error sd "cat_idiom_refused" "asm" "cat parts = join \"\" parts\nmain =\n  let _ = print (cat [\"a\", \"b\"])\n  0\n" "'cat' is a builtin, and this definition says what it does: delete it (a builtin has no value form: where `cat` is passed as a value, write `\\xs -> cat xs`)"
   let t527 = driver_runtime_c_names sd
   let s_names = (if t523 then 1 else 0) + (if t524 then 1 else 0) + (if t525 then 1 else 0) + (if t526 then 1 else 0) + (if t527 then 1 else 0)
   let s_rev = (if t478 then 1 else 0) + (if t479 then 1 else 0) + (if t480 then 1 else 0) + (if t481 then 1 else 0) + (if t482 then 1 else 0) + (if t483 then 1 else 0) + (if t484 then 1 else 0) + (if t485 then 1 else 0) + (if t486 then 1 else 0)
@@ -13358,7 +13426,7 @@ builtin_redefined decls path =
           1 + rest
         else if str_in n builtin_call_names == false then rest
         else if is_cat_idiom n ps b then
-          let _ = print (cat [path, ": error: 'cat' is a builtin, and this definition says what it does: delete it"])
+          let _ = print (cat [path, ": error: 'cat' is a builtin, and this definition says what it does: delete it (a builtin has no value form: where `cat` is passed as a value, write `\\xs -> cat xs`)"])
           1 + rest
         else
           let _ = print (cat [path, ": error: '", n, "' is a builtin; a call would reach the builtin, not this definition; rename it"])
