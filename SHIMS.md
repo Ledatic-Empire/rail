@@ -6,7 +6,7 @@ not Rail is listed here, every file, counted from `git ls-files` on 2026-10-21 a
 step 6 (tag `archive/tier3-step5-precut-2026-10-21` is the tree before it, with the Metal,
 JIT and wasm surfaces this file used to carry).
 
-**32 in-tree files in the build and runtime, 273,853 bytes.** Recount:
+**32 in-tree files in the build and runtime, 274,075 bytes.** Recount:
 `git ls-files | grep -E '\.(s|c|m|h|S)$' | grep -v '^tree-sitter-rail/'`, then `wc -c`.
 That listing shows 48 files, 16 more than are counted here:
 `docs/archive/notes/v5_macho_ref/exit42.s` (125 bytes, a reference note that nothing builds) and
@@ -20,7 +20,7 @@ then).
 
 | Boundary | Files | Bytes | Why it is not Rail | Goes when |
 |---|---|---|---|---|
-| `runtime/arm64/*.s` | 21 | 143,355 | The runtime every macOS and Linux ARM64 program links: equality and show, lists, strings, I/O, fibers, threads, `try`, the libc replacements, the mark-sweep collector, the arena, the data section. `tools/gen_runtime.rail` carries it into the compiler as `tools/runtime_arm64.rail` (`runtime/arm64/README.md`). | Not a target: it sits below the code generator. Single routines move into Rail-emitted code as the emitter grows. |
+| `runtime/arm64/*.s` | 21 | 143,577 | The runtime every macOS and Linux ARM64 program links: equality and show, lists, strings, I/O, fibers, threads, `try`, the libc replacements, the mark-sweep collector, the arena, the data section. `tools/gen_runtime.rail` carries it into the compiler as `tools/runtime_arm64.rail` (`runtime/arm64/README.md`). | Not a target: it sits below the code generator. Single routines move into Rail-emitted code as the emitter grows. |
 | `tools/linux_libc.s`, `tools/linux_data.s`, `tools/linux_system.s` | 3 | 53,169 | Pure-syscall libc (write, read, openat, mmap, exit, string ops) for cross-compiled Linux ARM64 binaries: no glibc. `linux_system.s` (2026-12-18) is `system(3)` for the compiler's pin route, linked only into a program that calls `_system` and does not define it (t607). | Never: this is the Linux ABI boundary. |
 | `tools/x86_libc.s`, `tools/x86_rt.s` | 2 | 70,761 | The same boundary and the runtime for the x86_64 Linux backend (GC inner loop, lists, strings, tagged-int math by hand). | With the x86 backend, or when the ARM64 runtime is emitted from one source for both. |
 | `tools/v5/*.s` | 5 | 1,997 | Byte-verification fixtures for the v5 ELF assembler (`exit42`, `hello`, `fib`, `.bss`, the smallest program). Test input, not linked into anything. | Never: deleting them deletes the proof that the assembler is bit-correct. |

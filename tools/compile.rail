@@ -8058,6 +8058,16 @@ driver_contract_types _ =
   let _ = print (if ok then "  PASS: f and f.contract; a requires-only function is one" else cat ["  FAIL: ", out])
   ok
 
+-- t727: how many times the arena grows for one program (RAIL_ARENA_TRACE writes a line a grow)
+driver_arena_half sd =
+  let _ = print "  --- arena_grows_by_half ---"
+  let p = cat [sd, "/arena_half.rail"]
+  let _ = write_file p "build n acc = if n == 0 then acc else build (n - 1) (cons n acc)\nmain =\n  let xs = build 8000000 []\n  let _ = print (show (length xs))\n  0\n"
+  let out = trim (shell (cat ["./rail_native --out-prefix ", sd, "/arena_half ", p, " > /dev/null 2>&1; RAIL_ARENA_MB=16 RAIL_ARENA_TRACE=1 perl -e 'alarm 60; exec @ARGV' -- ", sd, "/arena_half < /dev/null 2>&1 | sort | uniq -c | tr -s ' ' | tr '\\n' ';'"]))
+  let ok = out == "1 8000000; 7 rail_arena_grow;" || out == " 1 8000000; 7 rail_arena_grow;"
+  let _ = print (if ok then "  PASS: seven grows by half from 16 MB, the list whole" else cat ["  FAIL: ", out, " (four grows when it doubled)"])
+  ok
+
 -- driver_loud (2026-12-18, an error nobody handles is loud): the program and the files it imports
 -- in a directory of their own, compiled from there (so a place reads `main.rail:L:C`) and run
 -- with no input; the exit code, stdout and stderr are compared whole, and a file the program
@@ -12434,7 +12444,12 @@ run_tests _ =
   let t689 = selfloop_shape 0
   -- t690: `linux` builds the same loop, and GNU as encodes its sbfx as ours does (0x9340f913)
   let t690 = driver_selfloop_wrap_linux sd
-  let s_lw = (if t680 then 1 else 0) + (if t681 then 1 else 0) + (if t682 then 1 else 0) + (if t683 then 1 else 0) + (if t684 then 1 else 0) + (if t685 then 1 else 0) + (if t686 then 1 else 0) + (if t687 then 1 else 0) + (if t688 then 1 else 0) + (if t689 then 1 else 0) + (if t690 then 1 else 0)
+  -- t727 (2026-12-21): the arena grows by half, not by double (_rail_arena_grow, runtime/arm64/
+  -- list.s). Eight million live cells from a 16 MB first collection point: seven grows by half
+  -- (16, 24, 36 ... MB), four when it doubled. Doubling gave the self-compile 16 GB where it
+  -- needed a little over 8 (12.8 GB peak; 9.7 GB growing by half, the same bytes).
+  let t727 = driver_arena_half sd
+  let s_lw = (if t727 then 1 else 0) + (if t680 then 1 else 0) + (if t681 then 1 else 0) + (if t682 then 1 else 0) + (if t683 then 1 else 0) + (if t684 then 1 else 0) + (if t685 then 1 else 0) + (if t686 then 1 else 0) + (if t687 then 1 else 0) + (if t688 then 1 else 0) + (if t689 then 1 else 0) + (if t690 then 1 else 0)
   -- t640 to t647: integer overflow traps behind --trap-overflow (2026-12-18). Each program prints
   -- what fits, then makes the result that does not: under the flag it stops there with the message
   -- and exit 1; t645 holds the same programs to the old wrapping without it.
@@ -12599,7 +12614,7 @@ run_tests _ =
   let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/590 tests passed"]
+  let summary = cat [show total, "/591 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 
