@@ -107,8 +107,8 @@ jobs:
           # 12.8 GB and 27 s unset, 9.7 GB and 21 s at 1280, 9.5 GB and 19 s at 2500): the arena
           # doubles when a collection frees under a quarter, and the compile now crosses 8 GB, so
           # unset it steps to 16. This runner is not measured; if this step is killed or crawls
-          # here, RAIL_ARENA_MB=2500 on its two `self` lines is the measured way down, and the
-          # arena's growth step is the thing to change. The first cmp is the plan's
+          # here, RAIL_ARENA_MB=2500 on its two `self` lines is the measured way down. Since
+          # 2026-12-21 the arena grows by half: 9.7 GB peak on that Mac with no setting. The first cmp is the plan's
           # proof: a machine the house does not own rebuilds the seed from source; the second is
           # the fixed point.
           run: |

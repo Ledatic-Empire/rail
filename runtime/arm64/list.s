@@ -117,7 +117,9 @@ _rail_alloc_core:
     b .Lalloc_go
 
 // _rail_arena_grow: x0 = requested size. Moves the arena's end (the next collection point) to
-// double the heap, at least far enough for this request, at most the reservation. 1 if it
+// one and a half times the heap, at least far enough for this request, at most the reservation.
+// Until 2026-12-21 it doubled: a program that needed a little over 8 GB was given 16 (the
+// self-compile peaked at 12.8 GB where 9.5 sufficed); growing by half caps the overshoot at 50%. 1 if it
 // moved, 0 at the reservation's end or with no reservation (Linux: the caller spills).
 // _rail_arena_low: 1 if the last collection freed under a quarter of the heap.
 //@ let rgrow
@@ -136,6 +138,7 @@ _rail_arena_grow:
     adrp x5, _rail_heap_base@PAGE
     ldr x5, [x5, _rail_heap_base@PAGEOFF]
     sub x6, x4, x5
+    lsr x6, x6, #1
     add x6, x4, x6
     cmp x6, x2
     csel x6, x2, x6, lo

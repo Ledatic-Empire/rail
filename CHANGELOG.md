@@ -100,6 +100,13 @@ All notable changes to Rail are documented here.
   loop and the wrong restore (each refused by each method alone), and a fault planted in a
   copy of the checker's own semantics (reported as INTERNAL, rc 1).
 ### Changed
+- **The arena grows by half, not by double** (2026-12-21, t727, 591/591). When a collection
+  frees under a quarter of the heap, `_rail_arena_grow` (runtime/arm64/list.s) now moves the next
+  collection point to one and a half times the heap; it doubled. A program that needed a little
+  over a step got twice that: the self-compile, which needs a little over 8 GB, was given 16 and
+  peaked at 12.8 GB. Measured on the Mini, twice each, the same seed bytes: 12,775 MB and 24.0 to
+  27.1 s doubling, 9,718 MB and 20.3 to 24.1 s growing by half. t727 counts the grows of one
+  program from a 16 MB first collection point: 7 now, 4 when it doubled.
 - **An error nobody handles stops the program and says where** (2026-12-18, tests t700 to t705,
   590/590 with the three below). `error "boom"` outside every `try` used to return an error value and the program went
   on: it printed, wrote files and computed with the value (a loop summed it into `10`, a verifier's
