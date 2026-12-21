@@ -135,3 +135,14 @@ python3 tools/fuzz/gc_stress.py --jobs 2 --budget 30
 ```
 gh pr list --state open --json number,title,mergeStateStatus
 ```
+
+## 2026-12-21: rebased on master after #231 and #232
+
+The four branches sit on master `7621dbde`. The commit ids, seeds and counts above are the old
+ones: the suite is now 592 (#227), 593 (#228), 596 (#229) and 597 (#230). What the merge of the
+two lines of work changed, beyond counts and seeds, is under "Fixed" in `CHANGELOG.md`: a
+contract's body goes with its function's name, a program that defines `exit` or `write` is
+refused, `runtime_c_names` holds the pthread calls, and five tests of 2026-12-20 follow t528.
+Two functions with contracts and the same text in two files are one definition only when their
+clauses are on the same line of each (the line is part of the message); otherwise t525's rule
+refuses the pair.
