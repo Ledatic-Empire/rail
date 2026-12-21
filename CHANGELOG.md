@@ -5,6 +5,15 @@ All notable changes to Rail are documented here.
 ## Unreleased
 
 ### Fixed
+- **A contract's body goes with its function's name** (2026-12-21, in t525; where the contracts
+  of 2026-12-20 met module names, LOUD). A function with an `ensures` clause is compiled as two,
+  `f` and `f.contract`. Two files each with a contracted `_p` of their own were refused as
+  `'_p.contract' is defined here and in ...`; now the second is renamed with the first. A clash
+  of two contracted functions is said once and under the function's name, not again as
+  `'f.contract'`. `runtime_c_names` (t527) gained the nine pthread calls the runtime makes since
+  the thread limits. It refuses a program that defines `exit` or `write`: the runtime's own calls
+  no longer reach such a function (t638), the calls the compiler emits for a match with no arm
+  left and for the overflow trap would (t634). `tools/release/publish_seed.rail` lost its `cat` line.
 - **A name has one meaning in each file** (2026-12-18, t525 to t527; step 4 of
   `docs/research/2026-12-18-module-names-loud.md`, cases c06, c09, c15, c19, c20, c23). A file
   that defines a name a file it imports directly defines differently is refused at its own

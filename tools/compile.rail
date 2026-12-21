@@ -990,7 +990,18 @@ priv_view decls =
   else
     let n = mod_fn_name (mod_inner (head decls))
     let rest = priv_view (tail decls)
-    if str_starts_with "_" n && str_contains "." n == false && is_dfn (mod_inner (head decls)) then cons (n, "", cat [n, ".priv"], "") rest else rest
+    -- the body a contract splits off (`_p.contract`, ct_cons) goes with its function (2026-12-21,
+    -- where contracts met this rule: two files' `_p.contract` were refused as one name)
+    let c = ct_inner_of n
+    if str_starts_with "_" n && is_dfn (mod_inner (head decls)) then
+      if c != "" && str_contains "." c == false then cons (n, "", cat [c, ".priv.contract"], "") rest
+      else if str_contains "." n == false then cons (n, "", cat [n, ".priv"], "") rest
+      else rest
+    else rest
+-- f of `f.contract`, the body ct_cons splits off a function with an ensures clause; else ""
+ct_inner_of n =
+  let k = length n - 9
+  if k > 0 && str_sub n k 9 == ".contract" then str_sub n 0 k else ""
 is_dfn d = match d
   | DFn n ps b -> true
   | _ -> false
@@ -1998,7 +2009,7 @@ mod_slow ds fname =
   let _ = mod_mark ds 0 keep
   let _ = mod_decide infos set classes tab keep rename msgs
   let pedges = mod_pedges ds ids []
-  let _ = mod_import_clash infos (pedges, mod_pfx pedges) fname keep msgs
+  let _ = mod_import_clash infos infos (pedges, mod_pfx pedges) fname keep msgs
   let _ = mod_gen_check classes msgs ds (auth_gen_on ds, grad_gen_on ds)
   let _ = mod_grad_check ds 0 ids classes fname msgs
   mod_out ds 0 0 (fname, ids, views, keep, rename, msgs)
@@ -2400,31 +2411,45 @@ mod_flag_at j msg msgs = arr_set msgs j (cons (msg, 1) (arr_get msgs j))
 -- as its original is (the file's text equal to one import's and different from another's is
 -- still two meanings), and kept so the message is said in its place. Not judged: `main` (each
 -- file's is its own, and only the program's runs) and a file's `_` names (<name>.priv: never
--- brought in by an import line).
-mod_import_clash infos pe fname keep msgs =
+-- brought in by an import line). A function with an ensures clause is two definitions, `f` and
+-- `f.contract` (ct_cons): a pair of files is said once, at `f`, and as `f` when only the bodies
+-- differ (2026-12-21).
+mod_import_clash infos all pe fname keep msgs =
   if infos == [] then 0
   else
     let (nm, kind, defs, flags) = head infos
-    let _ = if nm == "main" || str_contains ".priv" nm then 0 else mod_clash_defs nm defs defs pe fname keep msgs
-    mod_import_clash (tail infos) pe fname keep msgs
+    let _ = if nm == "main" || str_contains ".priv" nm then 0 else mod_clash_defs nm defs (defs, mod_defs_of (ct_inner_of nm) all) pe fname keep msgs
+    mod_import_clash (tail infos) all pe fname keep msgs
+mod_defs_of nm infos =
+  if nm == "" || infos == [] then []
+  else
+    let (n, kind, defs, flags) = head infos
+    if n == nm then defs else mod_defs_of nm (tail infos)
+-- whether modules m and m2 define the function of these entries differently
+mod_defs_differ defs m m2 =
+  let a = mod_key_in defs m
+  let b = mod_key_in defs m2
+  a != "" && b != "" && a != b
+mod_key_in defs m = if defs == [] then "" else let (m1, j, d, c) = head defs in if m1 == m then decl_key d else mod_key_in (tail defs) m
 mod_clash_defs nm es all pe fname keep msgs =
   if es == [] then 0
   else
     let _ = mod_clash_one nm (head es) all pe fname keep msgs
     mod_clash_defs nm (tail es) all pe fname keep msgs
-mod_clash_one nm e all pe fname keep msgs =
+mod_clash_one nm e allb pe fname keep msgs =
+  let (all, base) = allb
   if all == [] then 0
   else
     let (m, j, d, c) = e
     let (m2, j2, d2, c2) = head all
-    if m2 != m && decl_key d != decl_key d2 && mod_sees m m2 nm pe then
+    if m2 != m && decl_key d != decl_key d2 && mod_sees m m2 nm pe && mod_defs_differ base m m2 == false then
       let (file, ln, what) = mod_place d fname
       let (file2, ln2, what2) = mod_place d2 fname
-      let msg = cat [dup_at file ln, ": error: '", nm, "' is defined ", what, "here and ", what2, "in ", dup_at file2 ln2, ", which this file imports: in this file the name would mean two things; rename this one, or give that import a prefix with `as`"]
+      let msg = cat [dup_at file ln, ": error: '", if ct_inner_of nm == "" then nm else ct_inner_of nm, "' is defined ", what, "here and ", what2, "in ", dup_at file2 ln2, ", which this file imports: in this file the name would mean two things; rename this one, or give that import a prefix with `as`"]
       let _ = arr_set msgs j (cons (msg, 0) (arr_get msgs j))
       let _ = if c then arr_set keep j 0 else 0
       0
-    else mod_clash_one nm e (tail all) pe fname keep msgs
+    else mod_clash_one nm e (tail all, base) pe fname keep msgs
 -- the first class whose definition has the shape synth_clones reads (in a program whose prover
 -- and verifier are made, it walks an authenticated type), as a list of one, or []
 mod_cls_auth cls ds =
@@ -10420,7 +10445,8 @@ driver_x86_bounds sd =
 -- t638: every fatal path of the runtime (array.s, effects.s, gc_2.s, gc_4.s) calls write and exit as
 -- `_write.libc` and `_exit.libc`, which the linker binds to libSystem's whatever the program defines
 -- (tools/v5/link_lib.rail, lk_libc_relocs), so the emitted runtime has no bare `bl _exit` or
--- `bl _write`; and an error never inspected, in a program that defines `exit`, is said with exit 1.
+-- `bl _write`; and an unhandled error is said with exit 1 (in a program that defines `exit` until
+-- 2026-12-21, when such a program became an error: runtime_c_names).
 -- Until 2026-12-18 effects.s's `bl _exit` ran the program's `exit`, which returned into data and spun
 -- at full CPU with no exit, so the binary is held to 20 seconds here.
 driver_runtime_exit_not_captured sd =
@@ -10428,11 +10454,11 @@ driver_runtime_exit_not_captured sd =
   let q = cat [sd, "/lcq.rail"]
   let _ = write_file q "main =\n  let a = arr_new 2 0\n  let _ = print (show (arr_get a 1))\n  0\n"
   let p = cat [sd, "/lcx.rail"]
-  let _ = write_file p "exit x = x + 2\nmain =\n  let _ = print (show (exit 1))\n  let _ = error \"boom\"\n  0\n"
+  let _ = write_file p "bump x = x + 2\nmain =\n  let _ = print (show (bump 1))\n  let _ = error \"boom\"\n  0\n"
   let b = cat [sd, "/lcx"]
   let out = shell (cat ["./rail_native --out-prefix ", sd, "/lcq asm ", q, " >/dev/null 2>&1; printf 'bare=%s libc=%s;\\n' $(grep -c -E '^ *bl _(exit|write)$' ", sd, "/lcq.s) $(grep -c -E '^ *bl _(exit|write)[.]libc$' ", sd, "/lcq.s); ./rail_native --out-prefix ", b, " ", p, " >/dev/null 2>&1; perl -e 'alarm 20; exec @ARGV' -- ", b, " < /dev/null 2>&1; echo \"rc=$?;\""])
   let ok = str_contains (cat ["bare=0 libc=5;\n3\nrail: unhandled error: boom\n  raised at ", p, ":4:11\nrc=1;"]) out
-  let _ = print (if ok then "  PASS: the runtime calls write and exit only as .libc, and an unhandled error in a program that defines exit is said" else cat ["  FAIL: ", out])
+  let _ = print (if ok then "  PASS: the runtime calls write and exit only as .libc, and an unhandled error is said" else cat ["  FAIL: ", out])
   ok
 
 -- t469: the builtins the type gate refuses to call through a local are the builtins codegen
@@ -10741,7 +10767,15 @@ driver_import_clash sd =
   let w = cat [sd, "/ic_w.rail"]
   let _ = write_file mn "mpub x = x + 1\nmain = 7\n"
   let _ = write_file w (cat ["import \"", l, "\"\nwpub x = pub x\n"])
-  let progs = [("c15", cat ["import \"", l, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (pub 5), \" \", show (helper 5)])\n  0\n"], "'helper' is defined here and in "), ("c06", cat ["import \"", l, "\" as M\nM_pub x = x * 100\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "'M_pub' is defined here and in "), ("c23", cat ["import \"", f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 1))\n  0\n"], "'abs' is defined here and as a foreign function in "), ("c20", cat ["import \"", r, "\"\nstr_unwrap x = x * 100\nmain =\n  let _ = print (show (rpub 5))\n  0\n"], "'str_unwrap' is defined here and in "), ("c17", cat ["import \"", a, "\"\nimport \"", b, "\"\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5)])\n  0\n"], "6 7\nrc=0;"), ("c27", "import \"stdlib/sha256.rail\"\nhex_digit c = 7\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (show (hex_digit 48))\n  0\n", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n7\nrc=0;"), ("same", cat ["import \"", l, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "6\nrc=0;"), ("main", cat ["import \"", mn, "\"\nmain =\n  let _ = print (show (mpub 1))\n  0\n"], "2\nrc=0;"), ("asw", cat ["import \"", l, "\" as M\nimport \"", w, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (M_pub 5), \" \", show (wpub 5), \" \", show (helper 5)])\n  0\n"], "6 6 500\nrc=0;"), ("copy", cat ["import \"", a, "\"\nimport \"", b, "\"\nhelper x = x + 1\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5), \" \", show (helper 5)])\n  0\n"], cat ["'helper' is defined here and in ", b]), ("ypoc", cat ["import \"", b, "\"\nimport \"", a, "\"\nhelper x = x + 1\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5), \" \", show (helper 5)])\n  0\n"], cat ["'helper' is defined here and in ", b])]
+  -- 2026-12-21, contracts: each file's `_p` with an ensures clause is its own (ctp: refused as
+  -- '_p.contract' defined twice), and two such functions whose bodies alone differ are refused
+  -- under the function's name, once (ctb: said 'f.contract' too)
+  let ct = cat [sd, "/ic_ct.rail"]
+  let _ = write_file ct "_p x ensures result > 0 = x + 1\nqpub x = _p x\n"
+  let cb = cat [sd, "/ic_cb.rail"]
+  let _ = write_file cb "-- a line, so both clauses are on line 2\nf x ensures result > 0 = x + 1\nfpub x = f x\n"
+  let ctn = [("ctp", cat ["import \"", ct, "\"\n_p x ensures result > 9 = x * 7\nmain =\n  let _ = print (cat [show (qpub 5), \" \", show (_p 5)])\n  0\n"], "6 35\nrc=0;"), ("ctb", cat ["import \"", cb, "\"\nf x ensures result > 0 = x + 2\nmain =\n  let _ = print (show (f 5))\n  0\n"], "'f' is defined here and in "), ("ct1", cat ["import \"", cb, "\"\nf x ensures result > 3 = x + 2\nmain =\n  let _ = print (show (f 5))\n  0\n"], "\n1 duplicate definition(s)")]
+  let progs = append ctn [("c15", cat ["import \"", l, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (pub 5), \" \", show (helper 5)])\n  0\n"], "'helper' is defined here and in "), ("c06", cat ["import \"", l, "\" as M\nM_pub x = x * 100\nmain =\n  let _ = print (show (M_pub 5))\n  0\n"], "'M_pub' is defined here and in "), ("c23", cat ["import \"", f, "\"\nabs x = 99\nmain =\n  let _ = print (show (abs 1))\n  0\n"], "'abs' is defined here and as a foreign function in "), ("c20", cat ["import \"", r, "\"\nstr_unwrap x = x * 100\nmain =\n  let _ = print (show (rpub 5))\n  0\n"], "'str_unwrap' is defined here and in "), ("c17", cat ["import \"", a, "\"\nimport \"", b, "\"\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5)])\n  0\n"], "6 7\nrc=0;"), ("c27", "import \"stdlib/sha256.rail\"\nhex_digit c = 7\nmain =\n  let _ = print (sha256_hex \"abc\")\n  let _ = print (show (hex_digit 48))\n  0\n", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad\n7\nrc=0;"), ("same", cat ["import \"", l, "\"\nhelper x = x + 1\nmain =\n  let _ = print (show (pub 5))\n  0\n"], "6\nrc=0;"), ("main", cat ["import \"", mn, "\"\nmain =\n  let _ = print (show (mpub 1))\n  0\n"], "2\nrc=0;"), ("asw", cat ["import \"", l, "\" as M\nimport \"", w, "\"\nhelper x = x * 100\nmain =\n  let _ = print (cat [show (M_pub 5), \" \", show (wpub 5), \" \", show (helper 5)])\n  0\n"], "6 6 500\nrc=0;"), ("copy", cat ["import \"", a, "\"\nimport \"", b, "\"\nhelper x = x + 1\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5), \" \", show (helper 5)])\n  0\n"], cat ["'helper' is defined here and in ", b]), ("ypoc", cat ["import \"", b, "\"\nimport \"", a, "\"\nhelper x = x + 1\nmain =\n  let _ = print (cat [show (pa 5), \" \", show (pb 5), \" \", show (helper 5)])\n  0\n"], cat ["'helper' is defined here and in ", b])]
   let bad = ap_bad sd progs
   let _ = print (if bad == "" then "  PASS: each own definition beside a direct import's is refused by name; the controls build" else cat ["  FAIL: ", bad])
   bad == ""
@@ -12652,7 +12686,10 @@ run_tests _ =
   -- refusal: the words reach stderr and the exit is 1. With `bl _write` / `bl _exit` in
   -- runtime/arm64/array.s the user's functions ran instead and the program died by signal (139);
   -- since 2026-12-18 the exit is `bl _exit.libc`, which the linker binds to libSystem's `_exit`
-  let t634 = driver_expect_exit "user_write_exit_do_not_capture_the_refusal" "write x = x + 1\nexit x = x + 2\nmain =\n  let a = arr_new 2 0\n  let _ = print (show (write 1))\n  let _ = print (show (exit 1))\n  let _ = print (show (arr_get a 5))\n  0\n" "2\n3\nrail: array index out of bounds\nrc=1;" 1
+  -- since 2026-12-21 (module names, LOUD step 4) such a program is refused: the code the compiler
+  -- emits still calls both bare (a match with no arm left, the overflow trap); t638 holds the
+  -- runtime's own calls to .libc
+  let t634 = driver_expect_error sd "user_write_and_exit_refused" "asm" "write x = x + 1\nexit x = x + 2\nmain =\n  let _ = print (show (write 1))\n  let _ = print (show (exit 1))\n  0\n" "'exit' is a C function the runtime calls"
   -- t635, t636: a negative count is refused by both float32 transfers (the compare is unsigned, so
   -- -1 is past any length); with a signed `b.le` in its place the reader stored past the array and
   -- the program died by signal (rc 139, no message, planted 2026-12-18 with the suite green)
