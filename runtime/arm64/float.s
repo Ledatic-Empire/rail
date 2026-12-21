@@ -126,7 +126,8 @@ _rail_float_arr_new:
 // Float arrays are [length (raw), doubles]. Since 2026-11-19 get and set check the index
 // against the length (unsigned, so a negative index fails too) and end the program through
 // _rail_arr_oob; float_arr_new refuses a negative length and float_arr_to_f32_file a count
-// past the length. Before, each read or wrote whatever was there.
+// past the length (float_arr_from_f32_file too since 2026-12-18). Before, each read or wrote
+// whatever was there.
 // float_arr_get: x0 = arr, x1 = idx (tagged) → raw double bits in x0
 //@ let rfarrget
 _rail_float_arr_get:
@@ -231,6 +232,8 @@ _rail_float_arr_to_f32_file:
 
 // float_arr_from_f32_file: x0 = path (str), x1 = arr, x2 = n (tagged)
 // Reads n float32 values from path into arr (converted to f64). Returns 3 (true).
+// A count past the array's length (or negative) ends the program through _rail_arr_oob before
+// the file is opened (2026-12-18, t630); until then the doubles were stored past the array.
 //@ let rfarfromf32
 _rail_float_arr_from_f32_file:
     stp x29, x30, [sp, #-80]!
@@ -239,6 +242,11 @@ _rail_float_arr_from_f32_file:
     str x21, [x29, #64]
     str x1, [x29, #16]
     asr x2, x2, #1
+    ldr x3, [x1]
+    cmp x2, x3
+    b.ls .Lf32r_n_ok
+    b _rail_arr_oob
+.Lf32r_n_ok:
     str x2, [x29, #24]
     bl _str_unwrap
     mov x1, #0

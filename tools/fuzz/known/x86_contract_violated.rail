@@ -1,0 +1,14 @@
+-- x86_contract_violated: a requires clause that does not hold stops the program on x86-64 too,
+-- after what it printed (2026-12-18, docs/CONTRACTS.md); a tail loop with an ensures clause runs
+-- in constant stack first.
+sum_to n acc
+  requires n >= 0
+  ensures result >= acc
+  = if n == 0 then acc else sum_to (n - 1) (acc + n)
+half n requires n % 2 == 0 = n / 2
+main =
+  let _ = print (show (sum_to 3000000 0))
+  let _ = print (show (half 4))
+  let _ = print (show (half 3))
+  let _ = print "not reached"
+  0

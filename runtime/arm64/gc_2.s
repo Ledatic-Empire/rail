@@ -118,5 +118,5 @@ _gc_try_mark:
     movk x16, #0x200, lsl #16
     svc #0x80
     mov x0, #1
-    bl _exit
+    bl _exit.libc
 

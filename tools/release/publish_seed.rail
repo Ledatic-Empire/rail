@@ -1,0 +1,92 @@
+-- tools/release/publish_seed.rail: this tree's seed (rail_native) as a release asset named by its
+-- sha256 (2026-12-18), so a compiler a rail.toml [toolchain] pin names can be fetched and put back
+-- in a toolchain store when no clone holds it any more.
+--
+-- Run from the repository root:
+--   ./rail_native run tools/release/publish_seed.rail [--out DIR] [--tag TAG] [--publish]
+--
+-- Into DIR (default: a new mktemp -d directory) it writes, and checks:
+--   rail_native-<sha256>              the seed, byte for byte (its sha256 is its name)
+--   rail_native-<sha256>.support.tar  stdlib/ and tools/'s linux_libc.s, linux_data.s,
+--                                     linux_system.s and x86_rt.s, the files a compiler reads
+--                                     beside itself, with MANIFEST, their sha256
+--   rail_native-<sha256>.sha256       shasum lines for the two
+-- Without --publish it prints the gh commands and runs none: nothing leaves the machine. With
+-- --publish it makes release TAG (default `toolchains`) on Ledatic-Empire/rail when it is not
+-- there and uploads the three files, leaving an asset of the same name alone (a name is its
+-- content, so it never needs replacing).
+--
+-- To put the compiler back (what `rail_native` says when a pinned build finds it missing):
+--   gh release download toolchains --repo Ledatic-Empire/rail -p 'rail_native-<sha256>*'
+--   tar xf rail_native-<sha256>.support.tar
+--   rail_native toolchain add rail_native-<sha256>
+
+import "stdlib/sha256.rail"
+
+cat parts = join "" parts
+trim s = head (split "\n" s)
+q s = cat ["'", str_replace "'" "'\\''" s, "'"]
+
+repo = "Ledatic-Empire/rail"
+
+-- the word after flag in the program's arguments, or dflt
+opt_val ws flag dflt =
+  if ws == [] then dflt
+  else if head ws == flag && tail ws != [] then head (tail ws)
+  else opt_val (tail ws) flag dflt
+
+has_flag ws flag = if ws == [] then false else if head ws == flag then true else has_flag (tail ws) flag
+
+-- every word is one this program reads: --out DIR, --tag TAG, --publish
+words_ok ws =
+  if ws == [] then true
+  else if (head ws == "--out" || head ws == "--tag") && tail ws != [] then words_ok (tail (tail ws))
+  else if head ws == "--publish" then words_ok (tail ws)
+  else false
+
+say s =
+  let _ = print s
+  0
+
+main =
+  let ws = tail args
+  if words_ok ws == false then
+    let _ = say "usage: ./rail_native run tools/release/publish_seed.rail [--out DIR] [--tag TAG] [--publish]"
+    1
+  else if trim (shell "[ -f rail_native ] && [ -f tools/compile.rail ] && [ -d stdlib ] && echo ok") != "ok" then
+    let _ = say "error: run it from the repository root (it reads rail_native, stdlib/ and tools/ there)"
+    1
+  else
+  let h = sha256_hex_file "rail_native"
+  let out0 = opt_val ws "--out" ""
+  let out = if length out0 > 0 then out0 else trim (shell "mktemp -d /tmp/rail_release_XXXXXX")
+  let tag = opt_val ws "--tag" "toolchains"
+  let name = cat ["rail_native-", h]
+  let bin = cat [out, "/", name]
+  let tarf = cat [bin, ".support.tar"]
+  let sums = cat [bin, ".sha256"]
+  let made = trim (shell (cat ["set -e; o=", q out, "; mkdir -p \"$o\"; cp rail_native ", q bin, "; s=$(mktemp -d /tmp/rail_release_support_XXXXXX); cp -RL stdlib \"$s/stdlib\"; mkdir \"$s/tools\"; for x in linux_libc.s linux_data.s linux_system.s x86_rt.s; do [ -f \"tools/$x\" ] && cp \"tools/$x\" \"$s/tools/$x\"; done; ( cd \"$s\" && find stdlib tools -type f | LC_ALL=C sort | tr '\\n' '\\0' | xargs -0 shasum -a 256 > MANIFEST ); COPYFILE_DISABLE=1 tar -cf ", q tarf, " -C \"$s\" MANIFEST stdlib tools; rm -rf \"$s\"; ( cd \"$o\" && shasum -a 256 ", q name, " ", q (cat [name, ".support.tar"]), " > ", q (cat [name, ".sha256"]), " ); echo made"]))
+  if made != "made" then
+    let _ = say (cat ["error: could not write the assets into ", out])
+    1
+  else if sha256_hex_file bin != h then
+    let _ = say (cat ["error: ", bin, " does not hash to its name; nothing published"])
+    1
+  else
+  let _ = say (cat ["seed ", h])
+  let _ = say (cat ["  ", bin])
+  let _ = say (cat ["  ", tarf])
+  let _ = say (cat ["  ", sums])
+  let view = cat ["gh release view ", q tag, " --repo ", repo, " >/dev/null 2>&1 || gh release create ", q tag, " --repo ", repo, " --title 'Rail toolchains' --notes 'Every Rail compiler a rail.toml pin may name, each asset named by its sha256. Restore one: rail_native toolchain add rail_native-<sha256> with its .support.tar unpacked beside it.'"]
+  -- every upload's status counts, not only the last one's (a for loop's status is its last
+  -- command's, so a failed binary upload followed by a good .sha256 one said published)
+  let up = cat ["fail=; for f in ", q bin, " ", q tarf, " ", q sums, "; do n=$(basename \"$f\"); if gh release view ", q tag, " --repo ", repo, " --json assets --jq '.assets[].name' | grep -qx \"$n\"; then echo \"  already there: $n\"; elif gh release upload ", q tag, " --repo ", repo, " \"$f\"; then echo \"  uploaded: $n\"; else echo \"  upload FAILED: $n\"; fail=1; fi; done; [ -z \"$fail\" ]"]
+  if has_flag ws "--publish" == false then
+    let _ = say "dry run: nothing published. With --publish it runs:"
+    let _ = say (cat ["  ", view])
+    let _ = say (cat ["  ", up])
+    0
+  else
+    let r = shell (cat [view, " && ", up, " && echo published || echo FAILED"])
+    let _ = print r
+    if str_contains "published" r && str_contains "FAILED" r == false then 0 else 1

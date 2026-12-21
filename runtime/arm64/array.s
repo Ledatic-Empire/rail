@@ -35,6 +35,14 @@ _rail_arr_new:
 // code 1 (2026-11-18). Before, arr_new of a negative length and arr_get past the end read or
 // wrote whatever was there. arr_get and arr_set are inline in the compiler and call
 // _rail_arr_oob; the float array routines (float.s) branch here too.
+// The write is a raw syscall that loads both numbers (t631): Darwin reads x16, Linux reads x8 and
+// ignores the svc immediate, and the Linux build carries this same text. Until 2026-12-18 only x16
+// was loaded, so a Linux program made whatever syscall x8 held and the message was lost. The exit
+// is libc's, so stdio a program filled through a foreign call is flushed (t637), called as
+// `_exit.libc`: the linker binds that name to libSystem's `_exit` whatever the program defines
+// (tools/v5/link_lib.rail, lk_libc_relocs), and tools/linux_libc.s defines it beside `_exit`. Not
+// `bl _write` / `bl _exit`: a program that defines `write` or `exit` is emitted as _write or _exit
+// and would capture the refusal (t634).
 .Larn_neg:
 _rail_arr_neg:
     adrp x1, _rail_arr_neg_msg@PAGE
@@ -47,11 +55,12 @@ _rail_arr_oob:
     mov x2, #32
 .Larr_die:
     mov x0, #2
+    mov x8, #64
     movz x16, #4
     movk x16, #0x200, lsl #16
     svc #0x80
     mov x0, #1
-    bl _exit
+    bl _exit.libc
 .data
 _rail_arr_oob_msg:
     .asciz "rail: array index out of bounds\n"

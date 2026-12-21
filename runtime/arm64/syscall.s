@@ -405,6 +405,9 @@ _malloc:
     ret
 
 //@ let nfree
+// _free gives nothing back, so _malloc never hands out memory twice and what it returns is zero
+// (fresh from mmap). _rail_spawn_thread relies on that for a thread's error state
+// (runtime/arm64/thread.s): a _malloc that reuses memory must have it cleared there.
 _free:
     ret
 

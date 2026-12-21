@@ -1,0 +1,7 @@
+-- x86_float_f32_count: float_arr_from_f32_file with a count past the array is refused on x86-64 (2026-12-18).
+main =
+  let xs = float_arr_new 2 1.5
+  let _ = print "before"
+  let _ = float_arr_from_f32_file "/nonexistent/rail_x86_f32.f32" xs 3
+  let _ = print "not reached"
+  0

@@ -89,7 +89,10 @@ Patterns and declarations follow: `pmarms` parses match arms, `pguard` a guard,
 variable is bound first to `.m<N>`: every name the compiler makes up has a `.`, which no
 identifier has, so none can meet a program's own), `ptype` and
 `pvariants` parse a type declaration (`count_params` reads each constructor's fields, the
-`auth` modifier included), `pdcl` parses one declaration, and `pprog_ast` parses the
+`auth` modifier included), `pdcl` parses one declaration (a contract in a definition's head goes
+through `ct_parse`, which writes its `requires` and `ensures` clauses out as ordinary checks with
+`ct_desugar` and, when there is an ensures clause, `ct_cons` splits the function in two:
+[CONTRACTS.md](CONTRACTS.md)), and `pprog_ast` parses the
 program: imports first, each resolved by `resolve_quoted_import` or `resolve_bare_import` (the
 current directory, then beside the compiler, the directory of `compiler_bin` (argv[0], or for a
 compiler started through PATH what `command -v` finds, its symbolic links followed), then, for a
@@ -162,7 +165,7 @@ body carries `NSrc` (the file it came from). Only the type gate reads that tree.
 `tools/ast.rail`), and it is what every other pass reads: the self-compile's fixed point
 is the proof that no wrapper reaches code generation.
 
-Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `import_line`, `pprog_ast`, `pprog_at`, `import_merge`, `decl_origin`, `dup_defs`, `dup_msg`, `dedup_decls`, `mod_resolve`, `mod_go`, `mod_decls`, `mod_slow`, `mod_order`, `mod_edges`, `mod_reach`, `mod_infos`, `mod_defs`, `mod_fix`, `mod_body_uses`, `mod_classes`, `mod_views`, `mod_decide`, `mod_gen_check`, `mod_grad_check`, `mod_out`, `mod_rw`, `mod_rw_body`.
+Defined here: `cu`, `ad`, `pa`, `par`, `pe`, `pe0`, `pmarms`, `pguard`, `mk_match`, `ptype`, `pvariants`, `count_params`, `pdcl`, `ct_parse`, `ct_desugar`, `ct_cons`, `ct_tr`, `compiler_bin`, `compiler_dir`, `link_target_try`, `pin_read`, `compiler_exe`, `pin_gate`, `toml_header`, `toml_table`, `toml_section`, `pprog_pin`, `resolve_quoted_import`, `resolve_bare_import`, `import_line`, `pprog_ast`, `pprog_at`, `import_merge`, `decl_origin`, `dup_defs`, `dup_msg`, `dedup_decls`, `mod_resolve`, `mod_go`, `mod_decls`, `mod_slow`, `mod_order`, `mod_edges`, `mod_reach`, `mod_infos`, `mod_defs`, `mod_fix`, `mod_body_uses`, `mod_classes`, `mod_views`, `mod_decide`, `mod_gen_check`, `mod_grad_check`, `mod_out`, `mod_rw`, `mod_rw_body`.
 
 ## 3. Codegen support: names, literals, float classification
 
@@ -296,7 +299,10 @@ Defined here: `grad_deriv`, `grad_rev_push`, `grad_rev_rbody`, `collect_grad_mar
 `compile_func` writes one function: the prologue (`main` also snapshots the stack top for
 the collector), the parameter save, the markers from sections 3 and 7, the frame size from
 `max_sl`, the early return `mk_early_ret` plants for a function of up to three int
-parameters whose body is one `if`, the body through `cg`, and the epilogue. It returns the
+parameters whose body is one `if`, the body through `cg`, and the epilogue. After the
+prologue every function compares its frame pointer with the stack limit in x28 and, below
+it, branches to a stub after the epilogue that names it to `_rail_stack_overflow`
+(runtime/arm64/effects.s, 2026-12-18). It returns the
 assembly, the function's GC descriptor, and the label counter. `compute_fn_slot_bits` is
 that descriptor: two bits per frame slot (int, float, heap, or scan conservatively) so the
 collector can skip what cannot be a pointer. `argf_slots` and `slots_int_params` read the

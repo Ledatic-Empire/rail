@@ -1,0 +1,14 @@
+-- A finding of the translation validator (2026-12-18), Rail's, fixed the same day (self_wrap in
+-- tools/compile.rail, suite t680 to t690): what follows is what master cd15efd did.
+-- docs/NUMERICS.md sentence 1: + - * wrap modulo 2^63. A tail call to the function itself is a
+-- loop over untagged registers, and the loop keeps each new value in 64 bits: the next test
+-- reads a value the source has already wrapped. g 50: the source's x is 50 + (2^62 - 1), which
+-- wraps to -2^62 + 49, so the loop goes on; the code's x is 2^62 + 49, which is > 100, so it
+-- returns, and the tag cuts it to -4611686018427387855. The source's answer is
+-- 4611686018427387903 (51 steps). tv.py: DISAGREE g 1 (and REFUTED g, outside the side
+-- condition that x19 stays in 63 bits).
+g x = if x > 100 then x else g (x + 4611686018427387903)
+
+main =
+  let _ = print (show (g 50))
+  0

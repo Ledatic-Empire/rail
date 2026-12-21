@@ -1,0 +1,13 @@
+safe_div a b = if b == 0 then error "div by zero" else a / b
+check r = if is_error r then cat ["caught: ", err_msg r] else show r
+main =
+  let _ = print (check (safe_div 4 0))
+  let _ = print (check (safe_div 8 2))
+  let r = safe_div 9 0
+  let _ = print (if is_error r then err_msg r else "no")
+  let s = shell "yes 0123456789 | head -n 400000"
+  let _ = print (show (length s))
+  let _ = print (str_sub s 4399989 10)
+  let k = safe_div 1 0
+  let _ = print (if 1 == 2 then (if is_error k then "x" else "y") else "not looked at")
+  0

@@ -346,7 +346,37 @@ _rail_shell:
     bl _malloc
     str x0, [x29, #40]
     str xzr, [x29, #48]
+    mov x0, #65536
+    str x0, [x29, #64]
 .Lsh_l_read:
+    // the buffer grows (doubles, copied) before a read could pass its end (2026-12-18; it
+    // was 64 KB and the read ran on past it into whatever followed)
+    ldr x1, [x29, #48]
+    add x1, x1, #4096
+    ldr x2, [x29, #64]
+    cmp x1, x2
+    b.lo .Lsh_l_room
+    lsl x0, x2, #1
+    str x0, [x29, #64]
+    bl _malloc
+    cbz x0, .Lsh_l_done
+    str x0, [x29, #72]
+    ldr x1, [x29, #40]
+    ldr x2, [x29, #48]
+    mov x3, #0
+.Lsh_l_grow:
+    cmp x3, x2
+    b.hs .Lsh_l_grown
+    ldrb w4, [x1, x3]
+    strb w4, [x0, x3]
+    add x3, x3, #1
+    b .Lsh_l_grow
+.Lsh_l_grown:
+    ldr x0, [x29, #40]
+    bl _free
+    ldr x0, [x29, #72]
+    str x0, [x29, #40]
+.Lsh_l_room:
     ldr w0, [x29, #24]
     ldr x1, [x29, #40]
     ldr x2, [x29, #48]
@@ -560,7 +590,10 @@ _read:
     svc #0
     ret
 
-// write(fd, buf, count) — syscall 64
+// write(fd, buf, count), syscall 64. `_write.libc` is the name the runtime's fatal paths call
+// (runtime/arm64/gc_4.s), which on macOS the linker binds to libSystem's write whatever the
+// program defines (tools/v5/link_lib.rail, lk_libc_relocs).
+_write.libc:
 _write:
     mov x8, #64               // write
     svc #0
@@ -1081,43 +1114,121 @@ _1e6_f64:
 // ---- Process exit and square root ----
 // _exit: libSystem's on macOS; the collector's out-of-memory path calls it
 // (runtime/arm64/gc_2.s) and every Linux link failed on it until 2026-10-21.
+// `_exit.libc` is the name the runtime's refusals call (runtime/arm64/array.s, effects.s, gc_2.s,
+// gc_4.s; 2026-12-18), so on macOS a program's own `exit` cannot capture them.
+_exit.libc:
 _exit:
     mov x8, #93
     svc #0
     b _exit
 
 // _rail_sig_init: the stack overflow handler (runtime/arm64/effects.s) is Darwin syscalls and
-// a Darwin signal frame. Not ported: on Linux a runaway recursion still dies by SIGSEGV.
+// a Darwin signal frame and is not ported. What is (2026-12-18) is the stack limit every
+// function checks after its prologue: x28 = _rail_stack_top less RLIMIT_STACK's soft limit
+// (prlimit64, syscall 261) plus 1 MB for the argument area and the calls below the last Rail
+// frame. A limit under 2 MB or over 1 GB (RLIM_INFINITY included) leaves x28 at 0, which no
+// frame is below: the check is off and a runaway recursion dies by SIGSEGV, as before.
 _rail_sig_init:
+    sub sp, sp, #16
+    mov x0, #0
+    mov x1, #3
+    mov x2, #0
+    mov x3, sp
+    mov x8, #261
+    svc #0
+    mov x28, #0
+    cbnz x0, 1f
+    ldr x0, [sp]
+    mov x1, #0x200000
+    cmp x0, x1
+    b.lo 1f
+    mov x1, #0x40000000
+    cmp x0, x1
+    b.hi 1f
+    adrp x1, _rail_stack_top
+    ldr x1, [x1, :lo12:_rail_stack_top]
+    sub x1, x1, x0
+    add x28, x1, #0x100, lsl #12
+1:
+    add sp, sp, #16
     ret
 
-// _rail_exit_check: main's epilogue calls it with the exit code in x0. An error raised outside
-// `try` and never inspected (runtime/arm64/effects.s) ends the program with exit 1.
-_rail_exit_check:
-    adrp x1, _rail_err_pending
-    ldr x1, [x1, :lo12:_rail_err_pending]
-    cmp x1, #0
-    b.gt 1f
-    ret
+// _rail_stack_overflow: x0 = the name of the function whose frame fell below x28; the message
+// runtime/arm64/effects.s writes on macOS, then exit 1.
+_rail_stack_overflow:
+    mov x19, x0
+    mov x20, #0
 1:
+    ldrb w9, [x19, x20]
+    cbz w9, 2f
+    add x20, x20, #1
+    b 1b
+2:
+    mov x0, #2
+    adr x1, .Lso_msg_linux
+    mov x2, #24
+    mov x8, #64
+    svc #0
+    mov x0, #2
+    mov x1, x19
+    mov x2, x20
+    mov x8, #64
+    svc #0
+    mov x0, #2
+    adr x1, .Lso_why_linux
+    mov x2, #22
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #93
+    svc #0
+.Lso_msg_linux:
+    .ascii "rail: stack overflow in "
+.Lso_why_linux:
+    .ascii " (recursion too deep)\n"
+    .p2align 2
+
+// _rail_err_report: x0 = a thread's error state (runtime/arm64/effects.s: an `error` raised
+// outside every `try`, or a captured one nobody inspected when main returns); its message (+32)
+// and where it was raised (+24), on stderr; exit 1. The Darwin one is raw Darwin writes,
+// stripped by build_linux.
+_rail_err_report:
+    mov x19, x0
     mov x0, #2
     adrp x1, _rail_err_hdr
     add x1, x1, :lo12:_rail_err_hdr
     mov x2, #23
     bl _write
-    adrp x0, _rail_err_last
-    add x0, x0, :lo12:_rail_err_last
+    add x0, x19, #32
     bl _strlen
     mov x2, x0
     mov x0, #2
-    adrp x1, _rail_err_last
-    add x1, x1, :lo12:_rail_err_last
+    add x1, x19, #32
     bl _write
     mov x0, #2
     adrp x1, _rail_err_nl
     add x1, x1, :lo12:_rail_err_nl
     mov x2, #1
     bl _write
+    ldr x1, [x19, #24]
+    cbz x1, 1f
+    mov x0, #2
+    adrp x1, _rail_err_at
+    add x1, x1, :lo12:_rail_err_at
+    mov x2, #12
+    bl _write
+    ldr x0, [x19, #24]
+    bl _strlen
+    mov x2, x0
+    mov x0, #2
+    ldr x1, [x19, #24]
+    bl _write
+    mov x0, #2
+    adrp x1, _rail_err_nl
+    add x1, x1, :lo12:_rail_err_nl
+    mov x2, #1
+    bl _write
+1:
     mov x0, #1
     b _exit
 
@@ -1136,7 +1247,9 @@ _sqrt:
 // step 8): the beacon replay on a Pi had been digesting 393,216 zero bytes and reporting a
 // mismatch that looked numerical. build_linux strips the macOS pair; these take their place.
 // Same frames, same conversions (fcvt s0, d0 and back), same return values: 3 (true) on
-// success, 1 (false) when the open fails. A single read, as on macOS.
+// success, 1 (false) when the open fails. A single read, as on macOS. A count past the array's
+// length (or negative) ends the program through _rail_arr_oob before the open, as on macOS
+// (2026-12-18, t632); until then the writer read past the array and the reader wrote past it.
 // float_arr_to_f32_file: x0 = path (str), x1 = arr, x2 = n (tagged). Writes n float32 values.
 _rail_float_arr_to_f32_file:
     stp x29, x30, [sp, #-80]!
@@ -1145,6 +1258,11 @@ _rail_float_arr_to_f32_file:
     str x21, [x29, #64]
     str x1, [x29, #16]
     asr x2, x2, #1
+    ldr x3, [x1]                  // the array's length
+    cmp x2, x3
+    b.ls .Llf32w_n_ok
+    b _rail_arr_oob               // a count past it (or negative): refused, as on macOS
+.Llf32w_n_ok:
     str x2, [x29, #24]
     bl _str_unwrap
     mov x1, x0                    // path
@@ -1202,6 +1320,11 @@ _rail_float_arr_from_f32_file:
     str x21, [x29, #64]
     str x1, [x29, #16]
     asr x2, x2, #1
+    ldr x3, [x1]                  // the array's length
+    cmp x2, x3
+    b.ls .Llf32r_n_ok
+    b _rail_arr_oob               // a count past it (or negative): refused, as on macOS
+.Llf32r_n_ok:
     str x2, [x29, #24]
     bl _str_unwrap
     mov x1, x0                    // path
@@ -1638,6 +1761,35 @@ _pthread_create:
 
 _pthread_join:
     mov x0, #-1
+    ret
+
+// _rail_spawn_thread sizes the thread's stack before _pthread_create, which says no.
+_pthread_attr_init:
+_pthread_attr_setstacksize:
+_pthread_attr_destroy:
+    mov x0, #0
+    ret
+
+// _rail_thread_tramp asks for its stack's bounds (runtime/arm64/thread.s); with no thread ever
+// started here, it never runs.
+_pthread_self:
+_pthread_get_stackaddr_np:
+_pthread_get_stacksize_np:
+    mov x0, #0
+    ret
+
+// The per-thread error state (runtime/arm64/effects.s) reads its key only while a spawned
+// thread is live, which never happens here; spawn_thread makes the key before it stops.
+_pthread_key_create:
+    mov x0, #0
+    ret
+
+_pthread_getspecific:
+    mov x0, #0
+    ret
+
+_pthread_setspecific:
+    mov x0, #0
     ret
 
 // Nothing can contend without threads; the mutex calls succeed.

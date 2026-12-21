@@ -1,0 +1,13 @@
+-- x86_float_f32_exact: float32 file transfers of exactly the array's length are accepted (2026-12-18).
+main =
+  let p = "/tmp/rail_x86_f32_exact.f32"
+  let src = float_arr_new 3 0.0
+  let _ = float_arr_set src 0 1.5
+  let _ = float_arr_set src 1 (0.0 -. 3.25)
+  let _ = float_arr_set src 2 0.125
+  let _ = float_arr_to_f32_file p src 3
+  let dst = float_arr_new 3 0.0
+  let _ = float_arr_from_f32_file p dst 3
+  let s = float_arr_get dst 0 +. float_arr_get dst 1 +. float_arr_get dst 2
+  let _ = print (show (to_int (s *. 8.0)))
+  0

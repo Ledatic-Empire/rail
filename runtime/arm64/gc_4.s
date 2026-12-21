@@ -426,7 +426,8 @@ _rail_gc:
     ret
 // No memory for the start map, and a walk that does not end at the heap pointer, are fatal,
 // said out loud. _write and _exit, not a Darwin svc: the Linux build carries this text and links
-// tools/linux_libc.s, which defines both.
+// tools/linux_libc.s, which defines both; spelled `.libc` (2026-12-18, t638) so a program that
+// defines `write` or `exit` does not capture them (tools/v5/link_lib.rail, lk_libc_relocs).
 //@ piece
 .Lgcsm_short:
     adrp x1, _gc_walk_msg@PAGE
@@ -439,7 +440,7 @@ _rail_gc:
     mov x2, #30
 .Lgcsm_die:
     mov x0, #2
-    bl _write
+    bl _write.libc
     mov x0, #1
-    bl _exit
+    bl _exit.libc
 

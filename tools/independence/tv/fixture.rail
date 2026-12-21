@@ -1,0 +1,47 @@
+-- The translation validator's own program: one function per shape it checks.
+-- tools/independence/tv/gate.sh compiles it, validates it, then plants a miscompile in add2.
+
+add2 a b = a + b
+sub3 a b c = a - b - c
+mul2 a b = a * b
+poly x = x * x + 3 * x - 7
+quot a b = a / b
+rem a b = a % b
+neg x = 0 - x
+big x = x + 4611686018427387903
+maxi a b = if a > b then a else b
+clamp n = if n < 0 then 0 else if n > 100 then 100 else n
+is_zero x = x == 0
+both a b = a > 0 && b > 0
+either a b = a < 0 || b < 0
+flip b = not b
+pick b x y = if b then x else y
+classify n = match n
+  | 0 -> 10
+  | 1 -> 20
+  | k if k > 50 -> k
+  | _ -> 0 - n
+twice x = add2 x x
+compose x = poly (clamp x)
+pair a b = (a + 1, b * 2)
+mix a b = bit_xor (bit_and a b) (shl a 3)
+shifts a n = shr a n + shl a n
+lets x =
+  let y = x * 2
+  let z = y - 1
+  y * z
+sum_to n acc = if n == 0 then acc else sum_to (n - 1) (acc + n)
+count_down n = if n <= 0 then 7 else count_down (n - 1)
+gcd a b = if b == 0 then a else gcd b (a % b)
+
+main =
+  let _ = print (show (add2 1 2 + sub3 1 2 3 + mul2 3 4 + poly 3 + quot 7 2 + rem 7 2 + neg 3 + big 1))
+  let _ = print (show (maxi 1 2 + clamp 5 + classify 3 + twice 4 + compose 9 + mix 5 6 + shifts 5 2 + lets 4))
+  let (p, q) = pair 1 2
+  let _ = print (show (p + q + sum_to 10 0 + count_down 5 + gcd 12 18))
+  let _ = print (show (is_zero 0))
+  let _ = print (show (both 1 2))
+  let _ = print (show (either 1 2))
+  let _ = print (show (flip true))
+  let _ = print (show (pick true 1 2))
+  0

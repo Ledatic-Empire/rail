@@ -4,7 +4,622 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Fixed
+- **Translation validation knows the stack limit** (2026-12-18, integration of loud-stack with
+  the validator). Every function now compares its frame with x28, so the validator's model starts
+  x28 at its own stack's limit (`STACK_LIMIT` in `tools/independence/tv/machine.py`, the runtime's
+  16 KB margin) and the symbolic method expects x28 back at that value. Without it each function
+  of the fixture took the overflow path (sampled: 25 disagreements) and the symbolic method proved
+  0 of 25; with it the fixture gives 25 sampled and agree, 22 proved for all inputs, 2 proved if no
+  loop value overflows and 1 not proved, as on origin/master's seed, and `gate.sh` passes.
+- **Stack exhaustion is loud on every stack** (2026-12-18, t610 to t614, 590/590). A recursion
+  too deep for its stack ends with `rail: stack overflow in NAME (recursion too deep)` on stderr,
+  NAME the function whose frame did not fit, and exit 1: on the main stack, in a `spawn_thread`
+  thread, in a `spawn` fiber, and on Linux ARM64. Measured on origin/master's seed: a thread's
+  died as `Illegal instruction: 4` (exit 132), a fiber's as `Bus error: 10` (exit 138), the
+  main stack's said `rail: stack overflow` with no name, and a Linux ARM64 build died by
+  `Segmentation fault` (exit 139 on a Pi Zero 2 W; after, the message and exit 1).
+  - **How.** Every function and every lambda the compiler emits compares its new frame pointer
+    with x28 after its prologue (`cmp x29, x28`, `b.lo`) and below it branches to a stub after its
+    epilogue that hands its name (`<lambda>` for a lambda) to `_rail_stack_overflow`
+    (runtime/arm64/effects.s; tools/linux_libc.s on Linux). x28 is the running stack's limit:
+    `_rail_sig_init` sets it 254 MB below the main stack's top (Linux: `RLIMIT_STACK` less 1 MB,
+    through prlimit64; no limit under 2 MB or over 1 GB), `_rail_thread_tramp` to the thread's
+    base plus 16 KB (libSystem's
+    `pthread_get_stackaddr_np` and `pthread_get_stacksize_np`), `_rail_await` to 64 KB below the
+    fiber's top. A fiber's stack is 80 KB (it was 64), so a Rail frame keeps the 64 KB it had
+    (1,020 levels of `count` passed before and after, 1,030 failed before and after) and 16 KB
+    below it is left for the runtime and libSystem. A thread's stack is 528 KB (it was libSystem's
+    default 512 KB; `pthread_attr_setstacksize` in `_rail_spawn_thread`), so its Rail frames keep
+    the 512 KB they had (`count` 8,350 deep passed and 8,400 failed before and after).
+  - **Linux is held to its words.** No Linux runs on this Mac, so t613 holds the Linux
+    `_rail_sig_init` to its exact instructions (branch targets as offsets, the load of
+    `_rail_stack_top` resolved to that symbol's address) besides the `cmp x29, x28` in `count`:
+    an `add` planted for the `sub` that takes the stack size off its top passed the first version
+    of the test, and on a Pi every Linux program, hello world included, stopped at its first
+    frame. The run itself is on the Pi (the command is in t613's comment).
+    `_rail_stack_overflow` is held the same way, whole: its instructions and its two texts as
+    words. A `mov x0, #0` planted for the exit status 1 passed t613 before (a Linux overflow would
+    have printed the message and exited 0); it fails now, as do a write length of 21 for 22 and
+    one changed byte of the message.
+  - **Lambdas too** (t614). The first version checked only `compile_func`'s functions, so a
+    recursion whose cycle runs only through closures (`g g n` with `g = \h n -> ... k h (n - 1)`)
+    still died as `Bus error: 10` (exit 138) in a fiber and `Illegal instruction: 4` (exit 132) in a
+    thread. The lambda case of `cg` now emits the same check and a stub after its `ret`; such a
+    recursion says `rail: stack overflow in <lambda> (recursion too deep)`, exit 1, in a fiber, a
+    thread and on the main stack.
+  - **Cost**: two instructions on every call that makes a frame. Measured on this Mac with other
+    builders running, `fib 38 0` with `fib n k = if n < 2 then n + k else fib (n - 1) k + fib
+    (n - 2) k` (two parameters, so not memoised), under `/usr/bin/time -l`: 3,996,891,132
+    instructions retired on origin/master's seed, 4,250,155,481 on this branch's (+6.3 %), cycles
+    943,162,144 and 943,647,571 (+0.1 %; +0.6 % to +2.8 % in three more runs of each under the
+    alarm wrapper). Measured on 848a388 (the first version, the same check in every function):
+    100 million non-tail frames +7.2 % instructions, cycles -0.6 %; wall time within the noise
+    (medians of 7: 0.207 s and 0.209 s, 0.992 s and 1.029 s); the self-compile, old seed against
+    new, the same source: 15.83 s and 15.80 s of user time (15.85 s again), peak resident 8.30 GB
+    and 8.49 GB. The suite with its five new tests: 590/590 in 243 s of wall time (98 s user,
+    34 s system; the wall time includes waiting for the build lock). The seed grew from
+    1,569,176 to 1,651,688 bytes (+5.3 %: the stubs and the names; the lambda stubs did not move
+    it past a page).
+  - **What stays.** A runtime function that recurses past the limit (`show` of a list nested a
+    million deep) still meets the guard page: on the main stack it says `rail: stack overflow
+    (recursion too deep)`, on a thread or a fiber it dies by its signal or writes below a
+    fiber's stack. A frame larger than the 16 KB margin could write below a thread's or fiber's
+    stack before the check runs. The x86-64 back end has no check.
+- **The translation validator fails closed where the model cannot follow the code** (2026-12-18,
+  `tools/independence/tv/`, found by review). Once the source had a value, code that made a
+  system call, executed a word the model does not decode, or faulted outside the functions
+  under test moved the function from "sampled and agree" to "not covered" (sampled) or was
+  passed over (the symbolic method's concrete search), and the run passed: `twice`'s tail call
+  planted to reach `main` gave `24 sampled and agree`, `PASS`, rc 0. Each such stop is now a
+  disagreement that names itself ("the code stops where the model cannot follow it (a system
+  call)"), so a limit of the model fails the check instead of shrinking its count; "not
+  covered" is left only for reasons on the source's side. `gate.sh` gains two plants (the tail
+  call sent to `main`, add2's `ret` made `00000000`), each refused by each method alone, and
+  requires the clean fixture's report to show all 25 functions sampled and agreeing.
+  `plant.py` gains `--branch-to TARGET`.
+- **The ARM64 model's differential test repeats from run to run** (2026-12-18,
+  `tools/independence/arm64/`, found by review). Which random states could be compared depended
+  on where the kernel put the harness's buffers, so three quick runs with `--seed 1` gave
+  18,074, 18,075 and 18,066 vectors. `harness.c` now asks for them at fixed addresses (hints,
+  never `MAP_FIXED`) and `difftest.py` and `funcs.py` print where they landed, flagging a run
+  whose addresses were not granted; three runs then printed byte-identical output. The README's
+  quick-form and plant numbers are re-measured on that footing.
+- **The translation validator no longer passes code that never returns or loses callee-saved
+  state** (2026-12-18, `tools/independence/tv/`, found by review). The sampled method skipped,
+  without a word, an input on which the source returned but the code ran past the step limit,
+  so a loop counter planted to count up (the loop never ends) passed every method; it is now a
+  disagreement once the code has had the step limit plus 64 model steps per source step (3.5
+  is the most measured). Skipped inputs (the source has no value for them) are counted and
+  printed, with the fewest runs of any agreeing function. When the symbolic check reaches no
+  proof it now runs 64 concrete inputs before saying "not proved", and a concrete difference
+  (a value, a fault, no return, x19 to x29 or sp not restored) makes the function refuted, so
+  a planted wrong restore of x19 is refused by the symbolic method alone too. A proof the
+  concrete replay contradicts is an internal error that fails the validation (it was "not
+  proved", which passed). `gate.sh` holds all three with three more plants: the never-ending
+  loop and the wrong restore (each refused by each method alone), and a fault planted in a
+  copy of the checker's own semantics (reported as INTERNAL, rc 1).
+### Changed
+- **An error nobody handles stops the program and says where** (2026-12-18, tests t700 to t705,
+  590/590 with the three below). `error "boom"` outside every `try` used to return an error value and the program went
+  on: it printed, wrote files and computed with the value (a loop summed it into `10`, a verifier's
+  rejection printed `accept:`), and only main's return said `rail: unhandled error: boom`, with no
+  place. Now `_rail_raise` stops there: stderr gets `rail: unhandled error: boom` and
+  `  raised at main.rail:3:11` (the file an imported function came from, or the program's own;
+  `err_loc_decls`), exit 1, and nothing after it runs. A value the program inspects keeps its
+  meaning: `let r = E` followed by `is_error r` or `err_msg r`, `is_error E` written directly, and
+  an argument to a parameter the callee inspects are compiled inside a handler of their own
+  (`err_capture`, `try` with `_rail_err_value`), so t90, t308 and the auth verifiers' callers
+  are unchanged; inside a `try` such a binding's own check now sees the error before the `try`
+  does. A captured value nobody inspects still exits 1 at main's return, now with its place.
+  Linux ARM64 prints the same (`tools/linux_libc.s`, `_rail_err_report`); the x86-64 back end has
+  no `try` and keeps every error as a value. Survey of callers: in this tree only
+  `stdlib/https_client.rail` (`hc_read_random`, whose comment already meant to abort) and
+  `tools/test/linux_arm64/try_mutex.rail` (an error left over at the end, exit 1 either way) raise
+  outside `try`; in the estate's other Rail programs nothing does (`rail-plasma` none; `rail-lab`
+  tests `is_error` on `read_file` results, which never are errors, unchanged).
+- **The review of the loud error** (2026-12-18, t702, t708 and t709 extended or added, 590/590).
+  A let-bound value passed to a function that inspects it (`let r = safe_div 4 0` then
+  `check r`), a wrapper that passes its parameter on (`report r = check r`) and a binding
+  forwarded by `let s = q` now count as inspected (`ec_inspects` follows direct calls, and the
+  inspected parameters are computed to a fixpoint); the first cut aborted on each where cd15efd
+  printed `caught: div by zero`. An expression whose calls reach no `error` is no longer wrapped
+  (`er_raisers`, the least fixpoint over the program's functions; a local, a call through an
+  expression and a builtin that calls a closure count as raising), so `down n = ... let r = down
+  (n - 1) ... is_error r ...` runs 2000000 levels again (the first cut: `rail: stack overflow`
+  at 800000). A recursion that can raise and captures at every level still pays a handler frame
+  and a closure call per level: 600000 levels ran and 700000 did not (cd15efd 4000000). t709
+  pins `_rail_try` taking its handler down when the body returns, alone and inside an outer try;
+  with that pop removed the suite had stayed green while a later error re-ran a dead handler.
+- **The second review of the loud error** (2026-12-18, t710 to t713 added, t713 with a case for
+  each finding below, 590/590).
+  - *Each thread has its own handlers* (t710, t711). The handler top was one word for the whole
+    process, and a capture is a `try`, so an ordinary `let r = f x` / `is_error r` in two
+    `spawn_thread` workers at once pushed onto and popped from one chain: 45b0b35 ended with rc 1,
+    132 or 142 where cd15efd printed 2000000. Each thread now has an error state of its own (the
+    handler top, the count of kept errors, where the last was raised and its message;
+    `_rail_tstate` in runtime/arm64/effects.s: the main thread's while no worker is live, else
+    through a pthread key the worker's trampoline sets). A worker's count of kept errors, and its
+    last message, join main's when its closure returns (`_rail_err_merge`), so a value a worker
+    captured and nobody inspected still ends the program with exit 1, named with its own place.
+    With the merge planted out t711 exits 0; on 45b0b35's seed t710 exits 1.
+  - *A builtin that calls a closure counts as raising, pinned* (t712). `let r = map inv [1, 0]`
+    then `is_error r` keeps the error, and so do `filter` and `fold` given a named function. With
+    map, filter and fold taken out of `er_closure_builtins` the suite had stayed green; now t712
+    stops at the `map` line.
+  - *A local named like a function, pinned* (t713). `run safe v = let r = safe v ...` calls the
+    parameter, a closure, even with a top-level `safe` that cannot raise. With `er_head_may`'s
+    locals clause planted out the suite had stayed green (an unknown local falls through to
+    "can raise" anyway; only the shadowing case needs the clause); now t713 stops at that line.
+  - *A value forwarded through an `if` or a `match` is inspected* (t713): `let s = if c then r
+    else 0` then `is_error s` keeps `r` a value (`ec_forwards`); 45b0b35 stopped the program there.
+  - *A raise ends the inspected call* (t713, documented in docs/builtins.md): with `process x =
+    let r = may_fail x` / `let _ = print "cleanup"` / `r`, `process (0 - 1)` prints no `cleanup`,
+    where cd15efd printed it and returned the error value. The capture unwinds to where the value
+    is bound, so what the callee would have done after the raise does not run.
+  - *Not followed, and said so*: an error passed through a closure call (`apply check (safe_div 4
+    0)` with `apply f x = f x`) or kept in a list, a tuple or a closure still stops the program
+    (rc 1; cd15efd printed `caught: div by zero`). docs/builtins.md names both with the fix (a
+    `try` where the value is computed, or a direct call). Next step, if wanted: treat an argument
+    passed alongside a function argument to a higher-order parameter as inspected when every
+    function passed there inspects its parameter.
+  - *A capture allocates one closure, not two*: `err.capture (\_ -> E)` calls `_rail_try` with no
+    handler closure, and `_rail_try` makes the error value itself. 10 million iterations of
+    `let r = half i` / `is_error r` (half can raise, never does): 0.06 s user, against 0.08 to
+    0.09 s on 45b0b35 and 0.03 s on cd15efd, which had no capture. Four workers running 20 million
+    each: 6.4 to 7.4 s, against 1.6 to 1.9 s on cd15efd (every allocation takes the allocator's
+    mutex while a worker is live). Next step: build the capture's closure in the caller's frame,
+    or emit the handler inline, so a capture allocates nothing.
+  - *`er_raisers` is one walk, not a fixpoint of passes*: each function is walked once, noting the
+    functions it calls; the callers of every raiser are then marked through those links. The
+    passes had taken 8 rounds and 544 ms of a 17 s self-compile. Measured 2026-12-18 with
+    `/usr/bin/time`, one run at a time: this seed self-compiles in 16.25 to 16.27 s user against
+    15.53 to 15.59 s for cd15efd's seed on cd15efd's tree (4.3 to 4.8% more); on this same tree
+    cd15efd's seed takes 16.24 to 16.27 s and this one 16.27 to 16.35 s, so what is left is the
+    larger source (compile.rail is 3.3% longer, the binary 3.2%). Peak resident 8.39 GB (cd15efd
+    8.27 GB).
+  - A recursion that can raise and captures at every level: 700000 levels ran and 800000 did not
+    (`rail: stack overflow`; cd15efd ran 4000000).
+- **The third review of the loud error: a site audit** (2026-12-20, t714 to t724 added, t713
+  extended, 590/590). Every site of the change was put behind a switch in a scratch copy, 195
+  of them, and each switched on alone against the loud tests: every one now fails a test. The
+  table, the claims with the test that holds each, the measurements and what stays open are in
+  `docs/LOUD_ERROR_AUDIT.md`.
+  - *A value forwarded through a `match`, pinned* (t714; this blocked the second review). With
+    `| NMatch s arms -> ec_forwards_arms arms x` deleted the suite had stayed green; now it is
+    590/590, exit 1, and t714 stops at its `match forward` line.
+  - *A function of no parameters named alone is a call* (t716). `boom = error "b"`, then `let r
+    = boom` and `is_error r`: the name alone was never wrapped, so the program stopped where
+    cd15efd printed `caught`. `er_var_may` counts such a name as the call it is.
+  - *A name bound again is another name* (t724, t714). `let r = may 0`, `let r = 5`, `is_error
+    r` inspects the second `r`; the first was captured as well, so the program went on past an
+    error nobody looked at and only main's return said so. `ec_inspects` and `ec_forwards` stop
+    at a rebinding (a let, a let of a tuple, a lambda's parameter, a pattern variable). `_` is
+    a binding like any other: `let _ = E` then `is_error _` is the value again, as on cd15efd
+    (two tests for that name had stopped the program there).
+  - *Taken out, because no test could fail on it*: a lambda's body counting as a raise where
+    the lambda is written; `spawn`, `spawn_thread`, `join_thread`, `fiber_init` and
+    `fiber_yield` as closure builtins (none runs a closure in the caller); `p > 0` in
+    `err_loc_app`; a let's own name as a local inside its value; two `".expr"` tests and an
+    empty-list test in the capture pass; the clearing of a new thread record's error state
+    (`_malloc` returns zero pages; said at both ends); the early way out of `_rail_err_merge`.
+  - *Pinned, where a switch had failed nothing*: the place for an `error` written in each form
+    (t720, 12 runs), an inspection, a capture, a raise and a local named like a function in each
+    form (t714 to t717), a capture inside a capture (t718), a raiser's caller's caller and a
+    call cycle (t713), two names in one hash bucket (t718), a worker's error against its
+    spawner's `try`, a capture while a worker is live, main's kept error before a worker's, the
+    255-byte cut, a list, a tuple and a closure not followed (t719), x86-64 unchanged (t721),
+    one closure a capture (t722), `is_error` with two arguments (t723).
+  - *A test program can no longer hold the suite.* A planted compiler sent t307's program into
+    a loop and the suite sat there. `run_test` runs its program under a 60-second alarm,
+    `driver_expect_exit` kills `rail_native run` and the program it started as one process
+    group after 60 seconds, and `driver_loud` gives the compile 20.
+  - *Linux ARM64*: `tools/test/linux_arm64/loud_error.rail` (an inspected error, a kept one with
+    its place, 4.4 MB from one `shell`), and `tools/test/linux_arm64_check.sh` builds each ELF
+    at its own `--out-prefix` path. Five of five pass on a Pi Zero 2 W; three plants in
+    `tools/linux_libc.s` each fail it.
+  - *Costs, measured again* (2026-12-20; the three programs are in the audit note, and the
+    figures of the second review above were for programs not kept). 10 million captures that
+    never raise: 0.06 to 0.08 s user, cd15efd 0.02 to 0.03 s. Four workers, 20 million each:
+    3.4 to 3.7 s, cd15efd 0.06 to 0.07 s (its loop allocates nothing; a capture allocates a
+    closure under the allocator's mutex). A capturing recursion: 700000 levels ran, 800000 did
+    not; cd15efd ran 4000000. Self-compile: 16.07 and 16.21 s user against 15.23 and 15.30 for
+    cd15efd, 5.3% to 6.4% more, all of it the longer tree (cd15efd's seed compiles this tree in
+    16.08 and 16.23 s); a top-level function costs a self-compile about 3.7 ms whatever its
+    size (150 one-line functions cost cd15efd 0.55 s), and the change adds 76.
+  - *Open*, each with its next step in the audit note: the self-compile time, an allocation and
+    a 288-byte frame a capture, x86-64 without `try`, a closure call not followed, the seen
+    mark not atomic, `ec_inspects` asking twice, the Linux check by hand.
+- **The fourth review of the loud error** (2026-12-20, t725 and t726 added, 590/590). A fourth
+  reviewer read the third round with probes of its own and found two defects no test held;
+  both are fixed, and every site of the two fixes was reverted alone in a planted compiler
+  (`docs/LOUD_ERROR_AUDIT.md`, the fourth review: 32 plants, 31 failing a test, one that
+  changes a cost and no answer).
+  - *A local named like a function that inspects is a closure where it is called* (t725). With
+    `check r = if is_error r then ...` defined, `run check v = check (may v)` took its own
+    parameter for that function: `may v` was captured, the closure passed in ignored the
+    error, and the program printed and went on to an exit 1 at main's return, where a
+    parameter of any other name stops at the raise. The same held for a `let`, a let of a
+    tuple, a lambda's parameter and a pattern variable of that name, and for a name bound to
+    the error and handed to such a local (`fwd check r = check r`). The capture pass now
+    carries the locals in scope (`ec_local`), so the head of a call is a function only where
+    no local of its name is in scope, and is the function again where that scope ends.
+    Thirteen programs that each printed `ignored` and `went on` on 1aaf10e6's seed stop at the
+    raise; eight where the scope has ended still capture.
+  - *What the scope costs* (t725c). The first cut of that fix put every local of every
+    function in front of the parameter list and searched it at each call: the suite still
+    passed, and the self-compile went from 16.4 s of user time to 87 (110 s on the clock),
+    found the same day when the integration build took four minutes. Only a local named like
+    a function with an inspected parameter can be mistaken, so the walk now carries a scope
+    only in a function that binds such a name (`ec_scope`), and every other function pays one
+    comparison a binder. Measured 2026-12-20: self-compile 16.40 and 16.53 s user, against
+    16.36 for 1aaf10e6's seed on the same tree; one function of 700 bindings, each a call,
+    compiles in 0.54 s (0.56 s on 1aaf10e6's seed, 101 s on the first cut). t725c compiles two
+    functions of 1000 bindings, one of which binds `check`, under `driver_loud`'s 20-second
+    alarm: 2.40 s (2.38 s on 1aaf10e6's seed), and 39.9 s when every binder is taken for a
+    candidate. One choice is cost only and no test fails without it: asking `ec_cand` before a
+    local is put in scope (10.8 s for that program without it, the answers the same).
+  - *An error one thread kept and another looked at* (t726). A look took the error off the
+    count of the thread that looked, a worker's count reached main only when its closure
+    returned, and main's exit check read its own count and the finished workers' only. So a
+    main that looked at a running worker's error (-1) and kept one of its own nobody looked at
+    (+1) ended with **exit 0** where cd15efd exits 1; with the worker joined the exit code was
+    right and the report named the error main had looked at; and a main whose error a live
+    worker looked at exited 1 where nothing was left. Now the error object names the thread
+    that kept it; a look by that thread takes it off that thread's count, a look by another is
+    counted on the looker's side, so no thread writes a count that is not its own; every
+    spawned thread's record goes on a list at its spawn (`_rail_tlist`), and main's check sums
+    every thread, running or joined. `_rail_err_merge` and its block are gone. The report
+    names the last error kept by a thread that has one of its own it never looked at, main
+    first. On 1aaf10e6's seed t726a exits 0, t726b names the worker's error and t726c exits 1.
+  - *The mark that an error has been looked at had no test* (t726f): with the mark's test or
+    its store taken out, an error looked at twice came off the count twice and hid a later
+    one. Pinned.
+  - *Still so, and said in docs/builtins.md*: the report can name an error the program did
+    look at (a thread's last kept one when an earlier one of its is the one left, or a
+    worker's own when another thread looked at it and a second worker's is the one left); a
+    main that returns while a worker is between keeping an error and looking at it counts it;
+    the mark is not atomic.
+- **The loud error beside the other loud failures** (2026-12-20, integration; 590/590). Its
+  tests are t700 to t726 here (t620 to t646 on its own branch, where t630 to t646 are the
+  bounds and overflow tests' numbers). Three things met:
+  - `build_linux` strips the Darwin `_rail_err_report` and `_rail_stack_overflow` and keeps
+    the runtime's own `_rail_exit_check`, which the Linux file no longer defines (a merge that
+    kept both strip lists dropped it, and every Linux build failed at the link: sixteen
+    tests).
+  - A contract's check is stamped with its file before the capture pass, so both run
+    (`ct_stamp_decls`, then `err_capture_decls`).
+  - t638 (`runtime_exit_not_captured`, a program that defines `exit`) expects the place line
+    the loud error now prints after its message.
+  The independent translator (`tools/independence/ddc/`) keeps the earlier meaning of `error`
+  outside `try`; one suite case differs for it and is listed in `corpus.known`, and stage 2
+  is the seed's bytes as before (the compiler raises no error outside a `try`).
+- **A `try` keeps no memory** (t707). Its 216-byte handler block was malloc'd and `_free` does
+  nothing, so every `try` kept it for the life of the program (a million grew the process to
+  290 MB); the block is in `_rail_try`'s own stack frame now. A capture is a `try`, so this came
+  with the change above.
+
+### Fixed
+- **`.space` in a data section takes its bytes** (t702, found 2026-12-18 in the review). The
+  in-process linker (`tools/v5/link_lib.rail`) read an indented `.space N` as 0 bytes and its
+  emit pass had no case for it, so the 256 bytes of `_rail_err_last` overlapped the data after
+  it. Every kept error message is copied there: one of 250 bytes overwrote the runtime's words
+  and the program died with SIGSEGV (rc 139 on cd15efd and on the first cut of this change),
+  and a short one replaced the start of `rail: stack overflow`. Both passes now count and emit
+  N zero bytes.
+- **`shell` output past 64 KB** (t706). `_rail_shell` read into a 64 KB buffer and went on past
+  its end: 4.4 MB of output died with SIGSEGV (rc 139, 3 of 3 runs on cd15efd). The buffer
+  doubles before a read could pass its end (macOS and `tools/linux_libc.s`). Found while checking the change above on Linux ARM64.
+- **A self-loop parameter captured by a lambda is tagged** (t708). A function whose tail calls
+  to itself are a loop keeps int parameters untagged in registers; `push_captured` copied them
+  raw, so `loop i n acc = ... loop (i + 1) n (acc + apply (\_ -> dbl i))` summed 40 for 90.
+  Every binding err_capture wraps in such a loop is a lambda that captures, so the two had to
+  land together.
+
 ### Added
+- **Per-compile translation validation** (2026-12-18, `tools/independence/tv/`). For one
+  compiled program, each function whose meaning an independent semantics of a Rail subset
+  gives (`railsem.py`, written from the language reference, NUMERICS.md and builtins.md: ints,
+  bools, tuples of them) has its machine code checked against its source on the ARM64 model:
+  sampled (edge values and the function's own literals first, 64 inputs by default) and
+  symbolically for all inputs (`symb.py`: the code and the source over the same terms, every
+  path, a loop from a tail call by induction; a difference is reported only with a concrete
+  input that shows it). On the self-compile: 114 of 2,175 functions in the subset, all 114
+  agree on the samples, 111 proved for all inputs (24 of them with parameters, the instruction
+  encoders among them). The README states what is validated, sampled, proved and trusted, with
+  the suite's counts. `gate.sh` (run by CI) validates its fixture and refuses two planted
+  miscompiles (an add made a sub, a guard constant off by one), each with each method alone.
+  It found one miscompile, Rail's, fixed the same day (the self-loop entry below; with the fix
+  the fixture's symbolic count is 24 proved, 0 proved if no overflow): a loop made from a tail call kept in 64 bits a
+  value NUMERICS.md sentence 1 wraps to 63 (`known/loop_wrap.rail`: `g 50` prints
+  -4611686018427387855, the source means 4611686018427387903); the function `h` of the
+  suite's t282 program shows it too (`h -1 -1`).
+- **An executable model of the ARM64 Rail emits** (2026-12-18, `tools/independence/arm64/`).
+  A decoder and executor in Python for the 118 instruction forms Rail's compiler, runtime,
+  stdlib and linked kernels put in a binary, written from the Arm Architecture Reference
+  Manual's pseudocode (floating point on exact rationals, rounded once), never from
+  `tools/v5/`. `gate.sh` holds it to Rail's binaries and to the CPU: over the self-compile and
+  488 corpus programs (3,958,004 instruction words, 74,354 distinct) every word decodes, Rail's
+  word equals clang's for the same `.s` and the model's reading equals objdump's (0
+  disagreements); every distinct word from 3 stratified random states plus 300 mutants of each
+  form run alike on the model and on an M4 Pro core, register for register, flag for flag and
+  byte for byte, and so do the self-compile's 350 functions that run alone (counts in its
+  README, which states the claim and its limits: tested, not proved). Four planted defects
+  (`--plant adds-carry`, `asr-as-lsr`, `fadd-rz`, `ldp-swap`) each fail the gate. CI runs a
+  quick form of it after the seed format gate. `INVENTORY.md` lists the forms with counts.
+- **Diverse double-compiling of the seed** (2026-12-18, `docs/INDEPENDENCE.md` Phase 3c).
+  `tools/independence/ddc/` translates Rail to C in Python (`rail2c.py`, its own parser
+  `railparse.py`) and runs it on a C runtime with its own conservative collector (`rt.c`), all
+  written from the documents and black-box runs, none from `tools/compile.rail`. clang builds
+  `tools/compile.rail` that way in about 5 s; the result compiles `tools/compile.rail` in 15 s
+  (peak 517 MB) to the committed seed, sha256 `0552127b...`, byte for byte, and that binary
+  compiles it again to the same bytes (`ddc_gate.sh --stage3`). The gate fails on a seed with one
+  instruction changed, a runtime wrong for one shift amount, and a source with one string
+  changed. CI runs the gate (since the third review, as the test job's first step). `corpus.py` runs the suite's literal
+  `run_test` programs through the translator (265 of 293 agree; the rest use `#grad`, the
+  authenticated types or the suite driver's own files).
+  Progress and the next steps: `docs/research/ddc-progress.md`.
+  After review the same day: every byte the compiler writes passes through `xxd -r -p` (in the
+  seed's own builds too), so stage 2's hex is decoded by the gate's own `bin/xxd` (Python), which
+  logs that it did; a trojaned system `xxd` paired with the seed it would have made passed the
+  first gate and fails this one. The gate first runs the numerics contract
+  (`tools/verify/numerics_probe.rail` against its `.expected`) through the translator and the
+  seed (`corpus.py --probes --seed`): a `%` that floors negative operands passed the
+  self-compile comparison and fails the probe. The trusted base is named in full (`sh`, `mktemp`,
+  `chmod`, `mv`, `rm`, `wc`, `tr`, `test`, none of which writes the output's bytes) and the
+  memory figures are the measured ones (stage 2 peaks near 517 MB; the collector's floor is
+  256 MB).
+  After the second review: that trusted base was understated. `mv -f` renames the output into
+  place, so it decides the output's bytes without writing them: a trojaned system `mv` that
+  renamed a same-size trojan over stage 2 passed the gate with that trojan as `--seed`. Stage 2
+  (and stage 3) now run with `PATH` holding only `tools/independence/ddc/bin/` (`xxd`, `mktemp`,
+  `chmod`, `mv`, `rm`, `wc`, `tr` in Python, links to one `ddc_tool`, each refusing any form the
+  compiler does not use) and a link to `python3`; `verdict.py` requires that the stage 2 binary's
+  size and sha256 be those `bin/xxd` logged decoding, that no traced command name a system program
+  by path, and makes the comparison with the seed itself. What stays trusted: `python3`, `clang`,
+  libc, `/bin/sh` with its builtins, the kernel (and, the third review found, what ran before the
+  gate). The translator's defects off the self-compile path
+  reach a gate too: `corpus.known` lists the 28 cases known not to agree, `corpus.py` exits 0 only
+  when the disagreeing cases are exactly those (a new one, or a listed one that now agrees, is
+  rc 1; a case name the suite uses twice is numbered, `fact#2`), and the gate's first step is now
+  the whole corpus (about a minute) rather than the probe alone: a `str_replace` that replaces only
+  the first occurrence and a `&&` that evaluates its right side each passed the self-compile
+  comparison and fail it.
+  After the third review: the gate ran the seed it judges before judging it (the corpus step ran
+  the probe through the seed), so a seed could rewrite `verdict.py` first; a 408-byte script that
+  did so and then ran `rail_native` was passed. Now nothing before the verdict runs the seed: the
+  corpus goes through the translator alone, and the probes go through the seed only once stage 2
+  has equalled it. CI runs the gate as the test job's first step, before anything the seed built
+  can touch the checkout, and the Trust sections name what that leaves trusted: what ran on the
+  machine before the gate. `ddc_selftest.py` (CI, examples job) attacks each check of the gate,
+  `verdict.py`, `corpus.py` and `bin/ddc_tool` on small trees in about 20 s and fails if one is
+  undone; `--reuse` is gone, a probe must agree whatever `corpus.known` says, and
+  `DDC_CORPUS_ALARM` sets the corpus's per-program alarm (60 s). The site audit, each changed site
+  and claim with the test that holds it and the planted reverts that showed it, is in
+  `docs/research/ddc-progress.md`: 48 sites reverted one at a time each failed their named
+  selftest check, 8 plants in the translator, runtime and corpus (X1 to X8) and plant N failed
+  the real gate (plant N passed the gate at a0c1498).
+  After the third round resumed (2026-12-19): the stack `rt.c` gives a translated program had no
+  guard below it, so a recursion past its end wrote on into whatever was mapped there (96 MB of
+  frames on an 8 MB stack ran to the end and printed their answer); the megabyte below the stack
+  now faults. `ddc_selftest.py` gained the checks three sites lacked: that guard and
+  `DDC_STACK_MB`, stage 3's `PATH` (the claim above was held for stage 2 only), and the gate's
+  refusal of an option it does not know. `DDC_CORPUS_ALARM` above 120 was cut short by a fixed
+  outer limit, which now follows it. The Trust sections name `/usr/bin/env`, which starts each
+  `bin/` command, and say what the check on traced commands cannot see (a program named through a
+  variable, by a relative path or under another root). The audit was planted again in three
+  batches (18 reverts, each named check failed), plant N again on the real gate (rc 1, the seed
+  never run; rc 0 at a0c1498) and plant B (stage 2 `3325896a...`, rc 1); the record, and a
+  `sandbox-exec` profile under which stage 2 still writes the seed, are in
+  `docs/research/ddc-progress.md`. The Trust section also says what the order does not cover: the
+  gate runs the seed only after the verdict, but nothing checks that a program built from the
+  source before then (a suite case, the compiler during `self`) does not run it; none does today.
+- **Integer overflow traps, opt-in** (2026-12-18, tests t640 to t648). `rail_native
+  --trap-overflow <command> ...` (the first word), or `trap-overflow = true` under `[build]` in
+  `./rail.toml`, compiles every int `+`, `-`, `*`, `/` (only -2^62 / -1 overflows), `to_int`,
+  `float_to_int` and `parse_int` with a check; a result that leaves the 63-bit int ends the program
+  with `rail: integer overflow in <function>: the result of <op> does not fit in a 63-bit int` on
+  stderr and exit 1. The check rides on the tag work: `adds`/`subs` on the tagged words and `b.vs`,
+  `smulh` against the low half's sign for `*`, `adds` doubling a quotient or a conversion, the same
+  on the self-loops' raw registers. Each function gets one stub per operation it checks, after its
+  `ret`. The constant folder no longer folds an operation whose result does not fit (it wrapped
+  inside the compiler, where no trap could see it). ARM64 codegen, run on macOS; the Linux ARM64
+  target links the same stubs (t645 finds the message in its ELF) but has not been run on a Linux
+  host; the x86-64 backend refuses the setting. Off by default, and off no check is emitted
+  (t645). Default-mode code changes in two places: a constant operation whose result does not fit
+  is computed at run time instead of folded (the same wrapped value; t645 holds it), and an
+  early-return literal outside 0..32767 loads through `emit_load_tagged_reg` (t648). The 22
+  programs compared, the 18 examples and `gen_status`, `tour_check`, `neon_enc` and the REPL,
+  compile with the seed to the assembly text origin/master's seed (cd15efd) gives them
+  (re-measured 2026-12-18, round 3). The in-process assembler encodes `adds` and `b.vs` (held to
+  clang in `tools/verify/neon_enc.cases`).
+  - **The self-loop `*` high-half check has its own case** (t642, after the verifier planted its
+    removal and the suite stayed 590/590): a product of exactly 2^64, by a literal and by a
+    register, wraps to 0, which the doubling check passes; only `smulh` stops it.
+  - **The self-loop `/` checks have their own cases** (t642, after the verifier removed the
+    check after each self-loop `sdiv` and the suite stayed 590/590): -2^62 / -1 register by
+    register (`dl`), by a literal -1 loaded into x12 (`dn`) and inside a Horner operand (`dh`,
+    `self_sub`, `a / b - 1`, where 2^62 - 1 fits again) each trap; with the three checks
+    removed, each prints a wrapped value and exits 0. The fourth site, `self_sub`'s register by
+    a literal, no longer emits a check: its divisor is a literal in 0..65535, which cannot
+    overflow.
+  - **Every self-loop `+`, `-` and `*` check has its own case** (t642 `sA` to `sQ`, round 3,
+    after the verifier removed thirteen self-loop `+`/`-` checks and the suite stayed 590/590):
+    register minus register, a register plus or minus a literal inside and past 12 bits, a literal
+    plus or minus a register, a literal times a register, the Horner combine, and `self_sub`'s
+    `+`, `-` and `*` of two registers and of a register and a literal. The round also holds what
+    no test held: the folder's `-`, `*` and `/` refusals and its exactness at the ends of the
+    range (t643), stubs per operation rather than per check, the message on stderr alone, the
+    Linux ELF (t645), two label-free functions getting stubs of their own (t644), a rail.toml
+    that names the setting outside `[build]` (t646), and the compiler's own literal arithmetic,
+    cut out of `tools/compile.rail` and run trapping at both ends of the range (t648). `ovf_runs`
+    now runs every case of a test and prints each one that fails. Per-site plants then found
+    `self_sub`'s register `+`, `-` and `*` of two registers still unheld: the first `sK`, `sL`
+    and `sP` had four parameters, and a function of four keeps them tagged (`use_regs`), so the
+    tagged checks caught them; they are three-parameter loops now, each failing only when its own
+    site is removed (each removed alone on 2026-12-19: its program prints a wrapped value, the
+    other two still trap). `--help` naming the flag is held too (t646). With the verifier's
+    thirteen, `self_sub`'s `*` and the `--help` line reverted together the suite is 590/590, rc 1
+    (t642 with 14 programs wrapping, t646). The site and claim audit, with every plant's result,
+    the day each was measured and what is still open, is `docs/OVERFLOW_AUDIT.md`.
+  - **Cost, measured on the Mini with other builders running** (`/usr/bin/time -l`, the default
+    suite 200.4 s and 503.7 G instructions, the default self-compile 16.77 s and 249.52 G): the
+    suite with its in-process programs compiled trapping 207.9 s and 514.5 G (+2.1 %
+    instructions); a compiler built with the flag compiles itself in 16.78 s and 249.57 G
+    (+0.02 %, inside the 0.08 G two default runs differed by) to the seed's bytes, and runs the
+    whole suite, every compile in it, in 202.3 s and 510.9 G (+1.4 %); building that compiler costs
+    252.2 G (+1.1 %). Benchmarks (median of 5): a self-loop `(acc * 31 + i) % 1000000007` over 3e8
+    steps +17.1 % instructions, wall 3.09 s against 3.29 s; `fib 40` with two parameters (no memo)
+    +6.3 %, 0.667 s against 0.674 s; a sieve to 2e6, 20 rounds, +1.9 %, 0.994 s against 1.044 s.
+    The wall times are not slower: the checked forms shorten the dependency chain (`adds` replaces
+    `add` then `sub`).
+  - **What runs clean under it**: the Keccak and ML-DSA known-answer tests (verify and sign) and
+    every example print what they print without it; under `--trap-overflow test` 512 of 514 pass,
+    the two that fail are t262 and `int_wraps_at_63_bits`, which pin the wrap on purpose.
+    `tools/verify/numerics_probe.rail` stops at its wrap probe, as sentence 1 of
+    `docs/NUMERICS.md` says it would. `tools/compile.rail` relied on overflow in three places
+    (Fixed, below); with them fixed the trapping compiler passes 514 of 514.
+- **Compilers that never vanish: the toolchain store** (2026-12-18; item 1 of
+  the research note `docs/research/2026-12-18-toward-the-blessing.md`, which is on the local
+  branch `research/toward-the-blessing` (cacb32d) and not in this tree). A `[toolchain]` pin named a compiler by
+  sha256 while the binary lived wherever a clone held it; on 2026-12-17 a clone moved to master
+  and every build pinned to its old compiler was refused with nothing to restore it from. Now
+  every compiler a pin names is kept at `~/.rail/toolchains/<sha256>/rail_native` (the root is
+  `$RAIL_TOOLCHAINS` when set), with the files a compiler reads beside itself (`stdlib/`, and
+  `tools/`'s `linux_libc.s`, `linux_data.s`, `linux_system.s`, `x86_rt.s`) and a `MANIFEST` of
+  their sha256. `pin` deposits the running compiler first and pins nothing when it cannot. A
+  compile, `run`, `asm`, `x86`, `linux`, `deploy` or `self` under a pin that names another
+  compiler runs the stored one (its hash checked just before, its argv[0] the stored path so it
+  reads the stdlib stored beside it, stdin, stdout and stderr this process's, one line on stderr
+  naming it): the binary, the assembly, the words and the exit status are those running it
+  directly gives. A pinned compiler the store does not have is refused naming its whole hash,
+  the store path and how to restore it; an entry that does not hash to its name is never run, a
+  `[toolchain]` value that is not 64 lowercase hex characters names no path, and the process a
+  route execs never routes again (`RAIL_PIN_ROUTED` holds that process's own pid, so a program a
+  routed `run` starts, and a pinned build that program starts, route as anywhere else; the
+  review found the first mark, `1`, inherited by them, so such a nested build was refused). The
+  running compiler is compared with the store entry by `cmp` and hashed only by the pin check, as
+  before the store: a pinned compile of a 3-line program measured 0.52 s (0.85 s when the route
+  hashed it a second time, 0.48 s on the old seed). `rail_native toolchain list | add PATH | verify`;
+  the store is append-only (`add` never replaces an entry). `tools/release/publish_seed.rail`
+  writes the seed as the release asset `rail_native-<sha256>` with its `.support.tar` and sums
+  and prints the `gh` commands; only `--publish` runs them (not run against GitHub yet; t605
+  runs it against a stand-in `gh` first on PATH: the second review found that a failed binary
+  or tar upload followed by a good `.sha256` one said `published` and exited 0, since a for
+  loop's status is its last command's; every upload now counts, and a failed one is named). The
+  macOS build calls libc's `system(3)` through a `foreign` declaration; the Linux build links
+  the new `tools/linux_system.s` only into a program that calls `_system` and does not define
+  it, so no other Linux program changes (a `print 42` program's ELF measured byte-identical to
+  the old seed's, and a `foreign system` program's too). The second review found the first
+  rule linked it beside a program's own function named `system`, and `linux` and `deploy`
+  refused that program ("symbol `_system' is already defined") where the old seed built it:
+  t607 builds one for Linux. The Linux `_system` has been linked but never run on a Linux host.
+  `pin` into a store this user cannot write exits 1 and writes no `rail.toml` (t600 since the
+  second review, whose planted pin that went on past the refusal had passed the whole suite).
+  Tests t600 to t608 (590/590): t600 to t606 each fail on the old seed, and t607 on this
+  branch's seed before the fix (01d54dd), where its user `system` program was refused. The research note's gate, t601: a
+  project pinned to a clone's compiler, that binary deleted, built by another compiler, writes
+  the pinned binary byte for byte. t606 (added after review: dropping the shell quoting of a
+  routed command's words passed the whole suite) holds a routed `run`'s arguments (a space, a
+  quote, a `$`, an empty one, `"` with `;`), stdin, exit status and nested pinned build, and a
+  routed `--out-prefix` path with a space, to what the pinned compiler run directly gives.
+  The third review planted `tools/linux_system.s` into every Linux program that does not define
+  `_system` and the suite passed: t607 now builds a third program, `print 42`, which must get no
+  `_system` (and, where aarch64-elf-binutils is installed, `aarch64-elf-nm` must list the user's
+  own `t _system`, the routine's `T _system` and nothing for `print 42`; that ELF re-measured
+  byte-identical to the one master's seed builds). It also found SHIMS.md's Linux row stale
+  (`linux_system.s` said 1,809 bytes, measured 1,914): the table was re-measured whole (three of
+  its five rows had drifted since 2026-10-21) and `tools/verify/tour_check.rail` now re-measures
+  every row and the headline as their sum. A site audit then named, for every hunk this branch
+  changed in `tools/` and every claim it makes, the test that fails when the site is reverted or
+  the claim made false; where none did, a case was added (t600: the `tools/` files stored, the
+  `~/.rail/toolchains` default, a relative `$RAIL_TOOLCHAINS`, no store at all; t601: the pinned
+  compiler itself never routes, and only the store's stdlib is left for the routed build; t602:
+  no store to look in; t603: a value that is not a hash says nothing of the store; t604: names
+  in the store that are no hash, an empty file, an entry without stdlib or MANIFEST, a copy that
+  fails, no store, `--help`; t605: a dry run with a stand-in `gh` first on PATH calls it never,
+  an asset already there is not uploaded again, a missing release is made, the repository-root
+  refusal; t608, new: which commands route, `wait_exit`, `x86` and `linux` routed with their
+  `tools/` files from the store, `version` not routed). The audit's table is
+  `docs/handoff/2026-12-18-pin-store-site-audit.md`: 42 reverts (the final review found three no
+  test held: the stored compiler's execute bit, the support tar's four `tools/` files and
+  `--tag`; t605 now runs the restored compiler, compares the four files and passes `--tag`, and
+  with the three planted the suite is 590/590), the first 39 planted again on 2026-12-19
+  in a scratch tree (six suite runs of 504 to 507 of 514, and one build that is refused), each
+  read from its own field of a failing test, and the claims no test holds listed there (the
+  Linux `_system` never run on Linux; a foreign function passed as a value, `ap system "exit 3"`,
+  is refused at link on macOS and Linux alike, which is not this branch's to fix). That second
+  run found SHIMS.md saying "eleven files only tests and verifiers read" where it named twelve:
+  it now says how many files its recount command lists and how many no row counts (45, 13), and
+  tour_check measures both in a git checkout.
+- **Contracts: `requires` and `ensures` clauses in a function's head, checked at run time**
+  (2026-12-18, `docs/CONTRACTS.md`, tests t650 to t664). `safe_div a b requires b != 0 = a / b`;
+  an `ensures` clause sees the value returned as `result`. A clause that does not hold prints
+  `file:line: contract violated: requires b != 0 in safe_div` on stderr and exits 1 (arm64 and
+  x86-64; the x86 case `x86_contract_violated` runs in CI). `requires` is checked at entry and on
+  each turn of a self tail loop; `ensures` before the function returns to its caller, and a self
+  tail loop with an `ensures` clause stays a loop (thirty million turns in constant stack, t653).
+  The type gate refuses a clause that is not a bool, an int included. A program with no contract
+  compiles to the same assembly as before (the self-compile and 101 programs compared with the
+  master seed's assembly). `requires` and `ensures` are reserved in a definition's head.
+  t661 makes two clauses of one kind fail at once, so checking either list out of the written
+  order fails the suite (found by the verifier: with one failing clause a reversed order passed).
+  t653 holds the loop with the self tail call in an `if` branch, a `match` arm, a `let` body and a
+  tuple `let` body, thirty million turns each (found by the verifier: with only the `if` case, a
+  compiler that skipped match arms overflowed the stack and still passed the suite).
+  Round 3 (found by the verifier: with the `requires` checks moved from `f.contract` into the
+  wrapper, only a loop's first turn was checked and the suite still passed 590/590): t654 has a
+  case with `requires` and `ensures` together whose third turn breaks `requires`. With it, each
+  site the branch changed and each claim it makes has a case that fails without it (the audit:
+  `docs/CONTRACTS.md`, Audit): a function passed as a value (t650, t652), `ensures` against the
+  caller's arguments and on each return of a self call not in tail position (t652), the words as
+  ordinary names and a `let` in a clause (t651), the rename skipped where a `let`, tuple `let`,
+  pattern or parameter binds the name (t651) or the call has too few arguments (t658), a clause
+  that does not parse (t659), the failing clause's line, a gap and a hex literal in the message
+  (t662), `rail types` listing `f.contract` (t656), and the x86-64 message's file (t663). Two
+  sites no program could reach are gone: a zero-parameter self reference in `ct_tr` and the
+  contract split in `pprog_pin`'s keyword branch, which never parses a function. Planting found
+  one more: `ct_head`'s step through a bracketed head was held by nothing (with it removed the
+  suite passed 590/590); t653 now loops thirty million times through `(cnt (n - 1)) (acc + 1)`.
+  And one more: the `requires` order inside `f.contract` (a function with an `ensures` clause too)
+  could be reversed with t661 still passing, since its two-`requires` case had no `ensures`;
+  t661 now has that case as well.
+  Round 3, resumed 2026-12-19: seven claims and sites the audit had no case for each have one,
+  inside the same fourteen tests: the message is on stderr and not on stdout (t650, the binary
+  run with each stream thrown away in turn), a clause that goes on over an indented line (t651),
+  `ensures` checked once for a tail loop, not on its turns (t652), the self tail call in an
+  `if`'s then branch (t653), an error about the function naming its head's line for `f`,
+  `f.contract` and a requires-only function (t658), an error inside a clause's expression placed
+  where it is (t659), and an `ensures` clause written before a `requires` clause (t661); `rail
+  types` shows a requires-only function as one function (t656). The audit was then run whole on
+  that seed (`docs/CONTRACTS.md`, Audit): 64 reverts in one build, each switched on alone
+  against the fourteen contract tests with every one of their 46 sub-cases run. Each of the 64
+  fails the suite, seven of them only through a case added that day, and the verifier's own
+  plant built alone gives 590/590. The assembly of 101 contract-free programs was compared with
+  master's seed again: 96 the same bytes, 5 refused by both with the same message.
+  Final verification, 2026-12-20, found three wrong programs, each fixed with a case (the table
+  is in `docs/CONTRACTS.md`, Final verification): a library with a contract imported under two
+  spellings of its path, or twice through a diamond, was refused as defined twice (the check's
+  file is no longer part of a declaration's key; t657); a self tail call in the body of a lambda
+  applied where it is written was not renamed, so that loop overflowed the stack and checked
+  `ensures` on later turns (t653, t652); and a `requires` clause that held changed what a
+  closure-returning function returned (next entry). Two conditions no case held have one each
+  (t651): a parameter named `result` beside `requires` only, and the clause words inside square
+  brackets. 590/590.
+
+- **The independent translator checks contracts too** (2026-12-20, `tools/independence/ddc/`).
+  When contracts joined the other work the diverse double-compile gate stopped at its corpus:
+  the Python translator refused all 18 contract programs of the suite (`a parameter is a name`).
+  `railparse.py` now reads `requires` and `ensures` clauses and writes the checks out in its own
+  code (its own slicing of a clause, its own walk of the tail positions for the rename), and
+  `rt.c` has `bi_contract_fail`. Measured: the corpus is 295 of 323, the same 28 known
+  disagreements, none new; three violating programs (an `ensures`, a `requires` with a quoted
+  string, a `requires` broken on a loop's later turn beside an `ensures`) give the same stdout,
+  the same stderr line and exit 1 from the translator's binary and from the seed's; with the
+  rename planted out of the translator the corpus exits 1 on the two checked-once cases. The
+  gate then passes whole: stage 2 is the seed, byte for byte (`804d3f09...`). Two suite drivers
+  were called with `_` as their argument, which the translator refuses to read as a value; they
+  are called with `0`. The translator does not lex a hex literal (README, Not covered).
 - **The release record's gaps are measured and signed as errata** (2026-11-23, decision: errata,
   history untouched). `tools/attest/measure_errata.sh` measures five gap classes (unsigned
   indexes with their sha256, indexes naming a commit on no public branch, pre-rewrite names whose
@@ -455,6 +1070,117 @@ All notable changes to Rail are documented here.
     hangs the parser; the x86 path refuses the compiler's own source.
 
 ### Fixed
+- **Bounds checks reach every target** (2026-12-18). Tests t630 to t638, 590/590. Arrays and
+  float arrays were already checked on ARM64 macOS (2026-11-18) and x86-64 (2026-11-19); three
+  holes were left. `float_arr_from_f32_file` took any count on every target, so a count past the
+  array stored doubles past it (measured on master cd15efd: reading 6 values into a one-element
+  array set the next array's length to -4603804719079489536, and the program went on); it is
+  refused before the open now (`runtime/arm64/float.s`, `tools/linux_libc.s`, `tools/x86_rt.s`).
+  `float_arr_to_f32_file` took any count on Linux ARM64 and x86-64 (macOS refused since
+  2026-11-19); refused now. A negative count is refused by both transfers on every target, since
+  the compare is unsigned; t635 and t636 run it on ARM64 macOS (a second review planted a signed
+  `b.le` in the reader and the suite stayed green while a count of -1 died by signal, rc 139, no
+  message). On Linux ARM64 a refused index ended through a Darwin svc
+  (`_rail_arr_oob`, `runtime/arm64/array.s`): Linux reads the syscall number from x8, which held
+  whatever the program left there, so the message was lost; the write is now a raw syscall that
+  loads both numbers (x8 for Linux, x16 for Darwin). A first version called `bl _write` and
+  `bl _exit`, and review found that a program defining `write` is emitted as `_write` and took the
+  refusal over (stderr empty); a program defining `exit` already did on master (the refusal
+  returned into its data and died by signal, rc 139). A second version made the exit a raw syscall
+  too, and the second review found that it dropped what a foreign call had left in stdio's buffer
+  (`foreign puts`, then an index past the end, stdout to a pipe: master printed the line, that
+  version nothing). The exit is libc's again, called as `_exit.libc`: the in-process linker binds a
+  `bl _name.libc` to libSystem's `_name` whatever the program defines (`lk_libc_relocs` in
+  `tools/v5/link_lib.rail`; no name a program writes has a '.'), and `tools/linux_libc.s` defines
+  `_exit.libc` and `_write.libc` beside `_exit` and `_write`. The runtime's other fatal paths take
+  the same names: the unhandled-error exit (`effects.s`) and the collector's out-of-memory and
+  walk exits (`gc_2.s`, `gc_4.s`). Measured on the seed before this: a program that defines `exit`
+  and leaves an error uninspected spun at full CPU and never exited; now it says `rail: unhandled
+  error: boom` and exits 1. t634 holds both names, t637 the flush, t638 the names and the error
+  path. Every refusal prints `rail: array index out of bounds` (or `rail: arr_new: negative
+  length`) on stderr and exits 1. New: a CI job, `bounds-linux-arm64`, runs six cases built by
+  `rail_native linux` on an ubuntu-24.04-arm runner (`tools/verify/linux_arm64_bounds.sh`), and
+  three x86-64 known cases, `x86_float_f32_count` (a count past the array, exit 1),
+  `x86_float_f32_exact` (a count of exactly the length, accepted and round-tripped) and
+  `x86_float_f32_negative` (a count of -1, exit 1), each also a Linux case. t633 holds the x86
+  check to the exact pair of instructions: the compare with the length word (`cmp rsi, [rdi+8]`
+  for an int index, `cmp rsi, [rdi]` for a float index, `cmp rdx, [rsi]` for a count) right before
+  the jump, `jae` for an index and `ja` for a count. Review planted `jae` in both transfers, which
+  refused every full-length one, and then `[rsi+8]` in place of `[rsi]`; the suite stayed green
+  for each until t633 took it. None of the x86 or Linux cases has executed yet: CI runs them
+  after a push (no Linux or x86-64 host here). Cost of the float index check, measured: a dot product over two
+  4,000,000-element float arrays, 25 passes (400 million `float_arr_get`/`float_arr_set` calls),
+  ran 1.03 to 1.05 s of user time checked and 1.05 to 1.07 s with the check removed (7 runs each,
+  M4 Pro); no cost shows above the noise. Still unchecked: `byte_at` and `byte_set`. Still
+  capturable: the runtime's other libc calls, `_fmod`, `_getenv`, `_memcpy`, `_snprintf` and the
+  `_pthread_` ones, are bare names, so a program that defines `getenv` (say) takes the runtime's
+  call; the next step is the same `.libc` spelling, with a test per name. A Linux build still
+  cannot define `write` or `exit` at all (the assembler says `_exit` is already defined).
+- **A self-loop keeps its registers in 63 bits** (2026-12-18, the translation validator's
+  `loop_wrap`). Tests t680 to t690 and four lines of t261, 590/590. docs/NUMERICS.md sentence 1
+  says `+`, `-` and `*` wrap modulo 2^63; a tail call of a function to itself is a loop over
+  untagged registers, and the loop moved each computed argument into its register as a 64-bit
+  word, so the next test read a value the source had already wrapped. Measured on master
+  `cd15efd`: `g x = if x > 100 then x else g (x + 4611686018427387903)` printed
+  -4611686018427387855 for `g 50`; the source's x is 50 + (2^62 - 1), which wraps to -2^62 + 49,
+  then 48, and so on two steps at a time until x = 0 steps to 2^62 - 1 = 4611686018427387903
+  (51 additions), which is what it prints now. Every register an argument computes now enters
+  through `sbfx xD, xS, #0, #63` in place of the `mov` (`self_wrap`, `self_put` in
+  `tools/compile.rail`): the in-place decrement path's other arguments (x20; x20 and x21) and the
+  decrement itself, the general path (x19; x19 and x20; x19, x20 and x21), the fallback with two
+  or three arguments, and the bottom test's other arguments (x20; x20 and x21). Not wrapped: a
+  bare register, which is in range (it moves with `mov`, or with nothing when it is its own
+  slot, so a count-up loop lost its no-op `mov x20, x20`); the bottom test's `subs`, which takes
+  at most 4095 from a positive register; a one-argument fallback, whose argument was popped and
+  untagged (t689 holds all three shapes and names the piece it misses). The tests: one per arithmetic form (t680 to t687: add, sub and mul with a register or
+  literal on either side, sdiv, the decrement, the nested Horner form, the bottom test, the
+  fallback); one case per register each path writes (t688, from the third adversarial round:
+  with the in-place decrement's x20 and x21 and the bottom test's lone x20 put back to `mov`, the
+  suite had stayed 590/590); the loop bodies CLAUDE.md quotes (t689); the Linux ARM64 build
+  (t690: `linux` compiles the same `compile_program` output and GNU `as` gives
+  `sbfx x19, x8, #0, #63` our word, 0x9340f913; built, never run on a Linux host). Each of t680
+  to t690 fails on master's seed. x86-64 is not claimed: its self tail call is a `jmp` with
+  tagged arguments, and a literal of 2^61 or more is tagged wrong there (open). The in-process
+  assembler takes `sbfx` (x form; sp, a field past bit 63, an empty or negative field and a
+  missing or fifth operand are refused as the system assembler refuses them; the w form and
+  `x31`, which Apple's assembler takes as register 31, are refused too), held to the system
+  assembler in `tools/test/asm_ranges/forms.txt` (21 rows; every test in `asm_enc_sbfx` has a row that only
+  it refuses: `#4, #0` for the width, `#-4611686018427387904, #8` for the lsb, whose bits the
+  encoder's shifts drop whole, a fifth operand for the count, and `#2305843009213693952,
+  #2305843009213693953`, whose sum wraps negative in 63 bits and was taken as `#0, #1` until
+  2026-12-19: the width is now held against 64 - lsb). docs/NUMERICS.md sentence 3 now says what
+  `-2^62 / -1` gives (-2^62), and t261 holds it folded and not. Cost,
+  measured 2026-12-18 on the M4 Pro (min of 5 runs, 2e9 iterations, load average about 6, master
+  `cd15efd` then this branch): the bottom-test `sum` keeps 6 instructions but its `add` chain
+  goes from one cycle to two (0.51 s to 1.01 s); `n == 0` gains the decrement's `sbfx` (6 to 7
+  instructions, 0.76 s to 1.01 s); a count-up loop goes from 8 instructions to 7 but its chain
+  is the same (0.68 s to 1.02 s). The self-compile was unchanged within noise when measured on
+  e47d247 (user 15.59 and 15.61 s before, 15.69 and 15.64 s after). Open: getting the speed back
+  (skip the `sbfx` for a register used only by `+`, `-`, `*` and the tagged return, or keep loop
+  registers shifted left by one) needs the integrator's decision. Re-measured 2026-12-19 (min
+  of 5, load about 4): 0.49 s to 0.99 s, 0.70 s to 1.00 s, 0.53 s to 1.00 s. The site audit
+  (`docs/handoff/2026-12-19-loop-wrap-site-audit.md`): each of the 18 register writes, the
+  four shapes left unwrapped, the property the removed write orders rested on, every test of
+  the assembler's `sbfx` and each field of its encoding was reverted alone in a planted
+  compiler, and each has a test or a `forms.txt` row that fails; the count literal and the
+  Linux build were planted too. It kept the assembler's `lsb < 0` (a lsb of -2^62 encoded as 0
+  without it) and added the rows and the t689 piece nothing held before. Open, with next steps
+  there: the speed, a run on a Linux host, the x86-64 literal, and a register spelled `x` with
+  no number, which the assembler reads as x0 (every instruction, before this branch).
+- **Overflow the compiler relied on, found by building it with `--trap-overflow`** (2026-12-18).
+  A literal at or past 2^61 in an early return was tagged in the compiler's own 63-bit int and
+  wrapped: `f n = if n < 2 then 3000000000000000000 else n` gave -1611686018427387904 for `f 1`,
+  and `if n < 3000000000000000000` was false for 5 (t648; `er_emit_tagged` now loads through
+  `emit_load_tagged_reg`). `str_to_int` read -2^62 as 2^62 and came back only because the
+  negation wrapped too; it now accumulates a negative literal downward. `emit_load_int_reg` and
+  `emit_load_tagged_reg` computed -n - 1 through 2^62 for n = -2^62; they compute -(n + 1).
+  `direct_cmp_operand` asks the literal's range before tagging it. The compiler built trapping
+  stopped at the first two in the suite (`str_to_int_acc` at t262, then `emit_load_tagged_reg`).
+- **A closure that captures a parameter kept in a register holds the right number** (2026-12-20,
+  t664). `f x = if x > 0 then (\y -> x + y) else (\y -> y)`: the function keeps `x` in a
+  register as the bare number, and the closure took it bare where the lambda reads it tagged, so
+  `(f 5)` applied to 2 gave 4. On master `cd15efd` and earlier; ARM64 only (x86-64 keeps the
+  register tagged). Found through contracts: `requires` wraps a body in exactly that `if`.
 - **A closure that only a fiber holds lives until `fiber_await` runs it** (2026-12-17). Test
   t522 (t494 when it merged), 477/477. `spawn` keeps the closure in a fiber record (`runtime/arm64/fiber.s`) whose
   first word was a state, 0, so the collector took the record for a raw block and never traced

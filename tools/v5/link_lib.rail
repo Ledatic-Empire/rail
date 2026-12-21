@@ -41,7 +41,7 @@ lk_data_dir_size off line =
   else if (asm_cprefix cs ".byte") == 1 then lk_byte_count line
   else if (asm_cprefix cs ".asciz") == 1 then (asm_asciz_len line) + 1
   else if (asm_cprefix cs ".ascii") == 1 then asm_asciz_len line
-  else if (asm_cprefix cs ".space") == 1 then asm_p2align_n line
+  else if (asm_cprefix cs ".space") == 1 then asm_p2align_n (asm_ltrim line)
   else if (asm_cprefix cs ".short") == 1 then 2
   else if (asm_cprefix cs ".p2align") == 1 then (asm_align_up off (asm_p2align_n line)) - off
   else 0                            -- .global / blank / comment / unknown -> 0 bytes
@@ -211,7 +211,8 @@ lk_dup_syms syms textlabels idx acc =
     let _ = arr_set idx b (cons (n, o) bucket)
     lk_dup_syms (tail syms) textlabels idx (if twice then cons n acc else acc)
 -- Each name defined twice, reported once, the likely way out first; returns how many. A compiled
--- Rail function owns three labels (_f, .Lfn_f_start, .Lfn_f_end): when one of them is defined
+-- Rail function owns five labels (_f, .Lfn_f_start, .Lfn_f_end, and since 2026-12-18 its stack
+-- overflow stub's .Lfn_f_so and .Lfn_f_sn): when one of them is defined
 -- twice the program (or an import) defines f and so does the runtime or a module the compiler
 -- adds (decimal64 for parse_float), which the duplicate-definition check does not see. A function
 -- whose name has a '.' is one the compiler makes up (no name a program writes has one, since
@@ -237,6 +238,7 @@ lk_fn_of n textlabels =
   let k = length n
   if k > 11 && str_sub n 0 5 == ".Lfn_" && str_sub n (k - 6) 6 == "_start" then str_sub n 5 (k - 11)
   else if k > 9 && str_sub n 0 5 == ".Lfn_" && str_sub n (k - 4) 4 == "_end" then str_sub n 5 (k - 9)
+  else if k > 8 && str_sub n 0 5 == ".Lfn_" && (str_sub n (k - 3) 3 == "_so" || str_sub n (k - 3) 3 == "_sn") then str_sub n 5 (k - 8)
   else if k > 1 && str_sub n 0 1 == "_" && asm_lookup (cat [".Lfn_", str_sub n 1 (k - 1), "_start"]) textlabels >= 0 then str_sub n 1 (k - 1)
   else ""
 lk_in x xs = if xs == [] then false else if head xs == x then true else lk_in x (tail xs)
@@ -500,6 +502,11 @@ lk_demit_dir line off databuf datasyms textlabels lay rebs =
   else if (asm_cprefix cs ".asciz") == 1 then lk_daz line off databuf rebs 1
   else if (asm_cprefix cs ".ascii") == 1 then lk_daz line off databuf rebs 0
   else if (asm_cprefix cs ".short") == 1 then lk_ds line off databuf datasyms textlabels lay rebs
+  -- `.space N`: N zero bytes (databuf starts zeroed). Until 2026-12-18 this pass had no case for
+  -- it and the size pass above read the indented line as 0 bytes, so the 256 bytes of
+  -- `_rail_err_last` (runtime/arm64/effects.s) overlapped the data after it: a captured error
+  -- message of 250 bytes overwrote the runtime's words and the program died with SIGSEGV
+  else if (asm_cprefix cs ".space") == 1 then (off + asm_p2align_n (asm_ltrim line), rebs)
   else if (asm_cprefix cs ".p2align") == 1 then (asm_align_up off (asm_p2align_n line), rebs)
   else (off, rebs)
 
@@ -544,6 +551,22 @@ lk_dedup_syms recs seen =
     if (lk_mem sym seen) == 1 then lk_dedup_syms (tail recs) seen
     else lk_dedup_syms (tail recs) (cons sym seen)
 lk_mem x xs = if xs == [] then 0 else if (head xs) == x then 1 else lk_mem x (tail xs)
+-- `bl _name.libc` is libSystem's `_name` whatever the program defines (2026-12-18). A Rail function
+-- `exit` is emitted as `_exit`, so a runtime `bl _exit` reached the program's own function: the
+-- runtime's fatal paths (runtime/arm64/array.s, effects.s, gc_2.s, gc_4.s) call `_exit.libc` and
+-- `_write.libc` (t637, t638). No name a program writes has a '.'. Where the program does not define
+-- `_name` the call is to the plain import `_name` (one GOT slot with a foreign `exit`); where it does,
+-- the import keeps the suffix and binds as `_name` (lk_bind_name), its only import of that name.
+lk_libc_sfx = ".libc"
+lk_is_libc s = length s > 5 && str_sub s (length s - 5) 5 == lk_libc_sfx
+lk_bind_name s = if lk_is_libc s then str_sub s 0 (length s - 5) else s
+lk_libc_relocs recs textlabels acc =
+  if recs == [] then reverse acc
+  else
+    let (off, sym) = head recs
+    let base = lk_bind_name sym
+    let r = if lk_is_libc sym && asm_lookup base textlabels < 0 then (off, base) else (off, sym)
+    lk_libc_relocs (tail recs) textlabels (cons r acc)
 
 -- ULEB128
 lk_uleb buf off v =
@@ -614,7 +637,7 @@ lk_emit_bind buf off imports =
   let ord0 = lk_dylib_ord (head imports)
   let o1 = lk_put_u8 buf off (16 + ord0)   -- 0x10 SET_DYLIB_ORDINAL_IMM | ord
   let o2 = lk_put_u8 buf o1 64
-  let o3 = lk_put_cstr buf o2 (head imports)
+  let o3 = lk_put_cstr buf o2 (lk_bind_name (head imports))
   let o4 = lk_put_u8 buf o3 81
   let o5 = lk_put_u8 buf o4 114
   let o6 = lk_uleb buf o5 0
@@ -629,7 +652,7 @@ lk_bind_rest buf off prev_ord imports =
     let ord = lk_dylib_ord (head imports)
     let oa = if ord == prev_ord then off else lk_put_u8 buf off (16 + ord)
     let ob = lk_put_u8 buf oa 64
-    let oc = lk_put_cstr buf ob (head imports)
+    let oc = lk_put_cstr buf ob (lk_bind_name (head imports))
     let od = lk_put_u8 buf oc 144
     lk_bind_rest buf od ord (tail imports)
 -- count DO_BIND (0x90) opcodes in [off,end) — validation.
@@ -688,14 +711,14 @@ lk_le_layout le_foff rebase_sz bind_sz n_imp str_sz =
 -- strtab: 0x20,0x00, "__mh_execute_header\0", "_main\0", then each import "\0".
 -- returns the strx offsets list [mh_strx, main_strx, imp0_strx, imp1_strx, ...].
 lk_str_size imports = 2 + 20 + 6 + (lk_imp_namebytes imports)
-lk_imp_namebytes imports = if imports == [] then 0 else (length (chars (head imports))) + 1 + (lk_imp_namebytes (tail imports))
+lk_imp_namebytes imports = if imports == [] then 0 else (length (chars (lk_bind_name (head imports)))) + 1 + (lk_imp_namebytes (tail imports))
 lk_emit_strtab buf off imports =
   let o1 = mw_u8 buf off 32
   let o2 = mw_u8 buf o1 0
   let o3 = mw_cstr buf o2 "__mh_execute_header"
   let o4 = mw_cstr buf o3 "_main"
   lk_emit_names buf o4 imports
-lk_emit_names buf off imports = if imports == [] then off else lk_emit_names buf (mw_cstr buf off (head imports)) (tail imports)
+lk_emit_names buf off imports = if imports == [] then off else lk_emit_names buf (mw_cstr buf off (lk_bind_name (head imports))) (tail imports)
 
 -- nlist_64 (16B)
 lk_nlist buf off strx ntype nsect ndesc nval =
@@ -711,7 +734,7 @@ lk_emit_syms buf off imports main_vaddr =
   lk_emit_undef buf o2 28 imports
 lk_emit_undef buf off strx imports =
   if imports == [] then off
-  else lk_emit_undef buf (lk_nlist buf off strx 1 0 256 0) (strx + (length (chars (head imports))) + 1) (tail imports)
+  else lk_emit_undef buf (lk_nlist buf off strx 1 0 256 0) (strx + (length (chars (lk_bind_name (head imports)))) + 1) (tail imports)
 -- indirect symtab: 2N u32, [stub half: 2..2+N-1][got half: 2..2+N-1]
 lk_emit_indirect buf off n_imp =
   let o = lk_emit_iota buf off 2 n_imp
@@ -898,7 +921,7 @@ lk_link_file_via hex_path src_path out_path =
   -- under-sized the GOT for any other import count (e.g. the inlined compiler's
   -- 9 imports), so __mod_init (+ its rebase) overlapped GOT slot 8 -> a bind and
   -- a rebase collided on one slot, corrupting it (garbage argv at runtime).
-  let relocs = asm_relocs_r records textlabels
+  let relocs = lk_libc_relocs (asm_relocs_r records textlabels) textlabels []
   let imports = lk_dedup_syms relocs []
   -- An identifier the compiler could not resolve is emitted as a call to
   -- `_RAIL_UNDEFINED_IDENT.<name>` (after a `; ERROR undefined: <name>` comment).

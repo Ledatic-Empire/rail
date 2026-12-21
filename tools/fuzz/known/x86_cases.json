@@ -68,5 +68,25 @@
   "semantics",
   "4028000000000000\n401e000000000000\n401e000000000000",
   "x86 backend: three arguments that are not statically float reach a foreign float fn whole. The arm64 backend destroyed the third while converting the first (fma 3 3 3 was 10, fixed 2026-12-05, t363); the x86 backend converts each argument in its own register (x86_float_args) and never had the defect. This case holds it to that on an x86-64 host."
+ ],
+ "x86_float_f32_count": [
+  "fixed",
+  "exit 1: before",
+  "x86 backend: float_arr_from_f32_file and float_arr_to_f32_file took any count, so a count past the array read or wrote past it (on arm64 the writer has refused since 2026-11-19, the reader since 2026-12-18). Written 2026-12-18 (tools/x86_rt.s, the two transfers compare the count with the length before the open) on a Mac that cannot run x86-64: the emitted check is t633, its first execution is CI's numerics-x86 job"
+ ],
+ "x86_float_f32_exact": [
+  "fixed",
+  "-13",
+  "x86 backend: the boundary of x86_float_f32_count. A float32 transfer of exactly the array's length (t104 f32_io_roundtrip, ported) is accepted and round-trips: the check is `ja`, count > length, and an off-by-one `jae` refused every full-length transfer while the suite stayed green (found by the verifier, 2026-12-18). t633 now holds the instruction; this case executes the boundary on an x86-64 host"
+ ],
+ "x86_float_f32_negative": [
+  "fixed",
+  "exit 1: before",
+  "x86 backend: a negative count for float_arr_from_f32_file is refused before the open. The compare is unsigned (`cmp rdx, [rsi]` then `ja`), so -1 is past any length; a signed compare would let it through. Written 2026-12-18 on a Mac that cannot run x86-64: the instruction pair is t633, the arm64 behavior t635 and t636, its first execution CI's numerics-x86 job"
+ ],
+ "x86_contract_violated": [
+  "fixed",
+  "exit 1: 4500001500000\n2",
+  "x86 backend: contracts (requires and ensures, 2026-12-18, docs/CONTRACTS.md): a clause that does not hold writes file:line: contract violated: ... to stderr after flushing stdout and exits 1, as on arm64 (t650 to t663). Written on a Mac that cannot run x86-64: assembled here with x86_64-elf-as, first executed by CI's numerics-x86 job"
  ]
 }

@@ -424,6 +424,8 @@ asm_encode_insn mnemonic ops_str cur_off labels =
   else if mnemonic == "fcvtas" then enc_fcvtas (asm_reg_num (head ops)) (asm_dreg_num (head (tail ops)))
   else if mnemonic == "fmov" then asm_enc_fmov ops
   else if mnemonic == "subs" then asm_enc_subs ops
+  else if mnemonic == "adds" then asm_enc_adds ops
+  else if mnemonic == "b.vs" then asm_enc_bcond ops cur_off labels enc_bvs_byte_off
   else if mnemonic == "tbnz" then asm_enc_tb ops cur_off labels enc_tbnz
   else if mnemonic == "tbz"  then asm_enc_tb ops cur_off labels enc_tbz
   else if mnemonic == "adrp" then enc_adrp (asm_reg_num (head ops)) 0   -- @PAGE -> reloc; base
@@ -449,6 +451,7 @@ asm_encode_insn mnemonic ops_str cur_off labels =
   else if mnemonic == "trn2" then asm_enc_3vreg ops enc_trn2_2d
   else if mnemonic == "umov" then (if asm_lane_idx (head (tail ops)) < 0 || asm_lane_idx (head (tail ops)) > 1 then 0 - 1 else enc_umov_x_d (asm_reg_num (head ops)) (asm_vreg_num (head (tail ops))) (asm_lane_idx (head (tail ops))))
   else if mnemonic == "sxtw" then enc_sxtw (asm_reg_num (head ops)) (asm_reg_num (head (tail ops)))
+  else if mnemonic == "sbfx" then asm_enc_sbfx ops
   else 0 - 1                                -- unknown mnemonic
 
 -- Range rules (worklist E4, 2026-11-19). Until this date most encoders below masked or dropped
@@ -480,6 +483,24 @@ asm_wide_ok ops =
 asm_enc_wide ops which =
   if (asm_wide_ok ops) == false then 0 - 1
   else asm_w32_if ops (if which == 0 then asm_enc_movz ops else if which == 1 then asm_enc_movk ops else asm_enc_movn ops)
+
+-- sbfx xD, xN, #lsb, #width: the x form only (a w form, sp or x31 is refused), four operands;
+-- 0 <= lsb, 1 <= width, lsb + width <= 64, as the system assembler takes them. Each test below
+-- has a row in tools/test/asm_ranges/forms.txt that only it refuses: a fifth operand (a missing
+-- one reads as a width of 0), a width of 0 after a lsb of 4 (after a lsb of 0 the word is
+-- negative and refused anyway), a lsb of -2^62, which the shifts in enc_sbfx drop whole (a lsb
+-- of -1 gives a negative word, refused anyway), a lsb of 64 with a width of 1, and a lsb of 2^61
+-- with a width of 2^61 + 1, whose sum wraps negative in 63 bits: the width is held against
+-- 64 - lsb, never the sum against 64.
+asm_x_gpr s = s == "xzr" || ((head (chars s)) == "x" && (asm_reg_num s) <= 30)
+asm_enc_sbfx ops =
+  if length ops != 4 then 0 - 1
+  else if (asm_x_gpr (head ops)) == false || (asm_x_gpr (head (tail ops))) == false then 0 - 1
+  else
+    let lsb = asm_imm (head (tail (tail ops)))
+    let width = asm_imm (head (tail (tail (tail ops))))
+    if lsb < 0 || lsb > 63 || width < 1 || width > 64 - lsb then 0 - 1
+    else enc_sbfx (asm_reg_num (head ops)) (asm_reg_num (head (tail ops))) lsb width
 
 -- lsl/lsr/asr xD, xN, (xM | #imm): kind 0 lsl, 1 lsr, 2 asr. The w immediate forms are their own
 -- UBFM/SBFM words (N = 0, imms = 31), not the x word with sf cleared.
@@ -564,6 +585,12 @@ asm_enc_sub_plain ops =
 -- `subs x2, x2, #4, lsl #12`; held to clang in tools/verify/neon_enc.cases).
 asm_enc_subs ops =
   let w = asm_enc_sub ops
+  if w < 0 then w else w + 536870912
+
+-- adds: every form `add` takes, the add word with the flag bit (29) set (2026-12-18, with b.vs,
+-- the branch on its overflow flag, for --trap-overflow; held to clang in tools/verify/neon_enc.cases)
+asm_enc_adds ops =
+  let w = asm_enc_add ops
   if w < 0 then w else w + 536870912
 
 -- tbnz/tbz xR, #bit, LABEL
