@@ -141,7 +141,7 @@ Public docs: **https://ledatic.org/rail/docs/**: md→html build + deploy recipe
 Rail is the compiler + stdlib. A few things that used to live here moved out on 2026-04-20:
 
 - **Training infrastructure** → [`Ledatic-Empire/rail-training`](https://github.com/Ledatic-Empire/rail-training) (private). Flywheel orchestrator, dataset pipeline, model cards, small corpora. Weights kept on disk, not in git. Depends on `rail_native` + stdlib from this repo.
-- **Website source** → [`Ledatic-Empire/ledatic-site`](https://github.com/Ledatic-Empire/ledatic-site) (public). Hand-rolled HTML/CSS/JS/GLSL for ledatic.org, plus the Cloudflare Worker. The Rail-written generators (`daily_deploy`, `gen_site`, `gen_feed`, `gen_llms`, `cf_deploy`) live there too since 2026-10-21, under `railgen/`, run with cwd `~/projects/rail-https`.
+- **Website source** → [`Ledatic-Empire/ledatic-site`](https://github.com/Ledatic-Empire/ledatic-site) (private since 2026-12-23). Hand-rolled HTML/CSS/JS/GLSL for ledatic.org, plus the Cloudflare Worker. The Rail-written generators (`daily_deploy`, `gen_site`, `gen_feed`, `gen_llms`, `cf_deploy`) live there too since 2026-10-21, under `railgen/`, run with cwd `~/projects/rail-https`.
 - **UAV / AIGP** → [`Ledatic-Empire/zemog`](https://github.com/Ledatic-Empire/zemog) (private). Nested at `tools/uav/` in the working tree (gitignored).
 
 ## What left, and where it went
