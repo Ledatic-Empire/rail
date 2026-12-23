@@ -4,6 +4,12 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Public keys
+
+- **`tools/attest/keys/` holds the public keys ledatic.org pins** (2026-12-23): the site deploy key, the witness's Ed25519
+  key and its ML-DSA-87 key, with their fingerprints. The site's own repository is private since today, so the copy a
+  visitor compares against lives here.
+
 ### Fixed
 - **Translation validation knows the stack limit** (2026-12-18, integration of loud-stack with
   the validator). Every function now compares its frame with x28, so the validator's model starts
