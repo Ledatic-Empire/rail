@@ -23,7 +23,6 @@
 
 import "stdlib/sha256.rail"
 
-cat parts = join "" parts
 trim s = head (split "\n" s)
 q s = cat ["'", str_replace "'" "'\\''" s, "'"]
 

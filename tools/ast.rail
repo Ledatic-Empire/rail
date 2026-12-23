@@ -38,8 +38,8 @@ type Guard = | NoGuard | Guard Node
 -- a type, a foreign declaration and a `#grad` mark carry the file an import brought them from
 -- ("" for the program's own), as an imported function's body carries NSrc; the duplicate check
 -- names it. Two exist only between the parser and the resolver (mod_resolve, which consumes
--- them): DImport is an import line (the file it read, then the file the line is in, "" for the
--- program's own), and DCopy a declaration the merge met again from another file, the same text
+-- them): DImport is an import line (the file it read, the file the line is in, "" for the
+-- program's own, then what the line puts before each name: "M_" for `as M`, "" without), and DCopy a declaration the merge met again from another file, the same text
 -- under the same name (import_merge).
 type Decl =
   | DFn str [str] Node
@@ -48,7 +48,7 @@ type Decl =
   | DLink str str
   | DGradMark str str
   | DErr str str
-  | DImport str str
+  | DImport str str str
   | DCopy Decl
 
 -- a constructor: name, index in its type, arity, auth mask, each field's declared type
@@ -286,7 +286,7 @@ at_src_decl path d = match d
   | DType n vs f -> if f == "" then DType n vs path else d
   | DForeign n a r f -> if f == "" then DForeign n a r path else d
   | DGradMark g f -> if f == "" then DGradMark g path else d
-  | DImport p f -> if f == "" then DImport p path else d
+  | DImport p f q -> if f == "" then DImport p path q else d
   | DCopy x -> DCopy (at_src_decl path x)
   | _ -> d
 at_src_node path b = match b

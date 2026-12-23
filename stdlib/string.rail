@@ -35,8 +35,7 @@ pad_left s width =
   if diff <= 0 then s
   else append (repeat_str " " diff) s
 
--- Concatenate list of strings (used everywhere, defined here so all programs get it)
-cat parts = join "" parts
+-- `cat` is a builtin: a definition of it is refused (2026-12-18), the old `cat parts = join "" parts` included
 
 -- Join list with separator (alias for builtin join)
 intercalate sep xs = join sep xs

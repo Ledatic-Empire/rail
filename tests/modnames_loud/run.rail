@@ -1,0 +1,28 @@
+-- The module-names LOUD catalogue (docs/research/2026-12-18-module-names-loud.md).
+-- Each directory cNN_* holds main.rail (and the files it imports) and `expect`: line 1 is
+-- `refuse` (the build must stop with an error) or `print`, line 2 the text the program must
+-- print. A case that holds says HOLDS; one that does not says XFAIL with what happened.
+-- Expected-fail today: not wired into `./rail_native test`. Run from the repository root:
+--   ./rail_native run tests/modnames_loud/run.rail
+
+dir = "tests/modnames_loud"
+
+run_case name =
+  let ex = split "\n" (read_file (cat [dir, "/", name, "/expect"]))
+  let kind = head ex
+  let want = head (tail ex)
+  let out = shell (cat ["cd ", dir, "/", name, " && perl -e 'alarm 10; exec @ARGV' -- ../../../rail_native run main.rail 2>&1 < /dev/null; echo \"rc=$?;\""])
+  let refused = str_contains "rc=1;" out
+  let printed = str_contains (cat ["\n", want, "\nrc=0;"]) out
+  let ok = if kind == "refuse" then refused else printed
+  let _ = print (cat [if ok then "HOLDS " else "XFAIL ", name, " (wants ", kind, " ", want, ")"])
+  if ok then 1 else 0
+
+count_all names = if length names == 0 then 0 else run_case (head names) + count_all (tail names)
+
+main =
+  let names = filter (\s -> length s > 0) (split "\n" (shell (cat ["ls ", dir, " | grep '^c[0-9]'"])))
+  let n = length names
+  let held = count_all names
+  let _ = print (cat [show held, " of ", show n, " cases hold the loud rule; ", show (n - held), " expected-fail"])
+  0

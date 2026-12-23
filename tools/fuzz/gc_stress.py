@@ -97,6 +97,8 @@ def tree_programs():
         path = REPO / f
         if not path.is_file():
             continue  # deleted or renamed in the working tree, still in the index
+        if f.startswith('tests/modnames_loud/'):
+            continue  # the module-names catalogue: each case builds from its own directory, and most are refused on purpose; run.rail runs them
         src = path.read_text(errors='replace')
         if re.search(r'^main\b', src, re.MULTILINE) and safe(path, set()):
             progs.append((f, None))

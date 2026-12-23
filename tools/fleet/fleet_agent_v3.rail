@@ -10,7 +10,6 @@ import "stdlib/socket.rail"
 
 foreign time t
 
-cat parts = join "" parts
 trim s = head (split "\n" s)
 q = "\""
 now _ = time 0

@@ -1,0 +1,4 @@
+range a b = a + b
+main =
+  let _ = print (show (range 1 2))
+  0

@@ -1,0 +1,5 @@
+import "stdlib/sha256.rail"
+hex_digit c = 7
+main =
+  let _ = print (sha256_hex "abc")
+  0

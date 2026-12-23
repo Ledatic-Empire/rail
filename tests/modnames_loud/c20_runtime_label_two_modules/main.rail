@@ -1,0 +1,5 @@
+import "lib.rail"
+str_unwrap x = x * 100
+main =
+  let _ = print (cat [show (pub 5), " ", show (str_unwrap 5)])
+  0

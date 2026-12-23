@@ -1,0 +1,6 @@
+helper x = x * 100
+apply helper = helper 1
+inc x = x + 1
+main =
+  let _ = print (show (apply inc))
+  0

@@ -1,0 +1,2 @@
+import "main.rail"
+fa x = x

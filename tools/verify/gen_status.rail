@@ -8,11 +8,9 @@
 --
 -- Run from the repo root:  ./rail_native run tools/verify/gen_status.rail
 
--- `cat` is defined locally; `trim` (a phantom builtin: declared, not code-generated, so a
+-- `cat` is the builtin; `trim` (a phantom builtin: declared, not code-generated, so a
 -- program must define it) comes from tools/verify/lib.rail.
 import "tools/verify/lib.rail"
-
-cat parts = join "" parts
 
 -- Append one chunk to the output file (bump-allocator-safe: never builds the
 -- whole document in memory, the pattern the old site generator used).

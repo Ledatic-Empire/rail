@@ -1,0 +1,4 @@
+getenv x = 0
+main =
+  let _ = print "hi"
+  0

@@ -187,7 +187,7 @@ int or a float; `is_float_var` is the rule for a name (a local marker wins; a to
 float constant counts only when the name is not local). `get_opc_inline` chooses the
 instruction for an operator, with the guard an untyped operand needs.
 
-Defined here: `cat`, `efind`, `afind`, `edit_dist`, `find_closest_name`, `nd_fvs`, `emit_load_int_reg`, `emit_load_tagged_reg`, `emit_load_float_bits`, `op_is_dotted`, `op_base`, `is_int`, `is_float`, `is_float_var`, `get_opc_inline`.
+Defined here: `efind`, `afind`, `edit_dist`, `find_closest_name`, `nd_fvs`, `emit_load_int_reg`, `emit_load_tagged_reg`, `emit_load_float_bits`, `op_is_dotted`, `op_base`, `is_int`, `is_float`, `is_float_var`, `get_opc_inline`.
 
 ## 4. Expression codegen: builtins, nodes, match arms
 

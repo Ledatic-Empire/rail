@@ -21,7 +21,6 @@
 
 import "tools/verify/lib.rail"
 
-cat parts = join "" parts
 ltrim s = if length s == 0 then s else if str_sub s 0 1 == " " then ltrim (str_sub s 1 (length s - 1)) else s
 last_of xs = if tail xs == [] then head xs else last_of (tail xs)
 

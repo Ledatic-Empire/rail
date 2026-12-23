@@ -5042,10 +5042,6 @@ import "stdlib/<name>.rail"
 ### `pad_left s width`
 
 
-### `cat parts`
-
-> Concatenate list of strings (used everywhere, defined here so all programs get it)
-
 ### `intercalate sep xs`
 
 > Join list with separator (alias for builtin join)

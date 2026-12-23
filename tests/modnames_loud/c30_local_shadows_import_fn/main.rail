@@ -1,0 +1,5 @@
+import "lib.rail"
+main =
+  let helper = \x -> x * 100
+  let _ = print (show (helper 5))
+  0

@@ -1,0 +1,2 @@
+type T = | Tb v
+mb x = Tb x

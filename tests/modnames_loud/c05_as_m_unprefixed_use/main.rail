@@ -1,0 +1,4 @@
+import "lib.rail" as M
+main =
+  let _ = print (show (pub 5))
+  0
