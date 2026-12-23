@@ -1,0 +1,2 @@
+helper x = x + 1
+pub x = helper x

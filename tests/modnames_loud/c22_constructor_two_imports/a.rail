@@ -1,0 +1,2 @@
+type A = | Box v
+ma x = Box x

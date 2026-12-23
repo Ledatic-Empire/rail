@@ -1,6 +1,5 @@
 -- fleet_controller.rail — Fleet controller server on :9100
 
-cat parts = join "" parts
 trim s = head (split "\n" s)
 
 http_ok body = cat ["HTTP/1.1 200 OK\nContent-Type: text/html\nConnection: close\n\n", body]

@@ -2,7 +2,6 @@
 -- Run once: ./rail_native run tools/fleet/fleet_dash_gen.rail
 -- Output: /tmp/fleet_dash.html
 
-cat parts = join "" parts
 trim s = head (split "\n" s)
 
 w path s =

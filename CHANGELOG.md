@@ -11,6 +11,81 @@ All notable changes to Rail are documented here.
   visitor compares against lives here.
 
 ### Fixed
+- A local called by the name of a function its own file can see (the file's own, or one a file it
+  imports directly defines) is refused at the call (t528, `hm_local_calls_top`, `mod_vis`;
+  LOUD step 4b, `docs/research/2026-12-18-module-names-loud.md` c11, c30). The local answered,
+  while the call read as one of the function. A local of that name used as a value still runs,
+  and a library's own parameter is judged by what its file sees, not by the program's names
+  (`mapi`'s `f` in a program that defines `f`). t497, t514 and t480 lost the rows that called
+  such a local; t514's moved to t528, refused.
+  From a review before this landed (2026-12-20; rows asl, prv and asv of t528, and its `types`
+  check): the table lists each name as the file's own text spells it (`mod_vis` reads the
+  source spelling back from the prefixes `as` lines put on, `mod_pfx`), so a file is judged the
+  same however it is imported. A library's parameter called like its own function was refused
+  under a plain import and built under `as M` (printing 15), and one called like its own `_`
+  function built; both are refused. A program that reads a library `as M` no longer sees its
+  bare names through another file's plain import of it (a `let x = \v -> ..` called beside
+  `M_x` was refused). `rail_native types` hands `mod_vis` the parser's list, as the build does:
+  it printed `type errors: 0` for a program the build refused.
+- **A contract's body goes with its function's name** (2026-12-21, in t525; where the contracts
+  of 2026-12-20 met module names, LOUD). A function with an `ensures` clause is compiled as two,
+  `f` and `f.contract`. Two files each with a contracted `_p` of their own were refused as
+  `'_p.contract' is defined here and in ...`; now the second is renamed with the first. A clash
+  of two contracted functions is said once and under the function's name, not again as
+  `'f.contract'`. `runtime_c_names` (t527) gained the nine pthread calls the runtime makes since
+  the thread limits. It refuses a program that defines `exit` or `write`: the runtime's own calls
+  no longer reach such a function (t638), the calls the compiler emits for a match with no arm
+  left and for the overflow trap would (t634). Five tests of 2026-12-20 called a local
+  named like a function of the same file, which t528 refuses: t713, t717 and t725 keep the local
+  in an imported file that cannot see the function, and t651 holds the refusal. `tools/release/publish_seed.rail` lost its `cat` line.
+- **A name has one meaning in each file** (2026-12-18, t525 to t527; step 4 of
+  `docs/research/2026-12-18-module-names-loud.md`, cases c06, c09, c15, c19, c20, c23). A file
+  that defines a name a file it imports directly defines differently is refused at its own
+  definition, naming the import's (`mod_import_clash`): until then the file's own won with no
+  message (`helper` beside a library's printed `6 500`; a program's `abs` beside a library's
+  `foreign abs`; a program's `str_unwrap` beside a library's escaped the runtime-label refusal).
+  A name only a deeper import defines is not judged here (a program's `hex_digit` beside
+  `stdlib/sha256.rail` builds, and each side keeps its own). `cat parts = join "" parts`, the one
+  redefinition of a builtin let through, is refused with its fix (delete it); the definition is
+  gone from `tools/compile.rail`, `stdlib/string.rail` and eleven tools, and t32 and t474 lost
+  it. A function named like a C function the runtime calls without defining (`getenv`,
+  `write`, `memcpy`, ...: `runtime_c_names`, held to the runtime's assembly by t527) is refused:
+  `getenv x = 0` linked and died with a segmentation fault. Measured before the change: 92
+  out-of-tree program files define the `cat` idiom (16 of them in `rail-plasma` and
+  `ledatic-site`), and must delete it before they move to this compiler.
+  The module-names tests of #219 whose programs defined a name beside a direct import of it
+  (t270, t473, t495 to t499, t501, t502, t508 to t512, t514 to t518: 18) now reach that import
+  through a wrapper file that imports it and defines nothing (`mw`), so each still exercises
+  the renaming it was written for; t515's row c18 (the `cat` idiom twice) is now two errors.
+  From a review before this landed (2026-12-20; rows main, asw, copy and ypoc of t525, pv2 of
+  t524): the rule is judged by what the file's own import line brings in (`mod_sees`; an import
+  line now carries its `as` prefix, `DImport`'s third field), so `import "lib.rail" as M` beside
+  the file's own `x` builds whatever another file's plain import of `lib.rail` brought in, and
+  the `as` the message recommends clears the clash (it was refused; master printed `2 2 100`).
+  A merge's copy is judged as its original is: a program whose `helper` had one import's text
+  and differed from the other's built with no message (`6 7 6`) and is now refused, in either
+  import order. `main` is not judged (an import with a `main` of its own was refused; master
+  printed 2), nor a file's `_` names (a library and a file it imports, each with a `_h`, was
+  refused as `'_h.priv'` defined twice). The `cat` refusal now says a builtin has no value
+  form: where `cat` is passed as a value (`map cat xss`), write `\xs -> cat xs`, since deleting
+  the line alone leaves that use undefined.
+- **`import ... as M` and a file's `_` names are the file's own** (2026-12-18, t524; step 3 of
+  `docs/research/2026-12-18-module-names-loud.md`, cases c01 to c05). Under `as M` a library's
+  functions were renamed `M_<name>` but its own calls kept the bare name: beside a program's
+  `helper` the library's `M_pub 5` printed 500 (6 is right), and alone it was refused as
+  `'helper' is not defined`. Both now print 6: the calls are renamed with the functions
+  (`prefix_decls_ast`, on the resolver's walk `mod_rw`, so a local of that name is left alone). A
+  library's `_p` was dropped from the library itself, so its calls reached the program's `_p`
+  (printed 7, 5 is right) or nothing (refused); now it is renamed `_p.priv` where the file is
+  imported, with every call of it (`filter_exports_ast`), the program's `_p` is its own, and a
+  program that names another file's `_p` is told `'_p' is not defined`. Messages print the
+  source spelling (`demangle`).
+- **An import cycle is refused by name** (2026-12-18, t523; step 1 of
+  `docs/research/2026-12-18-module-names-loud.md`, case c28). Until then the parser read the
+  cycle forever and the compiler hung with no output (measured: killed by a 10 s alarm). The
+  parser carries the imports it is reading (`pprog_stk`, each file by the path it was found at, with no shell call), and an
+  import of one of them is an error naming the chain: `import cycle: a.rail imports main.rail
+  imports a.rail`. A diamond is no cycle (t237).
 - **Translation validation knows the stack limit** (2026-12-18, integration of loud-stack with
   the validator). Every function now compares its frame with x28, so the validator's model starts
   x28 at its own stack's limit (`STACK_LIMIT` in `tools/independence/tv/machine.py`, the runtime's

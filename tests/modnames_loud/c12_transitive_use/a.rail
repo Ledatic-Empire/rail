@@ -1,0 +1,2 @@
+import "b.rail"
+mid x = deep x

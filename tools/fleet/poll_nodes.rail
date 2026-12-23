@@ -2,7 +2,6 @@
 -- Replaces poll_nodes.sh (25 lines of bash)
 -- Usage: ./rail_native run tools/fleet/poll_nodes.rail
 
-cat parts = join "" parts
 trim s = head (split "\n" s)
 
 -- Extract value for a key from a simple JSON object fragment (str_split: the delimiter is the

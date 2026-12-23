@@ -11,7 +11,6 @@
 -- Output:
 --   docs/site/stdlib.md
 
-cat parts = join "" parts
 trim_nl s = head (split "\n" s)
 
 -- ── classify a line ──

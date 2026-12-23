@@ -1,0 +1,5 @@
+import "lib.rail"
+abs x = 99
+main =
+  let _ = print (cat [show (pub (0 - 5)), " ", show (abs 1)])
+  0

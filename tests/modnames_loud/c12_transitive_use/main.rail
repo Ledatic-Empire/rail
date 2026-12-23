@@ -1,0 +1,4 @@
+import "a.rail"
+main =
+  let _ = print (show (deep 2))
+  0
