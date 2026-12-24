@@ -1,6 +1,6 @@
 # Quickstart: from `git clone` to a verified release
 
-Ten numbered steps. Each one is a real command with its real captured output. If any step does not behave like this on your machine, that's a bug.
+Eight numbered steps. Each one is a real command with its real captured output (paths, sizes and addresses that change from build to build are shown as `<...>`). If any step does not behave like this on your machine, that's a bug.
 
 This guide assumes Apple Silicon macOS (the primary target). For other hosts, see [backends.md](backends.md).
 
@@ -13,7 +13,7 @@ git clone https://github.com/Ledatic-Empire/rail
 cd rail
 ```
 
-You should now have a `rail_native` binary at the repo root — it's a ~1 MB ARM64 Mach-O checked into the repo. That's the seed compiler. There is no `./configure`, no `make`, no `cargo build`.
+You should now have a `rail_native` binary at the repo root: an ARM64 Mach-O checked into the repo (its size and sha256 are in [docs/STATUS.md](https://github.com/Ledatic-Empire/rail/blob/master/docs/STATUS.md)). That's the seed compiler. There is no `./configure`, no `make`, no `cargo build`.
 
 ```bash
 file rail_native
@@ -30,8 +30,8 @@ rail_native: Mach-O 64-bit executable arm64
 ```
 
 ```
-Compiling examples/hello.rail (244 chars)...
-wrote /tmp/rail_hello_5sNjR2/hello (66520 bytes); imports=10 rebases=11 main@0x1000005ac
+Compiling examples/hello.rail (<n> chars)...
+wrote /tmp/rail_hello_<random>/hello (<size> bytes); imports=<n> rebases=<n> main@<address>
   link: OK
 hello, rail
 3628800
@@ -92,7 +92,7 @@ cmp rail_native /tmp/rail_self && echo "byte-identical"
 byte-identical
 ```
 
-This is the fixed-point property: the compiler's output is its own input. The bootstrap is a 2-cycle limit cycle — gen2 == gen3 == gen4 byte-identically. If `cmp` still differs after 3 cycles, codegen is non-deterministic and wants investigation. See `docs/archive/notes/bootstrap_convergence_audit_2026-05-13.md`.
+This is the fixed-point property: the compiler's output is its own input. The bootstrap is a 2-cycle limit cycle: gen2 == gen3 == gen4 byte-identically. If `cmp` still differs after 3 cycles, codegen is non-deterministic and wants investigation. See `docs/archive/notes/bootstrap_convergence_audit_2026-05-13.md`.
 
 ## 6. Compile a real example
 
@@ -102,7 +102,7 @@ This is the fixed-point property: the compiler's output is its own input. The bo
 
 ```
 Compiling examples/quicksort.rail (1089 chars)...
-wrote /tmp/rail_quicksort_XQvNOg/quicksort (66536 bytes); imports=10 rebases=15 main@0x1000007bc
+wrote /tmp/rail_quicksort_<random>/quicksort (<size> bytes); imports=<n> rebases=<n> main@<address>
   link: OK
 Input:
 3 6 1 8 2 9 4 7 5
@@ -115,20 +115,20 @@ Larger list:
 
 The source is 36 lines including comments. Cross-reference with [examples/quicksort.md](examples/quicksort.md) for the explanation.
 
-## 8. Regenerate the stdlib reference
+## 7. Regenerate the stdlib reference
 
 ```bash
 ./rail_native run tools/docs/gen_stdlib_ref.rail
 ```
 
 ```
-files processed: 80
-wrote: docs/site/stdlib.md (124876 bytes)
+files processed: <n>
+wrote: docs/site/stdlib.md (<size> bytes)
 ```
 
-The reference at [stdlib.md](stdlib.md) is auto-generated from the actual stdlib source. The walker is a 250-line Rail program that reads each `stdlib/*.rail`, extracts top-level function signatures with their leading comments, and emits markdown. Read it: `tools/docs/gen_stdlib_ref.rail`.
+`<n>` is the number of `stdlib/*.rail` modules (the count is in [docs/STATUS.md](https://github.com/Ledatic-Empire/rail/blob/master/docs/STATUS.md)). The reference at [stdlib.md](stdlib.md) is auto-generated from the actual stdlib source. The walker is a short Rail program that reads each `stdlib/*.rail`, extracts top-level function signatures with their leading comments, and emits markdown. Read it: `tools/docs/gen_stdlib_ref.rail`.
 
-## 9. Verify a signed release
+## 8. Verify a signed release
 
 Rail's tagged releases are signed against the Ledatic entropy beacon. Check one with the site's verifier. It needs OpenSSL 3; stock macOS LibreSSL exits 1 without a message.
 
@@ -149,6 +149,6 @@ The downloaded binary is the one committed at the tag: `git show v5.4.0:rail_nat
 
 You now have a working Rail toolchain on local hardware. Next steps:
 
-- Skim [examples/](examples/) — 19 runnable programs with explanations.
+- Skim [examples/](examples/): 14 runnable programs with explanations.
 - Skim [stdlib.md](stdlib.md), generated from the source of every stdlib module.
 - Read [backends.md](backends.md) if you want to target Linux ARM64 or x86_64.

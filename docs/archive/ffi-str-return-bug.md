@@ -45,7 +45,7 @@ Even more telling: flip the env var name and the behavior inverts.
 # → 3045833732                (BROKEN when run directly)
 
 bash -c /tmp/getenv_bin
-# → ledaticempire              (works via bash)
+# → <USER>              (works via bash)
 ```
 
 Non-deterministic pattern = memory-layout-dependent bug. The difference is **where the environment strings land in the child process's memory** under different invocation paths.
@@ -124,7 +124,7 @@ On macOS (and Linux), those environment strings are laid out contiguously in a s
 ```
 _=~/bin/bash
 HOME=/Users/<USER>
-USER=ledaticempire
+USER=<USER>
 ```
 
 has strings packed end-to-end. The address of `"/Users/<USER>"` (what `getenv("HOME")` returns) can land on any byte address — including one with `LSB=1`.

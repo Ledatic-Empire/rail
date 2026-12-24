@@ -1,4 +1,4 @@
--- file_processor.rail — read, process, and write files
+-- file_processor.rail: read, process, and write files
 --
 -- Demonstrates: write_file, shell, split, join, reverse, length
 

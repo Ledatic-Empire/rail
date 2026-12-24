@@ -4,8 +4,14 @@
 close: **a Rail compiler verifying a Rail compiler is not independent.** A
 byte-identical self-compile proves a fixed point exists; it does not prove the seed
 binary faithfully implements its source. A malicious seed could reproduce itself
-byte-for-byte while miscompiling a target (Thompson's "trusting trust"). This is the
-design for an *independent* check. It is a plan, not yet a guarantee.
+byte-for-byte while miscompiling a target (Thompson's "trusting trust"). This page began
+as the design for an *independent* check; most of it now runs. Done, and run by CI: an
+independent semantic oracle for native execution (Option A), the seed's container rebuilt
+by a Python writer, an ARM64 model that reads the instructions Rail emits, translation
+validation of each function's code against its source, and diverse double-compiling of the
+seed (sections below). Not done: a bootstrap from a small, hand-auditable core (Option C's
+second half). Each check is bounded by what it covers, as its section says; none is a
+proof that the compiler is correct.
 
 ## The threat, precisely
 
@@ -112,12 +118,11 @@ reaches the instruction encoders and the format constants, about one function in
 a value the source wraps to 63 bits in 64 (`tools/independence/tv/known/loop_wrap.rail`; fixed
 2026-12-18, suite t680 to t690).
 
-## Decision needed before the prototype (Phase 3b/3c-independent #11)
+## Non-Rail code in the repository (decided)
 
-The reference interpreter introduces **non-Rail code** into the repo for the first
-time on purpose. That is the right call for an independence checker, but it deviates
-from the Rail-on-Rail convention and should be an explicit, owned decision; hence
-the prototype is gated.
+The independent checkers are **non-Rail code** (Python and C), on purpose. That deviates
+from the Rail-on-Rail convention, and it was decided as a deliberate exception: an
+independence checker must not be Rail. The checkers above and below are the result.
 
 ## Diverse double-compiling, done (Phase 3c, 2026-12-18)
 
@@ -129,7 +134,7 @@ Rail compiler no Rail compiler built, and it compiles `tools/compile.rail` to th
 
 ```bash
 bash tools/independence/ddc/ddc_gate.sh --stage3
-# PASS ddc: the seed (1569176 bytes, sha256 0552127b...) is byte-identical to tools/compile.rail
+# PASS ddc: the seed (<size> bytes, sha256 <sha256>...) is byte-identical to tools/compile.rail
 # compiled by a compiler built from it with Python and clang
 ```
 

@@ -1,7 +1,7 @@
 <!--
 Thanks for contributing to Rail. A few quick checks before you open:
 
- - [ ] `./rail_native test` passes every test on your branch (the current count is in `docs/STATUS.md`).
+ - [ ] `./rail_native test` passes every test on your branch (the count is the `/N tests passed` literal in `tools/compile.rail`, and the README badge).
  - [ ] If you touched `tools/compile.rail`, `./rail_native self` reaches a
        byte-identical fixed point (`cmp rail_native /tmp/rail_self` is silent).
  - [ ] If you added an stdlib module, there's a suite test or a standalone one under `tools/test/`, or a

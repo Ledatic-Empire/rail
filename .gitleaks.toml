@@ -1,7 +1,6 @@
-# gitleaks config for Ledatic-Empire/rail. Keeps all default rules, allowlists the
-# verified false positives so a future finding actually means something (usable
-# as a CI gate). Every entry below was traced to a non-secret on 2026-07-02:
-#   - cached RFC spec text (published examples)
+# gitleaks config for Ledatic-Empire/rail. Keeps all default rules and allowlists the
+# verified false positives so a future finding actually means something. No CI job
+# runs gitleaks; run it by hand. Every entry below was traced to a non-secret on 2026-07-02:
 #   - TLS 1.3 key-DERIVATION variable names (computed at runtime, not literals)
 #   - the RFC 8032 Ed25519 test vectors
 #   - ephemeral TLS handshake secrets from a past test session (dead on session end)
@@ -16,13 +15,8 @@ useDefault = true
 [allowlist]
 description = "Verified false positives (see header)"
 
-# Cached RFC specifications — published example tokens/keys, by definition public.
-paths = [
-  '''tools/dnra/cache/rfc/.*''',
-]
-
 regexes = [
-  # TLS 1.3 key/iv derivation calls in the pure-Rail TLS stack — these are
+  # TLS 1.3 key/iv derivation calls in the pure-Rail TLS stack: these are
   # variable assignments to runtime-derived values, not embedded secrets.
   '''tls13_derive_(key|iv)''',
   # RFC 8032 Ed25519 test vector (secret + public key) used in signing docs.
@@ -36,6 +30,6 @@ regexes = [
   '''Qwen2\.5-1\.5B-Instruct''',
   # Dead API_BEARER hardcoded in the April worker (commit 7cebc94a), superseded
   # by a Cloudflare secret binding. Verified 2026-07-02 to NOT equal the live
-  # production token (~/.ledatic/api/bearer_token) — grants nothing.
+  # production token: it grants nothing.
   '''YW4poVpINEaOEsPctzf8FRPTmycXHbH7lFyjRVRqsnc''',
 ]

@@ -1,4 +1,4 @@
--- fibonacci.rail — recursive Fibonacci sequence
+-- fibonacci.rail: recursive Fibonacci sequence
 --
 -- Demonstrates: recursion, if/then/else, show, range, map
 

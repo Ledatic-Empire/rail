@@ -1,7 +1,7 @@
 # Diverse double-compiling: progress
 
-Item A3 of the 2026-12-18 swarm (`docs/research/2026-12-18-toward-the-blessing.md`, direction 3;
-`docs/INDEPENDENCE.md` Phase 3c). The tool is `tools/independence/ddc/` (its README says what
+One item of the research directions written on 2026-12-18 (direction 3, diverse
+double-compiling; `docs/INDEPENDENCE.md` Phase 3c). The tool is `tools/independence/ddc/` (its README says what
 each file is and what the translation does not cover). This file is the state a continuation
 builder starts from: what runs, what does not, the next step.
 

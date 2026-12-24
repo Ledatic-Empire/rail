@@ -58,7 +58,7 @@ Cross-reference `value_hex` and `prev_hex` against the live beacon
 (`https://ledatic.org/entropy/pulse`) or against other witnesses. A
 record is a second-party attestation that the beacon emitted this
 pulse at this time as seen from this witness. It doesn't prove the
-beacon's plasma source — it proves *independent observation and time
+beacon's plasma source: it proves *independent observation and time
 stamping*.
 
 ## Witnesses

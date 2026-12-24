@@ -430,7 +430,7 @@ CI rebuilds the committed seed on a machine this house does not own.
 
 Defined here: `self_compile`, `self_beside`, `self_compile_src`.
 
-## 16. Command dispatch: run, parse-check, linux, generate, packages
+## 16. Command dispatch: run, parse-check, linux, packages
 
 The commands `main` hands off to. `compile_and_run` compiles a file and runs it, carrying
 the program's exit status home on a sentinel line (`shell` returns stdout only); without
@@ -441,8 +441,7 @@ to die by SIGPIPE on that write). A program with no `main` is refused before any
 into GNU syntax for an ELF cross-link (the Linux ARM64 target; `compile_linux` is the
 command), with `tools/linux_libc.s` found by `tools_file` (`tools/` here, beside the compiler, then
 `~/tools`; found nowhere, the build says where it looked); `ld_named` links to a temporary beside the output and tells a link that failed from
-an output that cannot be written. `generate_code` asks a local model for a program and
-compiles what comes back.
+an output that cannot be written.
 `dispatch_get`, `dispatch_pkg` and `dispatch_packages` are the package manager over
 a project's rail.toml; `dispatch_version` prints the compiler's sha256 and `dispatch_pin` writes
 it and the sha256 of every file the programs read into rail.toml. `dispatch_fmt` is `fmt`:
@@ -454,7 +453,7 @@ replaced beside itself; a file with a second hard link, one this user cannot wri
 which mktemp makes no file and one whose owner or group no copy can have are refused. `guards_unsupported` refuses a program with match guards for the x86 back end,
 which compiles an arm without its guard.
 
-Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `generate_code`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_fmt`, `fmt_settle`, `fmt_replace`, `fmt_stat_sh`, `dispatch_version`, `dispatch_pin`, `dispatch_packages`.
+Defined here: `join_args`, `shell_quote_arg`, `compile_and_run`, `run_binary`, `run_report`, `dispatch_parse_check`, `build_linux`, `tools_file`, `ld_named`, `compile_linux`, `guards_unsupported`, `dispatch_get`, `dispatch_pkg`, `dispatch_fmt`, `fmt_settle`, `fmt_replace`, `fmt_stat_sh`, `dispatch_version`, `dispatch_pin`, `dispatch_packages`.
 
 ## 17. x86_64 backend: Linux, System V AMD64 ABI, glibc-linked
 
@@ -481,11 +480,10 @@ strips the `--out-prefix <path>` (a path that starts with `-` is handed on with 
 no tool reads it as an option), which every command that writes a product honors (without it the
 products keep their documented `/tmp` names). `main` dispatches on the first word: `test`, `quick`,
 `self`, `run`, `x86`, `linux`, `parse-check`, `get`, `pkg`, `packages`, `version` (and
-`--version`), `fmt`, `pin`, `asm`, `types`, `infer`, `generate`, `deploy`, or a file name to compile; `test` runs only at the repository
-root (`suite_at_root`). With no arguments it runs the suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it;
-`dispatch_deploy` cross-compiles for Linux and copies the binary over ssh.
+`--version`), `fmt`, `pin`, `asm`, `types`, `infer`, or a file name to compile; `test` runs only at the repository
+root (`suite_at_root`). With no arguments it runs the suite and then the self-compile. `dispatch_asm` writes the assembly without assembling it.
 
-Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `extra_words_refused`, `fmt_words_refused`, `suite_at_root`, `main`, `dispatch_asm`, `dispatch_deploy`.
+Defined here: `parse_out_prefix`, `rail_usage`, `argv_refused`, `extra_words_refused`, `fmt_words_refused`, `suite_at_root`, `main`, `dispatch_asm`.
 
 ## The gates, and where each lives
 

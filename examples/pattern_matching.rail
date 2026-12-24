@@ -1,4 +1,4 @@
--- pattern_matching.rail — showcase ADTs and pattern matching
+-- pattern_matching.rail: showcase ADTs and pattern matching
 --
 -- Demonstrates: multiple ADT types, pattern matching, exhaustive handling
 

@@ -2,14 +2,14 @@
 
 Rail is a real project with a narrow but honest feature set. Contributions are welcome: this file covers build, test, and the practical bar for a patch that lands.
 
-## Build + test in 30 seconds
+## Build and test
 
 ```bash
 git clone https://github.com/Ledatic-Empire/rail
 cd rail
 
 ./rail_native test                          # the suite: the last line is N/N tests passed, exit 0 only then
-./rail_native self                          # self-compile -> /tmp/rail_self (about 10 s)
+./rail_native self                          # self-compile -> /tmp/rail_self (about 20 s, about 10 GB peak on an M4 Pro)
 cmp rail_native /tmp/rail_self              # silent: the committed seed is what its own source builds
 ```
 
@@ -60,17 +60,16 @@ Adding or modifying `stdlib/*.rail`:
 
 - **Test it.** Put it in the suite (`run_tests` in `tools/compile.rail`) or as a standalone program under `tools/test/`. "Standalone" means `./rail_native run tools/whatever/my_test.rail` prints `PASS` when it works. That's the assertion contract.
 - **Crypto code validates against an RFC or NIST vector.** Hand-derived expected values introduced bugs twice on the TLS branch; canonical data is load-bearing.
-- **Respect the import graph.** Rail imports don't dedupe. Two textual imports of the same module cause duplicate-symbol link errors. When in doubt, imitate existing modules: leaf modules import nothing and rely on the caller's chain to provide `hex_to_bytes`, `sha_copy_bytes`, etc.
+- **Import every module you use.** CI's `stdlib` job compiles each module alone (`tools/verify/stdlib_alone.rail`), so a module that leans on its caller's imports fails by name. Two imports of the same module (a diamond) are one definition.
 
 ## Parser quirks you will hit
 
-The full list lives in `CLAUDE.md`. The top five:
+The full list lives in `CLAUDE.md`. The top four:
 
-1. **No hex literals.** `0xFF` silently parses as `0`. Use `hex_to_bytes "ff"` for crypto constants.
-2. **Leading `+` on a continuation line is a parse error.** Keep multi-line arithmetic on one physical line or parenthesise: `(a + b)\n(+ c)` fails, `(a + b) + c` on one line works.
-3. **Deeply-nested `if / else` with side-effecting `let`s** between them can trigger an "expected decl" parse error or a multi-minute compile hang. Factor the deep arms into separate helper functions.
-4. **`split` reads only the first byte of its delimiter.** A string literal that is not one byte (`split "abc" s`, `split "" s`) is a compile error naming the fix; a delimiter computed at run time still splits at its first byte. Use `str_split` for multi-char delimiters, `chars` for the characters.
-5. **`to_int` is float-only.** For string → int use `parse_int` (walks `chars` via `char_to_int`).
+1. **Leading `+` on a continuation line is a parse error.** Keep multi-line arithmetic on one physical line or parenthesise: `(a + b)\n(+ c)` fails, `(a + b) + c` on one line works.
+2. **Deeply-nested `if / else` with side-effecting `let`s** between them can trigger an "expected decl" parse error or a multi-minute compile hang. Factor the deep arms into separate helper functions.
+3. **`split` reads only the first byte of its delimiter.** A string literal that is not one byte (`split "abc" s`, `split "" s`) is a compile error naming the fix; a delimiter computed at run time still splits at its first byte. Use `str_split` for multi-char delimiters, `chars` for the characters.
+4. **`to_int` is float-only.** For string → int use `parse_int` (walks `chars` via `char_to_int`).
 
 ## Code style (soft)
 
@@ -81,7 +80,6 @@ Rail codebases tend to use a terse functional style:
 - `let _ = print "..."` for side-effect expressions.
 - `show n` for int-to-string; `show_float` for floats.
 - Single-line comments with `-- ` prefix.
-- Named predicates preferred over lambdas in `filter` (lambdas in filter have segfault history).
 
 ## Submitting changes
 

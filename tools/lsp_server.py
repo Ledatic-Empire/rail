@@ -5,8 +5,10 @@ Provides diagnostics (compile errors/warnings), hover info for builtins,
 and go-to-definition for user-defined functions.
 
 Usage:
-  python3 tools/lsp_server.py              # stdio mode (default)
-  ./rail_native run tools/lsp.rail         # via Rail wrapper (if created)
+  python3 tools/lsp_server.py              # stdio mode (the only mode)
+
+Each check compiles the file with rail_native from the file's own directory
+(so a quoted import beside it resolves) into a private temporary directory.
 
 The VS Code extension connects via stdio. Messages use JSON-RPC 2.0
 with Content-Length framing.
@@ -15,8 +17,10 @@ with Content-Length framing.
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
+import tempfile
 
 RAIL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RAIL_BIN = os.path.join(RAIL_DIR, "rail_native")
@@ -32,7 +36,7 @@ BUILTINS = {
     "shell":       {"sig": "shell : string -> string",    "doc": "Execute shell command, return stdout."},
     "cat":         {"sig": "cat : [string] -> string",    "doc": "Concatenate a list of strings."},
     "join":        {"sig": "join : string -> [string] -> string", "doc": "Join list of strings with separator."},
-    "split":       {"sig": "split : string -> string -> [string]", "doc": "Split string on each character in the delimiter string (single-char split)."},
+    "split":       {"sig": "split : string -> string -> [string]", "doc": "Split string at the first byte of the delimiter (a literal delimiter must be one byte); use str_split for longer ones."},
     "length":      {"sig": "length : [a] -> int",         "doc": "Return length of a list."},
     "head":        {"sig": "head : [a] -> a",             "doc": "Return first element of a list."},
     "tail":        {"sig": "tail : [a] -> [a]",           "doc": "Return list without its first element."},
@@ -130,11 +134,12 @@ def compile_and_get_diagnostics(file_path):
     if not file_path.endswith('.rail') or not os.path.exists(file_path):
         return diagnostics
 
+    out_dir = tempfile.mkdtemp(prefix="rail-lsp-")
     try:
         result = subprocess.run(
-            [RAIL_BIN, file_path],
+            [RAIL_BIN, "--out-prefix", os.path.join(out_dir, "out"), file_path],
             capture_output=True, text=True, timeout=15,
-            cwd=RAIL_DIR
+            cwd=os.path.dirname(file_path)
         )
         output = result.stdout + result.stderr
     except (subprocess.TimeoutExpired, FileNotFoundError):
@@ -145,6 +150,8 @@ def compile_and_get_diagnostics(file_path):
             "message": "Compilation timed out or rail_native not found"
         })
         return diagnostics
+    finally:
+        shutil.rmtree(out_dir, ignore_errors=True)
 
     for line in output.splitlines():
         line = line.strip()

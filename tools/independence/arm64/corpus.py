@@ -8,7 +8,7 @@ Writes OUTDIR/<name> (the binary) and OUTDIR/<name>.s (`rail_native asm`) for:
   * every program under examples/, tools/test/, tools/fuzz/known/, tools/verify/, tools/attest/,
   * a two-line program importing each stdlib module (`import "stdlib/m.rail"`, `main = 0`).
 A program the compiler refuses (some suite programs exist to be refused) is skipped and named.
-The self-compile is not built here (it needs 8 GB): add it with
+The self-compile is not built here (about 10 GB at its peak on an M4 Pro): add it with
 `rail_native --out-prefix OUTDIR/self self`, which writes OUTDIR/self and OUTDIR/self.s.
 """
 import argparse

@@ -12,11 +12,10 @@ a string, and the expected output.
 The last line is `N/N tests passed` and the exit status is 0 only when every case passed:
 `run_tests` counts its booleans and compares the total with a literal at the end of the
 function, so a case that is dropped by mistake fails the run instead of shrinking it. The
-count is measured, not quoted: read it off the last line, or from `~/.fleet/state` on the
-house machines. `tools/verify/tour_check.rail` fails CI when this file, `CONTRIBUTING.md`
+count is measured, not quoted: read it off the last line. `tools/verify/tour_check.rail` fails CI when this file, `CONTRIBUTING.md`
 or the tour quotes a count other than that literal (since 2026-10-29 also `README.md` above its Releases
 header, `docs/getting-started.md`, `VERIFY.md`, `STRUCTURE.md`, `docs/INDEPENDENCE.md` and
-`docs/STATUS.md`). A run on macOS ARM64 takes about 80 s (82.7 s wall on an M4 Pro, 2026-10-29).
+`docs/STATUS.md`). A run on macOS ARM64 takes several minutes on an M4 Pro.
 Concurrent runs on one host do not collide (each case builds to a `mktemp` path); a flaky
 count usually means an orphan `rail_native` from an earlier run (`ps aux | grep rail_native`).
 
@@ -66,7 +65,7 @@ In the order they appear in `run_tests`:
 - Patterns and checks: guards, variable and boolean patterns, constructors as values,
   non-exhaustive matches and bad patterns as errors.
 - The compiler as a command (the `driver_` cases): `run` hands back the program's exit
-  code, a bare `self` refuses, `rail types` infers and reports errors, the import diamond,
+  code, `rail types` infers and reports errors, the import diamond,
   the small-arena and stressed collector runs.
 
 ## The other gates
@@ -79,13 +78,22 @@ In the order they appear in `run_tests`:
 | Known miscompiles | `python3 tools/fuzz/known_cases.py` | the fixed cases of `tools/fuzz/known` still pass and the open ones still fail (`tools/fuzz/KNOWN_CASES.md`) |
 | Float literals | `python3 tools/fuzz/float_literals.py --seed 7 --cases 300` | generated literals get CPython's bits through both doors (the compiler and `parse_float`) |
 | Differential fuzz | `./rail_native run tools/fuzz/diff_fuzz.rail --seed=42 --n=20` | two evaluation paths agree on generated integer programs |
-| Standalone programs | `./rail_native run tools/test/rail_test.rail tools/test` | every `test_*.rail` under `tools/test` exits 0 and prints PASS last |
+| Standalone programs | `./rail_native run tools/test/rail_test.rail tools/test/conformance` | every `test_*.rail` under `tools/test/conformance` exits 0 and prints PASS last |
+| The runner's own check | `./rail_native run tools/test/rail_test.rail tools/test/examples` | reports `2 passed, 1 failed` and exits 1: `tools/test/examples/test_arith_fail.rail` fails on purpose, so the runner is seen to catch a failure |
 | Runtime copy | `./rail_native run tools/gen_runtime.rail check` | `runtime/arm64/*.s` and the compiler's embedded copy agree |
 | Seed format | `bash tools/independence/seed_format_gate.sh` | a Python writer written from `docs/SEED_FORMAT.md` produces the bytes the Rail linker writes |
 | Every example | `./rail_native run tools/verify/examples_check.rail` | every program in `examples/` compiles, runs and prints the output committed under `examples/expected/` |
-| Every stdlib module alone | `./rail_native run tools/verify/stdlib_alone.rail` | each of the 64 modules compiles when it is the only import (a name its own imports do not bring is refused) |
+| Every stdlib module alone | `./rail_native run tools/verify/stdlib_alone.rail` | each stdlib module compiles when it is the only import (a name its own imports do not bring is refused) |
 | The reader's path | `./rail_native run tools/verify/tour_check.rail` | `docs/COMPILER_TOUR.md` cites symbols and paths that exist, in the compiler's banner order, and every quoted test count is the suite's |
 | The whole kit | `tools/verify/check.sh --quick` | the quick suite, the grammar, the live status matrix (`VERIFY.md`) |
+
+## The module-names catalogue
+
+`tests/modnames_loud/` holds small programs, one directory each, for the rule that a
+file is a module for its function names (`docs/research/2026-12-18-module-names-loud.md`).
+`./rail_native run tests/modnames_loud/run.rail` says HOLDS or XFAIL for each and how many
+hold. It is a record, not a gate: it always exits 0, and neither `./rail_native test` nor CI
+runs it.
 
 CI (`.github/workflows/ci.yml`) runs the suite, the self-compile with its `cmp`, the
 runtime check, the seed format gate, the tour gate, the examples, the stdlib modules alone, the

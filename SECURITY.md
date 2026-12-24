@@ -1,6 +1,6 @@
 # Security
 
-Rail ships a pure-Rail TLS 1.3 + X.509 stack (since v3.0.0; current release v5.3.0). This file documents what that means for security-minded users, and how to report issues.
+Rail ships a pure-Rail TLS 1.3 + X.509 stack (since v3.0.0). This file documents what that means for security-minded users, and how to report issues.
 
 ## Security posture (read this before deploying)
 
@@ -10,35 +10,37 @@ Rail ships a pure-Rail TLS 1.3 + X.509 stack (since v3.0.0; current release v5.3
 - **Side-channel hardened.** No effort has been made to equalise memory access patterns, guard against cache-timing attacks, or resist power analysis.
 - **Formally verified.** No soundness proof, no model-checked state machine. The TLS 1.3 handshake is validated against RFC 8448 §3 traces; that's a vector match, not a proof.
 - **Audited.** There has been no third-party security review.
-- **Feature-complete.** One cipher suite, one ECDHE group, three CertificateVerify sig-algs (see `README.md` honest-limits section). Server cert chain walking is an opt-in primitive, not the default in `https_get`.
+- **Feature-complete.** One cipher suite, one ECDHE group, three CertificateVerify signature algorithms (ECDSA P-256 with SHA-256, ECDSA P-521 with SHA-512, RSA-PSS with SHA-256). `https_get` validates the server's chain to the trust store; the paths that check the leaf only are named `*_unsafe_noverify`.
 
 **What this means in practice:**
 
-- Fine for calling `api.anthropic.com` or `slack.com` from your own machine over your own network.
-- Fine for fleet-to-fleet traffic you control.
+- Fine for calling a public HTTPS API from your own machine over your own network.
+- Fine for traffic between machines you control.
 - **Not** fine for handling third-party user traffic, client-certificate authentication, or anything where a sophisticated adversary can observe your process.
 
 If you're evaluating this for any kind of production deployment, use OpenSSL / rustls / boringssl instead. Rail's HTTPS is for *Rail*: for the language itself to talk to the world. It is not a general-purpose TLS library.
 
 ## Cryptographic primitives shipped
 
-Every one is validated against NIST or RFC test vectors in the suite (`./rail_native test`: sha256, HMAC, ChaCha20, X25519, Ed25519 RFC 8032, ECDSA P-256 RFC 6979, the TLS 1.3 RFC 8448 trace). The 34 standalone probes that lived in `tools/tls/` until 2026-10-21 are at tag `archive/tier3-step5-precut-2026-10-21`.
+The last column says what the suite (`./rail_native test`) holds today. The rest of the vectors were checked by the 34 standalone probes that lived in `tools/tls/` until 2026-10-21; they are at tag `archive/tier3-step5-precut-2026-10-21` and nothing runs them now.
 
-| Primitive | Source vector |
-|---|---|
-| SHA-256 | NIST "abc", "", NIST 56-byte dual-block edge case |
-| SHA-384 / SHA-512 | NIST "abc", "" |
-| HMAC-SHA-256 | RFC 4231 Tests 1 / 2 / 4 |
-| HKDF | RFC 5869 Test Case 1 |
-| ChaCha20 | RFC 8439 §2.3.2 block, §2.4.2 114-byte |
-| Poly1305 | RFC 8439 §2.5.2 |
-| ChaCha20-Poly1305 AEAD | RFC 8439 §2.8.2 |
-| X25519 | RFC 7748 §5.2 Vectors 1 + 2 |
-| ECDSA-P256 | RFC 6979 §A.2.5 |
-| ECDSA-P384 | RFC 6979 §A.2.6 |
-| RSA-PSS-SHA256 | Self-signed round-trip via Python `cryptography` |
-| RSA-PKCS1-v1.5 | Self-signed round-trip via Python `cryptography` |
-| TLS 1.3 handshake | RFC 8448 §3 Simple 1-RTT trace, byte-exact |
+| Primitive | Source vector | In the suite |
+|---|---|---|
+| SHA-256 | NIST "abc", "", NIST 56-byte dual-block edge case | yes, all three, and a streamed input |
+| SHA-384 / SHA-512 | NIST "abc", "" | no direct vector; SHA-512 runs inside the Ed25519 tests |
+| HMAC-SHA-256 | RFC 4231 Tests 1 / 2 / 4 | Test 2 only |
+| HKDF | RFC 5869 Test Case 1 | yes |
+| ChaCha20 | RFC 8439 §2.3.2 block, §2.4.2 114-byte | the §2.3.2 block |
+| Poly1305 | RFC 8439 §2.5.2 | yes |
+| ChaCha20-Poly1305 AEAD | RFC 8439 §2.8.2 | yes (the tag) |
+| X25519 | RFC 7748 §5.2 Vectors 1 + 2 | Vector 1 only |
+| Ed25519 | RFC 8032 Tests 1, 2, 3 | yes, and a tampered message refused |
+| ECDSA-P256 | RFC 6979 §A.2.5 | yes, and an invalid signature refused |
+| ECDSA-P384 | RFC 6979 §A.2.6 | no |
+| ECDSA-P521 | none recorded | no |
+| RSA-PSS-SHA256 | Self-signed round-trip via Python `cryptography` (not a published vector) | no |
+| RSA-PKCS1-v1.5 | Self-signed round-trip via Python `cryptography` (not a published vector) | no |
+| TLS 1.3 handshake | RFC 8448 §3 Simple 1-RTT trace, byte-exact | yes, with the certificate check off |
 
 ## Reporting a vulnerability
 
@@ -53,7 +55,7 @@ Non-security bugs (including crypto correctness issues that aren't exploitable) 
 
 ## Scope
 
-Rail v3.0.0's TLS is in scope for security reports. So is the cert chain walker, the `/etc/ssl/cert.pem` loader, and the URL-parser surface in `stdlib/https_client.rail`.
+The TLS stack of the current release is in scope for security reports. So is the cert chain walker, the `/etc/ssl/cert.pem` loader, and the URL-parser surface in `stdlib/https_client.rail`.
 
 Out of scope:
 

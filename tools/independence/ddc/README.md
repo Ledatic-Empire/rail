@@ -59,7 +59,7 @@ suite), `args` answering before a top-level definition of that name, and `show` 
 
 Not covered, each refused at translation: a hex literal (the lexer reads `0x10` as `0` and then a name;
 `tools/compile.rail` writes none), `import ... as` (`import ... as is not supported`),
-`#grad`, `#rgrad` and `#generate` (a parse error at the `#`), the authenticated-type code generators
+`#grad` and `#rgrad` (a parse error at the `#`), the authenticated-type code generators
 (the generated names, `unauth` and the rest, are not defined), a bare `import name` of a package not
 in `stdlib/` (`import not found`). `corpus.known` lists each such suite case as `TRANSLATE`. A `link` file goes to clang's assembler with each of its labels made global. Threads, fibers and channels are sequential stand-ins (a fiber runs when it is awaited
 or when a `recv` finds its channel empty; a thread runs to its end when spawned). Known

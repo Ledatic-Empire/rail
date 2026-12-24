@@ -84,7 +84,7 @@ No module identity survives parsing, and the passes that follow disagree about d
 | the compiler's import closure | 16 files (3 generated), 1,832 names, 2,189 cross-file reference sites |
 | names `tools/types.rail` uses that only its importer `tools/compile.rail` defines | 11 |
 | program files measured, in and out of tree | 1,605; 406 have imports |
-| of those, files that redefine a name of a stdlib module they import | 4: two are the exempt `cat` idiom, two are real (`tools/lsp_server.rail` overrides `json_escape` and so changes `json_encode`; one out-of-tree program overrides `take` and `any`) |
+| of those, files that redefine a name of a stdlib module they import | 4: two are the exempt `cat` idiom, two are real (`tools/lsp_server.rail`, since removed, overrode `json_escape` and so changes `json_encode`; one out-of-tree program overrides `take` and `any`) |
 | files that define at least one name some stdlib module also defines | 356 (`nth` 139, `cat` 89, `insert` 57, `drop` 40, `take` 39) |
 | builtin names (a reserved global list that grows) | 86, plus 13 float builtins; adding `parse_int` on 2026-11-19 made 39 out-of-tree programs that defined it stop compiling |
 
@@ -99,8 +99,9 @@ No module identity survives parsing, and the passes that follow disagree about d
    the seed even when nothing else changes.
 3. **`tools/types.rail` leans upward** on 11 names of its importer. Per-module visibility
    cannot land before those move down, and an import the other way would be a cycle.
-4. **An import cycle hangs the compiler** today (measured: no output after 8 s). Cycle
-   detection exists only in the `stdlib_alone` gate.
+4. **An import cycle hung the compiler** when this was written (measured: no output after 8 s);
+   cycle detection existed only in the `stdlib_alone` gate. Since 2026-12-18 a cycle is refused by
+   name (t523).
 5. **A diamond import must define its library once** (t237).
 6. **Constructor names are printed by `show`** from the constructor tables: they keep their
    source spelling in the binary.
@@ -130,7 +131,7 @@ fix, in place of a silent pick:
 
 It makes all five programs of section 1 fail loudly. It does not make them work: a user must
 still rename `hex_digit`, and every new builtin or stdlib name can still break a program that
-already used the name. Measured cost to existing programs: `tools/lsp_server.rail` and one
+already used the name. Measured cost to existing programs: `tools/lsp_server.rail` (since removed) and one
 out-of-tree program must rename; one other file in 377 compiled had a duplicate label (the
 same `lsp_server`).
 
@@ -210,8 +211,8 @@ points: the file driver and `compile_program`); module identity on three more de
 kinds in `tools/ast.rail`; demangling in about five message families (the type gate's
 "in <fn>", arity, did-you-mean, link refusal, the collision errors); `export` in the
 declaration parser; the moves out of `tools/types.rail`; cycle detection in the import
-walk (needed anyway); updates to `tools/docs/gen_stdlib_ref.rail`, `tools/lsp_server.rail`
-(go-to-definition across imports), `tools/verify/stdlib_alone.rail`, `docs/COMPILER_TOUR.md`
+walk (needed anyway); updates to `tools/docs/gen_stdlib_ref.rail`, the language server of the time
+(go-to-definition across imports; since removed), `tools/verify/stdlib_alone.rail`, `docs/COMPILER_TOUR.md`
 and its gate. Two seed rebuilds for syntax (steps 5 and 6), one for the refactor (step 2).
 Synthesized declarations (the `auth` digest functions, the injected `parse_float` library)
 need an owning module and a rule for the bare global names they call today.
@@ -336,27 +337,31 @@ section 2).
   and `auth_make`; in a program with a `#grad` mark, `float_arr_map`, `float_arr_map2`,
   `float_arr_sum`, `float_dot`, `float_mat_vec`, `float_mat_vec_t` and `float_outer`. In any
   other program each is a name like any other.
-- **Unchanged:** types and constructors (the guard's rule), `import ... as M` (t60, t72) and
-  the `_` rule (t60's library has a `_private`; no test reads it), the runtime-label refusal
-  (t481), import cycles (they still hang the parser). The first two contradict the module rule
-  and are known defects, measured the same before module names: after `import ... as M` a
-  library's own calls reach the program's unprefixed function of that name, and a library's `_`
-  function is dropped from the library itself, so its calls reach the program's
-  (`docs/language-reference.md`, Import System).
+- **Unchanged in this slice:** types and constructors (the guard's rule), `import ... as M`
+  (t60, t72) and the `_` rule (t60's library has a `_private`; no test reads it), the
+  runtime-label refusal (t481), import cycles. When this slice landed, the `as M` and `_` rules
+  contradicted the module rule: after `import ... as M` a library's own calls reached the
+  program's unprefixed function of that name, and a library's `_` function was dropped from the
+  library itself, so its calls reached the program's; an import cycle hung the parser.
+- **Landed since (2026-12-18):** `import ... as M` and a file's `_` names are now the file's
+  own (t524), an import cycle is refused by name with its chain (t523), and a file may not
+  define a name that a file it imports directly defines differently (t525). See
+  `docs/language-reference.md`, Import System.
 - **Step 2 was not needed.** Under the rule that a name with one definition is seen everywhere,
   an upward use keeps working. The scouts of this work measured 13 upward names in
   `tools/types.rail` (not 11, on `usability/b-diagnostics` `84d254a`), and 8 of them cannot move
   down (`types_src` would move up instead). It becomes necessary with direct-import-only
   visibility (section 7).
-- **The `json_escape` override is gone:** `tools/lsp_server.rail` no longer defines it (only
-  `stdlib/json.rail` does, by a grep of the tree on 2026-12-13).
+- **The `json_escape` override is gone:** only `stdlib/json.rail` defines it (by a grep of
+  the tree on 2026-12-13).
 - **Open, for a later slice:** the label prefix for user functions (the `strlen` program of
-  section 1 is still refused at link, as under the guard), and the silent case the scouts
-  found: a program function named like a C import the runtime calls but does not define
-  (`getenv x = 0`) links, and the binary dies (exit 139). A prefix ends both. Also open: a
-  function named like a runtime label that two modules define is renamed and so escapes the
-  runtime-label refusal (measured: `str_unwrap` in a program and in its import compiles and
-  each call reaches its own, while one `str_unwrap` alone is refused at link). The place of a
+  section 1 is still refused at link, as under the guard). The silent case the scouts found, a
+  program function named like a C import the runtime calls but does not define
+  (`getenv x = 0`), which linked and died (exit 139), is now refused at compile time with the
+  fix named (t527, 2026-12-18). A function named like a runtime label that two modules define
+  was renamed and so escaped the runtime-label refusal (measured then: `str_unwrap` in a
+  program and in its import compiled and each call reached its own); the program-and-direct-import
+  case is now refused by t525's rule, and a prefix would end the rest. The place of a
   use that cannot be resolved is the expression's, not the name's: the parser gives a position
   to an expression it enters through `pe`, not to a name inside one; a finer place is a change
   to the parser. A linked `.s` file that names a Rail function's label (`b _helper`) links and

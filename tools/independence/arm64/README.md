@@ -22,11 +22,12 @@ so it can disagree with Rail, with clang and with the CPU.
 | `difftest.py` | every distinct Rail word, and mutants of each form, run on the CPU and the model from stratified random states |
 | `funcs.py` | whole functions of the self-compile that run alone, on the CPU and the model |
 | `corpus.py` | builds the sample: the suite's `run_test` programs, the tree's programs, each stdlib module |
-| `gate.sh` | the four checks in order; `--plant NAME` makes the model wrong on purpose and must fail |
+| `gate.sh` | the four checks in order; `--plant NAME` makes the model wrong on purpose and must fail (the plants are run by hand: CI runs the gate with none) |
+| `INVENTORY.md` | a dated snapshot of `inventory.py`'s counts by form (master cd15efd, 2026-12-18); no script in the tree writes it, so it is not kept current |
 
 ```bash
 D=$(mktemp -d)
-./rail_native --out-prefix $D/self self             # 8 GB, about 17 s: D/self and D/self.s
+./rail_native --out-prefix $D/self self             # about 10 GB peak, about 20 s on an M4 Pro: D/self and D/self.s
 python3 tools/independence/arm64/corpus.py --rail ./rail_native $D/corpus
 bash tools/independence/arm64/gate.sh $D/self $(ls $D/corpus/*.s | sed 's/\.s$//')
 ```
@@ -59,7 +60,7 @@ master cd15efd's seed on an Apple M4 Pro, macOS 26.6.2):
   NaNs with payloads, denormals, the normal limits, ties, the conversion limits; FPCR with
   default NaN, flush to zero and every rounding mode), but a rare carry or a rounding corner
   can still hide.
-* **One CPU, one OS.** The judge is this Mac's core under Darwin. Where the manual leaves a
+* **One CPU, one OS.** The judge is the Apple silicon core the gate runs on, under Darwin. Where the manual leaves a
   choice to the implementation, the model encodes what Darwin on Apple silicon does: TBI0 (a
   data address's top byte is ignored, and a fault reports the address whole), SP alignment
   checking at EL0, FPCR.AH/FIZ/NEP read as 0. Another core may differ there.
@@ -109,7 +110,7 @@ for a memory fault, at the same address). The vectors not run are mutant branche
 (the harness cannot know what is mapped there) and the one `svc`. Every one of Rail's own
 words ran. The quick form CI runs (`corpus.py --quick`, `ARM64_MAX_WORDS=300 ARM64_STATES=2
 ARM64_MUTANTS=100 ARM64_FUNC_STATES=5`): 26 binaries, 447,749 words, 112 forms, 18,066 vectors,
-1,750 function runs (108,894 instructions on the model), 0 disagreements, 31 s here.
+1,750 function runs (108,894 instructions on the model), 0 disagreements, 31 s on the M4 Pro.
 
 **A run repeats.** Which random states can be compared depends on where the harness's buffers
 are: a mutant branch whose target falls below 4 GB lands in `__PAGEZERO`, a known fault, while
@@ -123,8 +124,8 @@ for: the counts may differ from run to run)` when the kernel put them elsewhere.
 2026-12-18: three quick-form difftest runs with `--seed 1` printed byte-identical output (18,066
 vectors) and chose the same states for every vector, two `funcs.py` runs were byte-identical,
 and the four plants below each ran 18,066 vectors. The old harness, run twice more the same
-way, landed at other addresses each time (and ran 18,074 vectors both times). Whether the kernel grants the
-hints on GitHub's runner is not yet seen: CI's log of this step shows it in the `harness:` line.
+way, landed at other addresses each time (and ran 18,074 vectors both times). On GitHub's runner, CI's log of this step shows where the
+buffers landed in its `harness:` line.
 
 ## Findings while building it
 

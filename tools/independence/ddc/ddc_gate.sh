@@ -30,7 +30,7 @@
 # Exit 0 when the seed is what the source compiles to under the independent implementation.
 # The corpus step takes about a minute, up to four programs at a time. Stage 2 peaks near 520 MB
 # resident (measured 2026-12-18; clang building stage 1 is the other large step) and stage 3, the
-# native self-compile, near 8.3 GB: where a RAM lock is kept, run the gate through it.
+# native self-compile, near 10 GB (an M4 Pro, 2026-12-24): where a RAM lock is kept, run the gate through it.
 set -uo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"

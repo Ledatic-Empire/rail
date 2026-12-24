@@ -40,11 +40,8 @@ slurp path = read_file path
 -- Write string to file (uses write_file builtin)
 spit path content = write_file path content
 
--- Append a single line (string + newline) to a file. Used by ledger
--- writers and harvest collectors. Goes through a temp file + shell cat
--- because Rail's builtins don't expose append-mode write directly.
--- Promoted from inline copies in self_train.rail / s0_pcfg/tick.rail /
--- s0_pcfg/harvest.rail (originally Empire transplant Session 1).
+-- Append a single line (string + newline) to a file. Goes through a temp file and shell cat
+-- because Rail's builtins do not expose append-mode write directly.
 -- The temp file is named by mktemp and removed (2026-12-11; it was /tmp/rail_append_line.txt,
 -- one file for every caller, so two callers at once could append each other's line).
 append_line file text =

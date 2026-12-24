@@ -25,7 +25,7 @@ POSITIONS = ("tail", "argument", "let", "comparison")
 # Milestone 2 (2026-09-07): floats compared BIT-EXACTLY. Rail prints them with
 # show_float_exact (%.17g) and CPython formats the same double with the same
 # spec; both are correctly rounded, so the strings agree iff the bits agree.
-ALLOW_MIXED = [False]   # int op float; see KNOWN_CASES.md, live until the inference handles it
+ALLOW_MIXED = [False]   # int op float; main() sets it from --mixed, which is on by default (--no-mixed turns it off)
 FLOATS = (0.5, 0.25, 0.125, 0.75, 1.5, 2.0, 3.0, 0.421875, 1024.0, 65536.0,
           0.001953125, 1.0000000000000002, 4503599627370496.0, 0.1, 0.3)
 

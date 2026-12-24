@@ -16,10 +16,13 @@ budget. Verdicts:
   DIFF    finished under stress with a different status or output
   slow    no N finished inside the budget (not a failure; say how many)
   skip    the normal run itself failed to compile, timed out or crashed
+          (expected-skip when the program is listed in EXPECTED_SKIP)
 
-Exit 0 iff no DIFF.
+Exit 0 iff no DIFF, at least one program was stressed, and no more than
+--max-skip (default 0) skips remain outside EXPECTED_SKIP.
 Usage: python3 tools/fuzz/gc_stress.py [--compiler ./rail_native] [--jobs 8]
          [--budget 30] [--ladder 1,13,127,1021] [--only suite|tree] [--env K=V ...]
+         [--max-skip N]
 """
 import argparse
 import concurrent.futures as cf
@@ -110,7 +113,6 @@ def tree_programs():
 EXPECTED_SKIP = {
     'bare_import': 'imports a module file only the suite run writes',
     'bare_import_as': 'imports a module file only the suite run writes',
-    'generate_ct': 'reads /tmp/rail_gen_code.rail, which only the suite run writes',
     'examples/error_test.rail': 'shows a compile error on purpose',
     'tools/fuzz/known/concat_in_let.rail': 'a known case that must not compile',
     'tools/fuzz/known/ctor_typo_in_pattern.rail': 'a known case that must not compile',

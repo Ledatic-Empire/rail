@@ -66,11 +66,15 @@ With `run`, it then executes the binary. A `run` without `--out-prefix` builds i
 its own under `/tmp` and removes it when the program exits, so runs at once never meet; two plain
 compiles at once still share `/tmp/rail_out`, so give each its own `--out-prefix`.
 
-A quoted import such as `import "stdlib/float_hex.rail"` is read relative to the current
-directory, so run the compiler from the repo root or give an absolute path (a bare
-`import float_hex` also searches the compiler's own `stdlib/`). An import that is not found is
-reported as a warning, and the program then fails at load; see the known limitations in
-`CLAUDE.md`.
+A quoted import such as `import "stdlib/float_hex.rail"` is read from the current directory,
+then from beside the compiler, so it works from any directory. A bare import such as
+`import float_hex` looks for `float_hex.rail` in the current directory, then in `stdlib/` beside
+the compiler and in the current directory, then in `~/.rail/packages/float_hex/`. An import
+found nowhere is a compile error that says where it looked:
+
+```
+m.rail:1:22: error: cannot open import "nowhere.rail" (looked in the current directory and beside the compiler)
+```
 
 ## A Slightly Bigger Program
 
@@ -110,8 +114,8 @@ Key things to note:
 The suite runs inside the compiler binary and covers integers, strings, lists, tuples, ADTs,
 closures, FFI, concurrency, the numerics contract and the crypto. The last line is
 `N/N tests passed` and the exit status is 0 only when every case passed; the count is measured
-by that line, never quoted here (`tests/README.md` explains how it is judged). About 80 s on
-an M4 Pro.
+by that line, never quoted here (`tests/README.md` explains how it is judged). It takes several
+minutes on an M4 Pro.
 
 ## Self-Compilation
 
@@ -126,8 +130,7 @@ This compiles `tools/compile.rail` (the compiler source) into `/tmp/rail_self`, 
 to `rail_native` itself. No setting is needed. `RAIL_ARENA_MB` (every compiled program reads
 it, the compiler included) sets where the first collection happens, 1 GB by default; the arena
 grows past it, so it is only a trade of memory for time, and the output is the same bytes at any
-value. Measured 2026-12-11 on a 24 GB Mac, the self-compile took 9.9 s with a 7.4 GB peak
-footprint unset, 9.4 s and 9.1 GB at 3000, 8.7 s and 9.2 GB at 6000.
+value. On an M4 Pro the self-compile takes about 20 s and about 10 GB of memory at its peak.
 
 ## Rebuilding from Source
 
@@ -183,7 +186,7 @@ refuse another compiler and refuse outright under `[checksums]` (the suite's pro
 files it does not list). Run `pin` again to move the pin on purpose. It
 records what is there when it runs (the signed release records say which seed hash to trust),
 one `[toolchain]` line names one platform's compiler, and it does not cover the x86 and Linux
-runtime files beside the compiler, `#generate` output or what a program reads at run time. Only
+runtime files beside the compiler or what a program reads at run time. Only
 the current directory's `rail.toml` is read, and `get` and `pkg` still verify nothing when they
 fetch: what they fetched is checked when a pinned project compiles it.
 

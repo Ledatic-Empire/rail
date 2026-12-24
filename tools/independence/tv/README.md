@@ -132,8 +132,9 @@ Every *refuted* verdict, symbolic or not, rests on a concrete input run on both 
 
 ## What is sampled and what is proved, measured
 
-On 2026-12-18 at the parent of this commit (master cd15efd's seed, which is also the
-self-compile byte for byte), Apple M4 Pro:
+Measured on 2026-12-18 on master cd15efd's seed (which is also the self-compile byte for
+byte), Apple M4 Pro, before the `self_wrap` fix described below (after it, the fixture's row
+reads 24 proved and 0 proved if no overflow):
 
 | | functions | parsed | in the subset | sampled, agree | proved | proved if no overflow | not proved | disagree |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -162,8 +163,8 @@ parameters 13 (`rotl32`); on the suite 2,944 (2,310 outside the domain, 633 the 
 fuel, 1 in `h`, which disagrees; none for the 30 s budget), the fewest 10 (`rotl32` of the
 ChaCha20 programs: 54 of its 64 inputs shift by a count outside 0..63).
 
-Re-measured once more after the fix for code the model cannot follow (2026-12-18, on the Mini
-while other heavy jobs ran): the self-compile's counts are the same to the run (114 agree, 1,668
+Re-measured once more after the fix for code the model cannot follow (2026-12-18, on an Apple M4 Pro
+under load): the self-compile's counts are the same to the run (114 agree, 1,668
 runs, 147 skipped, 111 proved, 3 not proved), and so are the suite's sampled counts (344 of 345,
 8,948 runs, 2,944 skipped, the one disagreement `h`). The suite's symbolic counts were 319
 proved, 15 proved if no overflow, 1 refuted and 10 not proved: the four self-loops of
@@ -215,8 +216,8 @@ REFUTED g: g 12: the source gives 4611686018427387903, the code -461168601842738
   (outside the side condition: x19 = q0 + 4611686018427387903; x8 = q0 + 4611686018427387903)
 ```
 
-Every self-loop has the gap (the symbolic check proves `sum_to` and `gcd` of the fixture only
-"if no overflow"), but a loop whose counter never nears 2^62 cannot show it. The fix is one
+Every self-loop has the gap (before the fix the symbolic check proved `sum_to` and `gcd` of the
+fixture only "if no overflow"), but a loop whose counter never nears 2^62 cannot show it. The fix is one
 `sbfx xN, xN, #0, #63` (sign-extend the low 63 bits) after each loop-carried integer update in
 the self-loop code (the self-loop section of `tools/compile.rail`); the symbolic check reads
 that instruction as S(.), so after the fix these loops would be *proved*.
@@ -231,6 +232,10 @@ with the side condition on the temp the add is computed in before the `sbfx` (`x
 the checker's next step, not the compiler's.
 
 ## The gate fails when it should
+
+Recorded on 2026-12-18 on master cd15efd's seed, before the `self_wrap` fix: on a later seed
+the two PROVED IF NO OVERFLOW lines are gone, the fixture's symbolic line reads 24 proved and
+0 proved if no overflow, and the planted addresses move with the code.
 
 ```
 $ bash tools/independence/tv/gate.sh
@@ -292,7 +297,7 @@ directory: the symbolic proof of `rem` still holds (it reads `%` over terms), th
 replay does not bear it out, and the check fails closed with `INTERNAL`. The unplanted fixture
 and the unplanted copy pass.
 
-The gate fails when each of this commit's fixes is taken back, in a copy of this directory
+The gate fails when each of the validator's fixes of 2026-12-18 is taken back, in a copy of this directory
 (2026-12-18):
 
 * the code that never returns skipped again (`code_value` re-raising "ran past"): `FAIL: plant
@@ -331,9 +336,6 @@ to show every function parsed, in the subset, located and sampled. Taken back in
 * Symbols in the binary: Rail's Mach-O names `_main` only, so the `.s` locates the functions.
 * A function whose source runs out of fuel on an input is not compared there (counted as
   skipped). A source evaluator with more fuel, or a proof of termination, would close that.
-* The CI step (`.github/workflows/ci.yml`, "translation validation, seven plants") has run on
-  this Mac only; its first run on GitHub's runner comes with the branch's first push. It needs
-  `python3` and `rail_native`, nothing else.
 * Inputs skipped for the 30 s budget are counted but not compared (none in the counts above):
   a miscompile that slows a function down enough could push its wrong inputs past the budget,
   where only the symbolic check sees them.

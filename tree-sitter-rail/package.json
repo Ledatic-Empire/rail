@@ -2,8 +2,6 @@
   "name": "tree-sitter-rail",
   "version": "0.1.0",
   "description": "Tree-sitter grammar for the Rail programming language",
-  "main": "bindings/node",
-  "types": "bindings/node",
   "keywords": [
     "tree-sitter",
     "parser",
@@ -11,14 +9,12 @@
   ],
   "files": [
     "grammar.js",
-    "binding.gyp",
-    "prebuilds/**",
-    "bindings/node/*",
+    "tree-sitter.json",
     "queries/*",
     "src/**"
   ],
   "author": "Ledatic",
-  "license": "MIT",
+  "license": "BUSL-1.1",
   "dependencies": {
     "node-addon-api": "^7.1.0",
     "node-gyp-build": "^4.8.0"
@@ -38,8 +34,6 @@
   "scripts": {
     "generate": "tree-sitter generate",
     "test": "tree-sitter test",
-    "parse": "tree-sitter parse",
-    "install": "node-gyp-build",
-    "prebuildify": "prebuildify --napi --strip"
+    "parse": "tree-sitter parse"
   }
 }

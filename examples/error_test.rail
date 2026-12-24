@@ -1,6 +1,6 @@
--- Error test: demonstrates line:col in error messages
--- Run with: rail run examples/error_test.rail
--- Check with: rail check examples/error_test.rail
+-- Error test: a name nothing defines (y) is refused when the program links.
+-- Run with: ./rail_native run examples/error_test.rail
+--   prints `link: refused, undefined identifier(s): y` and exits 1
 
 bad_func x =
   x + y

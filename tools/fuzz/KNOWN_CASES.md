@@ -6,9 +6,11 @@ runs them all against a compiler and exits 0 iff every fixed case passes and
 every live case still fails (a live case that starts passing is reported as
 PROMOTE so its status gets updated rather than the pass going unnoticed).
 
-Statuses were measured on 2026-09-07 against the master seed, not copied from
-notes, and re-measured after the consolidation fixes the same day. Older notes about several of these lived only in a private
-memory index; this directory is now the shared record.
+`cases.json` is the record: every case is there, with the date it was found or
+fixed in its note, and CI's `examples` job runs `known_cases.py` on every push.
+The tables below are a sample of the shapes, not the full list. Cases that fail
+only through the x86-64 backend are in `x86_cases.json`, which
+`tools/fuzz/x86_known.py` emits on macOS and runs on a Linux x86-64 runner in CI.
 
 ## Why this list exists
 
@@ -61,6 +63,7 @@ refuses them.
 | `string_param_plus` | a 1..3-param fn using only `+` or an ordering op on its params, called with strings | 2026-09-11, t208 (F-5000-1): `used_in_arith` counted the string-polymorphic `+` as int evidence; the call-site proof (argf slot 3 or 0) now vetoes raw registers, the syntactic int mark and the early-return raw compare |
 | `frame_sibling_lets` | five sibling lets in one list literal; lets beside applied lambdas | 2026-09-11, t209 (F-1002-114): `max_sl_list` threads siblings cumulatively, and compile_func re-sizes the frame from the slot cg actually reached |
 | `float_from_container` | a float out of a tuple, a list, an ADT field, with bare and dotted operators, comparisons, through a 2-param fn | 2026-09-11, t210 (F-5000-2): the float representation boundary (a raw float entering a generic location is boxed; a generic value read as a float goes through `_rail_fval`) |
+| `float_recursive_adt_walker` | a self-recursive ADT walker returning float (`evalf l + evalf r`) | prints the right sum on the seed of 2026-12-24 (garbage bits when found by `diff_fuzz.rail`, 2026-05-12); the fixing change was not identified |
 | `mixed_int_from_fn` | `0.1 - (gint 0)`, `2^52 - (length [0])` | 2026-09-11, with the boundary above: a generic operand of a float op is read through `_rail_fval`, which converts a tagged int instead of reinterpreting its bits. `semantic.py` generates mixed arithmetic by default since then (`--no-mixed` restores the old grammar) |
 
 The self-loop family is the richest template: tail self-recursion with 1 to 3
@@ -92,13 +95,8 @@ that hands its result to `mmap` runs on one and dies on the other (lowbit's
 engine, 2026-11-05); a descriptor is `open`, `lseek`, `close` on both. A pointer
 handed to a `foreign` call must be even: an odd address is taken for a tagged int
 and halved (lowbit's converter mapped a safetensors file whose header is 153,359
-bytes long, so every tensor sat at an odd address; copy through an aligned buffer). GPU: an in-place tensor mutation
-between two GPU matmuls is invisible to the second. Backends: the x86_64 backend
-carries the same top-level-const guard as ARM64 (`x86_emit_rcx`, `both_s` with
-`cl_local_v`) and x86-64 `mov r64, imm64` takes any immediate, but nothing here can
-run or even assemble x86_64 since the last x86 machine left, so it is unverified
-rather than known-broken; WASM is fragile. Performance, not
+bytes long, so every tensor sat at an odd address; copy through an aligned buffer).
+Backends: the x86-64 cases are in `x86_cases.json` (above). Performance, not
 semantics: `length xs == 0` is O(N) per call, a top-level float const reference
 is a runtime `atof` on every evaluation, the bump arena has a cliff for repeated
-TLS handshakes. Runtime: `read_file` on a missing path leaks and later hangs;
-`shell` inherits no environment; `\r` cannot be written as a literal.
+TLS handshakes. Runtime: `read_file` on a missing path leaks and later hangs.

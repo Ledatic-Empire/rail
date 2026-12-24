@@ -1,0 +1,18 @@
+-- a self-recursive walker of an ADT whose result is float (evalf l + evalf r): the
+-- float-ness of the result was not inferred through the recursion, so the sum read
+-- garbage bits (-2.27820476895308e-48, 2026-05-12); prints 6.28 on the current seed.
+type Expr =
+  | FLit f
+  | FAdd Expr Expr
+
+evalf e = match e
+  | FLit f -> 3.14
+  | FAdd l r -> evalf l + evalf r
+
+main =
+  let a = FLit 1.0
+  let b = FLit 2.0
+  let e = FAdd a b
+  let v = evalf e
+  let _ = print (show_float v)
+  0

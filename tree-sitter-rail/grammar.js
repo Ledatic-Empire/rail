@@ -1,5 +1,7 @@
 /// tree-sitter grammar for Rail
 /// Derived from grammar/rail.ebnf and tools/compile.rail parser
+/// src/ was generated from an earlier version of this file (before link, bare imports, contracts,
+/// `in` and the dotted operators): run `tree-sitter generate` before building a parser from src/.
 
 module.exports = grammar({
   name: 'rail',
@@ -22,6 +24,7 @@ module.exports = grammar({
       $.type_decl,
       $.foreign_decl,
       $.import_decl,
+      $.link_decl,
       $.func_decl,
     ),
 
@@ -52,20 +55,26 @@ module.exports = grammar({
 
     return_type: $ => choice('int', 'str', 'ptr', 'float'),
 
-    // import "stdlib/math.rail"
+    // import "stdlib/math.rail"   |   import json as J
     import_decl: $ => seq(
       'import',
-      $.string,
+      choice($.string, $.identifier),
       optional(seq('as', $.identifier)),
     ),
 
-    // double x = x * 2
+    // link "kernel.s"
+    link_decl: $ => seq('link', $.string),
+
+    // double x = x * 2   |   f x requires x > 0 ensures result > x = x + 1
     func_decl: $ => seq(
       $.identifier,
       repeat($.identifier),
+      repeat($.contract),
       '=',
       $._expr,
     ),
+
+    contract: $ => seq(choice('requires', 'ensures'), $._expr),
 
     _expr: $ => choice(
       $.let_expr,
@@ -74,7 +83,7 @@ module.exports = grammar({
       $.pipe_expr,
     ),
 
-    // let x = 5\n  x + 1
+    // let x = 5\n  x + 1   |   let x = 5 in x + 1
     let_expr: $ => prec.right(seq(
       'let',
       choice(
@@ -83,6 +92,7 @@ module.exports = grammar({
       ),
       '=',
       $._expr,
+      optional('in'),
       $._expr,
     )),
 
@@ -137,19 +147,19 @@ module.exports = grammar({
     cmp_expr: $ => prec.left(4, seq(
       $.add_expr,
       optional(seq(
-        choice('==', '!=', '<', '>', '<=', '>='),
+        choice('==', '!=', '<', '>', '<=', '>=', '<.', '>.', '<=.', '>=.'),
         $.add_expr,
       )),
     )),
 
     add_expr: $ => prec.left(5, seq(
       $.mul_expr,
-      repeat(seq(choice('+', '-'), $.mul_expr)),
+      repeat(seq(choice('+', '-', '+.', '-.'), $.mul_expr)),
     )),
 
     mul_expr: $ => prec.left(6, seq(
       $.app_expr,
-      repeat(seq(choice('*', '/', '%'), $.app_expr)),
+      repeat(seq(choice('*', '/', '%', '*.', '/.'), $.app_expr)),
     )),
 
     // Function application: f x y z

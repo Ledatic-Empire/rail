@@ -21,7 +21,10 @@
 # Usage: tools/attest/verify_selftest.sh [pubkey_pem]      exit 0 iff every outcome holds
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
-pub=${1:-$HOME/.ledatic/witness/fleet0.pub.pem}
+# The witness key: $1, else the committed tools/attest/keys/fleet0.pub.pem, else the
+# home directory's copy (fetched below when missing).
+pub=${1:-}
+[ -n "$pub" ] || { [ -f tools/attest/keys/fleet0.pub.pem ] && pub=tools/attest/keys/fleet0.pub.pem; } || pub=$HOME/.ledatic/witness/fleet0.pub.pem
 ctl_in=selfhost/30f424a/result.json
 ctl_att=$ctl_in.attestation.json
 [ -f "$ctl_in" ] && [ -f "$ctl_att" ] || { echo "selftest: control fixture missing ($ctl_in)"; exit 2; }

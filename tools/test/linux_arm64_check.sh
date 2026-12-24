@@ -7,8 +7,8 @@
 # host and run there; stdout, stderr and the exit status must be the same. The one exception
 # is thread_refused.rail: Linux ARM64 has no threads and must say so and exit 1.
 #
-# Nothing in CI executes this backend, so this script is the gate; run it after any change to
-# tools/linux_libc.s or build_linux. Needs aarch64-elf-as and aarch64-elf-ld, and ssh to the
+# CI runs only the bounds cases on Linux ARM64 (the bounds-linux-arm64 job); this script is the
+# gate for the rest: run it after any change to tools/linux_libc.s or build_linux. Needs aarch64-elf-as and aarch64-elf-ld, and ssh to the
 # host. It writes one mktemp directory there and removes it. Each ELF is built at a path of this
 # run's own (--out-prefix, since 2026-12-20: the shared /tmp/rail_linux is every other build's too).
 # First run 2026-11-19 on a Pi Zero 2 W: try, error inside try, and float text were all wrong

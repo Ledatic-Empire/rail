@@ -1,14 +1,24 @@
 # Rail Language Grammar (EBNF)
-# Derived from the self-hosting compiler's parser (tools/compile.rail)
-# For use with grammar-constrained LLM decoding (XGrammar/Outlines)
-# Refreshed 2026-07-08 against v5.3.0 (multi-arg lambdas, match guards,
-# import-as, current reserved-word list).
+# Derived from the self-hosting compiler's lexer and parser (tools/compile.rail).
+# Checked against the parser on 2026-12-24.
 
 program     = { declaration } ;
-declaration = import_decl | type_decl | foreign_decl | func_decl ;
+declaration = import_decl | link_decl | type_decl | foreign_decl | directive
+            | signature | func_decl ;
 
 # Imports (path string or bare module name, optional qualifier)
 import_decl = "import" ( STRING | IDENT ) [ "as" IDENT ] ;
+
+# Link declarations: a file of ARM64 assembly carried into the program; its labels are called
+# through foreign declarations. A string starting with "-" is parsed and not acted on.
+link_decl   = "link" STRING ;
+
+# Directives: "#grad" marks a function to differentiate. "#generate" was removed in v6 and is a
+# compile error. Any other "#word" is read and ignored.
+directive   = "#grad" IDENT | "#" { ALPHA | DIGIT | "_" } ;
+
+# A type signature line is read and skipped: types are inferred, never written.
+signature   = IDENT ":" { ? any token except a newline ? } NEWLINE ;
 
 # Type declarations (ADTs)
 type_decl   = "type" IDENT "=" { "|" IDENT { IDENT } } ;
@@ -32,14 +42,17 @@ match_expr  = "match" expr { "|" pattern [ "if" expr ] "->" expr } ;
 pipe_expr   = or_expr { "|>" or_expr } ;
 or_expr     = and_expr { "||" and_expr } ;
 and_expr    = cmp_expr { "&&" cmp_expr } ;
-cmp_expr    = add_expr [ ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) add_expr ] ;
-add_expr    = mul_expr { ( "+" | "-" ) mul_expr } ;
-mul_expr    = app_expr { ( "*" | "/" | "%" ) app_expr } ;
+# The dotted operators are the float forms.
+cmp_expr    = add_expr [ ( "==" | "!=" | "<" | ">" | "<=" | ">="
+                         | "<." | ">." | "<=." | ">=." ) add_expr ] ;
+add_expr    = mul_expr { ( "+" | "-" | "+." | "-." ) mul_expr } ;
+mul_expr    = app_expr { ( "*" | "/" | "%" | "*." | "/." ) app_expr } ;
 app_expr    = atom { atom } ;
 
 atom        = INT | FLOAT | STRING | IDENT | "true" | "false" | "null"
             | "(" expr { "," expr } ")"
             | "[" [ expr { "," expr } ] "]"
+            | "-" app_expr
             | lambda ;
 
 # Lambdas take one or more parameters (multi-arg since v5.3.0 / PR #33)
@@ -49,21 +62,25 @@ lambda      = "\\" IDENT { IDENT } "->" expr ;
 pattern     = IDENT { IDENT } | "_" ;
 
 # Tokens
-INT         = DIGIT { DIGIT } ;
-FLOAT       = DIGIT { DIGIT } "." DIGIT { DIGIT } ;
+INT         = DIGIT { DIGIT } | "0x" HEXDIGIT { HEXDIGIT } ;
+FLOAT       = DIGIT { DIGIT } "." DIGIT { DIGIT } [ EXPONENT ]
+            | DIGIT { DIGIT } EXPONENT ;
+EXPONENT    = ( "e" | "E" ) [ "+" | "-" ] DIGIT { DIGIT } ;
 STRING      = '"' { CHAR | ESCAPE } '"' ;
 IDENT       = ( ALPHA | "_" ) { ALPHA | DIGIT | "_" } ;
 NEWLINE     = "\n" ;
 
 DIGIT       = "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" ;
+HEXDIGIT    = DIGIT | "a" .. "f" | "A" .. "F" ;
 ALPHA       = "a" .. "z" | "A" .. "Z" ;
-ESCAPE      = "\\" ( "n" | "t" | "\\" | '"' | "{" | "}" ) ;
+# Any other character after a backslash is kept with the backslash.
+ESCAPE      = "\\" ( "n" | "t" | "r" | "\\" | '"' | "{" | "}" ) ;
 CHAR        = ? any character except '"' and '\\' ? ;
 
 # Comments
 COMMENT     = "--" { ? any character except newline ? } NEWLINE ;
 
-# Keywords (reserved by the lexer — kw_list in tools/compile.rail; some,
+# Keywords (reserved by the lexer, kw_list in tools/compile.rail; some,
 # like the effect family, are reserved ahead of surface syntax)
 KEYWORD     = "let" | "in" | "if" | "then" | "else" | "match" | "type"
             | "import" | "module" | "export" | "effect" | "perform"

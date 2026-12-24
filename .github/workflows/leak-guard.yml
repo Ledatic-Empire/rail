@@ -4,7 +4,7 @@ name: Leak guard
 # lands in the public tree. Patterns are the v4.0.1-scrubbed set, broadened to a
 # CGNAT range + fleet/client/drone/secret shapes (see public-branch leak sweep
 # 2026-06-14: 7 of 9 active branches had reverted-scrub leaks because this guard
-# only ran on master/main/next — it now runs on EVERY branch push).
+# only ran on master/main/next; it now runs on EVERY branch push).
 #
 # Self-integrity: the job also fails if this guard file or the /docs/plans/
 # keep-private .gitignore entry is removed, or if any docs/plans/ file becomes
@@ -28,7 +28,7 @@ jobs:
           shell: bash
           run: |
             set -e
-            test -f .github/workflows/leak-guard.yml || { echo "::error::leak-guard.yml is missing — do not remove the guard"; exit 1; }
+            test -f .github/workflows/leak-guard.yml || { echo "::error::leak-guard.yml is missing: do not remove the guard"; exit 1; }
             grep -qE '^/docs/plans/' .gitignore || { echo "::error::.gitignore lost its '/docs/plans/' keep-private entry"; exit 1; }
             tracked=$(git ls-files 'docs/plans/' || true)
             if [ -n "$tracked" ]; then
@@ -44,20 +44,18 @@ jobs:
             # Operator-recon + fleet/CGNAT + client + drone-canary + secret shapes.
             # CGNAT range covers all current+future 100.64.0.0/10 tailnet IPs
             # (the old guard hardcoded specific IPs and missed newer tailnet
-            # nodes; never write live node IPs here — this file is excluded
+            # nodes; never write live node IPs here: this file is excluded
             # from its own scan).
-            # NB: bare ZEMOG/AIGP word-patterns are intentionally NOT here — they
+            # NB: bare ZEMOG/AIGP word-patterns are intentionally NOT here: they
             # false-match CLAUDE.md/SHIMS.md meta-docs that legitimately state the
             # drone code is PRIVATE. Drone protection = the tools/uav/ gitignore +
             # the private repo; MAVSDK stays as a flight-code canary. (macOS git
-            # grep ignores \b — verify \b-patterns on Linux/CI, not locally.)
+            # grep ignores \b: verify \b-patterns on Linux/CI, not locally.)
             patterns='100\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\.[0-9]{1,3}\.[0-9]{1,3}|user@100|/Users/user|\bDetro\b|MAVSDK|Great Lakes|Drive Digital|slack_token[[:space:]]*=|BEACON_TOKEN[[:space:]]*=[[:space:]]*[A-Za-z0-9]|10\.42\.[0-9]{1,3}\.[0-9]{1,3}|10\.(79|87|97|109|115|120)\.[0-9]{1,3}\.[0-9]{1,3}|Lakes (lab|integration|engagement|client)'
             # Excludes:
             #   - the guard itself (documents the patterns)
             #   - CHANGELOG.md (records the scrubs)
             #   - releases/* (frozen attested snapshots; rewriting breaks chains)
-            #     carry literal PRIVATE KEY blocks; not operator data)
-            #     citations coincidentally match the CGNAT range)
             # -I skips binaries (rail_native etc. embed link-time path strings).
             hits=$(git grep -InE "$patterns" -- \
               ':(exclude).github/workflows/leak-guard.yml' \
@@ -65,7 +63,7 @@ jobs:
               ':(exclude)releases/' \
               | grep -v 'leak-guard-allow' || true)
             if [ -n "$hits" ]; then
-              echo "::error::operator-recon / internal / client / drone pattern detected — see v4.0.1 sanitization + 2026-06-14 sweep"
+              echo "::error::operator-recon / internal / client / drone pattern detected: see v4.0.1 sanitization + 2026-06-14 sweep"
               echo "$hits"
               exit 1
             fi

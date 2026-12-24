@@ -1,4 +1,4 @@
--- concurrency.rail — fibers and channels
+-- concurrency.rail: fibers and channels
 --
 -- Demonstrates: spawn, channel, send, recv
 

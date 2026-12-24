@@ -61,7 +61,7 @@ let date = shell "date +%Y-%m-%d"
 let files = shell "ls -1 /tmp"
 ```
 
-The entire stdout output is returned, including trailing newlines. Use `trim` or `split` to clean it up:
+The entire stdout output is returned, including trailing newlines. Use `split` to clean it up:
 
 ```rail
 let date = head (split "\n" (shell "date"))
@@ -254,23 +254,17 @@ append "hello" " world"    -- returns "hello world"
 
 Also available via the `+` operator on strings.
 
-### `trim`
-
-Remove trailing newlines from a string (returns text up to the first newline).
-
-```rail
-trim "hello\nworld"    -- returns "hello"
-```
-
-Note: `trim` in the compiler is defined as `head (split "\n" s)`, so it really just returns the first line.
+There is no `trim` builtin: a call to it is refused at link (`'trim' is not defined`). To keep
+the first line of a string, define it in your program: `trim s = head (split "\n" s)`.
 
 ## Names, errors, arrays and string edges
 
 ### Builtin names are reserved
 
 A top-level definition whose name is a builtin's (`range a b = ...`) is a compile error. Until
-2026-11-18 it compiled and every call still reached the builtin. The one exception is the
-`cat` helper many programs carry (`cat xs = join "" xs`), which is the builtin's own meaning.
+2026-11-18 it compiled and every call still reached the builtin. Since 2026-12-18 that
+includes the `cat` helper many programs carried (`cat xs = join "" xs`): it is refused with the
+fix named. Delete it, and where `cat` was passed as a value write `\xs -> cat xs`.
 
 ### `dyn`
 
@@ -357,7 +351,7 @@ capturing an error and inspecting it sees that error as kept. A capture on the m
 while a worker is live uses main's own handlers. A reported message is cut at 255 bytes.
 
 The cost of a capture that can raise is a `try` per evaluation: one closure allocated for the
-expression (t722), a handler frame and a closure call. Measured 2026-12-20 on the Mini, with
+expression (t722), a handler frame and a closure call. Measured 2026-12-20 on an M4 Pro Mac, with
 the three programs written out in `docs/LOUD_ERROR_AUDIT.md`: 10 million iterations of `let r =
 half i` / `is_error r`, where `half` can raise but never does, take 0.06 s of user time, against
 0.03 s on cd15efd (master before this change, which had no capture and let the error through
@@ -414,12 +408,12 @@ empty `old` returns `s`. `str_split delim s` with an empty `delim` returns `[s]`
 
 ### Literal type errors
 
-The compiler refuses the type errors it can see from a literal: arithmetic on a string, list,
-tuple or lambda literal (`"a" - 1`), such a literal passed to a top-level function that does
-arithmetic on that parameter, a call to a name bound to a literal (`let g = 5` then `g 3`),
-and, since 2026-11-19, the same mistakes made through a name a `let` binds once to a literal
-(`let s = "abc"` then `s - 1`). Anything that needs inference is not checked at compile time;
-`rail types` reports more, and reports some working programs too, so it is advice.
+Arithmetic on a string, list, tuple or lambda literal (`"a" - 1`), such a literal passed to a
+top-level function that does arithmetic on that parameter, and a call to a name bound to a
+literal (`let g = 5` then `g 3`) are compile errors. Since 2026-12-05 they are cases of the
+type gate, which infers types and refuses any clash between two concrete types at
+`file:line:col`, however the value got there (`docs/TYPES.md`). `./rail_native types file.rail`
+prints every function's type and the same errors.
 
 ### Argument counts
 
@@ -480,12 +474,13 @@ char_from_int 98       -- "b"
 ### Searching and parsing strings
 
 The needle comes first. `str_find needle s` is the byte offset of the first match or -1;
-`str_contains needle s` is 1 or 0.
+`str_contains needle s` is a bool: test it with `if`, or compare it with `true` (comparing it
+with `1` is a type error). `show` of it prints `1` or `0`.
 
 ```rail
 str_find "l" "hello"         -- 2
 str_find "z" "hello"         -- -1
-str_contains "ell" "hello"   -- 1
+str_contains "ell" "hello"   -- true
 ```
 
 `parse_int s` reads a leading decimal integer and stops at the first other character:
