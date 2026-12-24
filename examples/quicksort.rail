@@ -1,4 +1,4 @@
--- quicksort.rail — functional quicksort on lists
+-- quicksort.rail: functional quicksort on lists
 --
 -- Demonstrates: recursion, list operations (head, tail, cons, append, length),
 --               custom filter functions, join/show for output

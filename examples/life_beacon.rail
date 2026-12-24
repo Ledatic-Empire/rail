@@ -1,16 +1,16 @@
--- examples/life_beacon.rail — Conway's Game of Life, born from the entropy beacon.
+-- examples/life_beacon.rail: Conway's Game of Life, born from the entropy beacon.
 --
 -- One page demonstrating: pure-Rail HTTPS (TLS 1.3), JSON parsing,
 -- SHA-256 hash chaining, and deterministic replay.
 --
 -- Live mode (no args): fetch the current pulse from the public beacon at
--- https://ledatic.org/entropy/pulse — the SHA-256 of a live MHD plasma
--- frame, a new pulse every ~2 s — and grow a 40x20 toroidal Life universe
+-- https://ledatic.org/entropy/pulse (the SHA-256 of a live MHD plasma
+-- frame, a new pulse every ~2 s) and grow a 40x20 toroidal Life universe
 -- from it. Each generation is folded into a SHA-256 chain:
 --   h_0 = sha256(seed ++ board_0),  h_{n+1} = sha256(h_n ++ board_{n+1})
 -- so the final head commits the pulse and all 33 states.
 --
--- Replay mode: pass a pulse's id and hash — its birth certificate — and
+-- Replay mode: pass a pulse's id and hash (its birth certificate) and
 -- the identical universe unfolds to the identical head. There is no
 -- randomness anywhere: the history is implied by the pulse the moment it
 -- lands; running the program discovers it rather than creates it.
@@ -26,17 +26,19 @@
 --   /tmp/life 2935395 14cd912d68d78f9f47aca40f8c408423e6077fa97ebb51317b5ffdc1b0af7532
 --     → head 98184f764a9565fc498a945d6ae06f24ef16ee4374ce39e95694025a9eabe89f
 --
--- The same algorithm runs in-browser at https://ledatic.org/life — heads
+-- The same algorithm runs in-browser at https://ledatic.org/life: heads
 -- from this binary, that page, and any other faithful implementation
 -- agree bit-for-bit.
 --
 -- Implementation notes:
--- * sha256 arrives transitively via https_client -> tls13 -> hkdf -> hmac
---   (Rail imports are textual and NOT deduped — importing sha256.rail
---   directly here would double-define its symbols).
--- * Transport is leaf-verified TLS 1.3 (https_get_url_unsafe_noverify)
---   rather than the chain-walked default: integrity doesn't ride on the
---   pipe here. The pulse is printed, publicly archived, and hash-chained —
+-- * sha256 arrives through the TLS stack that https_client imports.
+-- * Live mode fetches over the leaf-only path (https_get_url_unsafe_noverify):
+--   TLS 1.3 that checks the leaf certificate's signature but does NOT walk
+--   the chain to the macOS trust store, so it is not the trust model the
+--   README describes; stdlib/https_client.rail says production code must
+--   not call it. The chain-walked default is https_get_url in
+--   stdlib/https_strict.rail. Integrity does not ride on the pipe here:
+--   the pulse is printed, publicly archived, and hash-chained, so
 --   a spoofed pulse births a universe whose birth certificate matches
 --   nothing in the public record.
 
@@ -141,10 +143,10 @@ life_run b h gen =
 
 -- ── beacon fetch (pure-Rail TLS 1.3, leaf-verified) ───────────────────────
 
--- Strip headers at CRLFCRLF *before* scanning for '{' — Cloudflare's
+-- Strip headers at CRLFCRLF *before* scanning for '{': Cloudflare's
 -- Report-To/NEL headers contain JSON objects that a naive first-brace
--- scan happily parses instead of the body. \r can't be written as a
--- literal in Rail strings; synthesize it.
+-- scan happily parses instead of the body. The bytes are built with
+-- char_from_int (a literal "\r" works as well).
 json_body raw =
   let cr = char_from_int 13
   let lf = char_from_int 10

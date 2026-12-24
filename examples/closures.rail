@@ -1,4 +1,4 @@
--- closures.rail — closures and higher-order functions
+-- closures.rail: closures and higher-order functions
 --
 -- Demonstrates: lambdas, nested lambdas, closures capturing variables,
 --               higher-order functions (apply, map, fold, filter)

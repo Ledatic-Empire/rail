@@ -1,7 +1,7 @@
 # tools/fleet
 
-Fleet-wide daemons and orchestration for the Rail compute fleet
-(Mini hub, Air spoke, Pi).
+Fleet-wide daemons and orchestration for a small Rail compute fleet
+(Macs and a Raspberry Pi).
 
 ## Fleet agents: two targets, not two versions
 
@@ -10,11 +10,11 @@ Each file is the agent for one platform. None replaces another.
 | File | Runs on | Why it exists |
 |---|---|---|
 | `fleet_agent_v3.rail` | The Macs (launchd `com.ledatic.fleet`, binary `~/.fleet/fleet_agent_v3`) | Direct TCP control plane, current. |
-| `fleet_agent.rail` (v2, CGI handler) | The Pi | v3 cannot be built on the Pi (cross-compile duplicate symbols, 416 MB RAM). Security fixes made to v3 must be ported here by hand, as 710cd72 was. |
+| `fleet_agent.rail` (v2, CGI handler) | The Pi | v3 cannot be built on the Pi (cross-compile duplicate symbols, too little RAM). Security fixes made to v3 must be ported here by hand, as 710cd72 was. |
 
-## tb_autojoin — walk-away Thunderbolt bridge reconciler
+## tb_autojoin: walk-away Thunderbolt bridge reconciler
 
-`tb_autojoin.sh` + `com.ledatic.tb_autojoin.plist`.
+`tb_autojoin.sh` + `com.ledatic.tb_autojoin.plist.example`.
 
 Runs as root under launchd every 30 s on each TB-cabled node. Enumerates
 `en<N>` interfaces, classifies each as a real TB peer or a stub (USB-C
@@ -26,14 +26,16 @@ Ethernet dongle, Apple's shadow adapters), and reconciles `bridge0`:
 - Toggles the Thunderbolt Bridge service if `bridge0` is `inactive`
   but real peers are present
 
-Plug a cable → fabric self-joins within 30 s. Unplug → stub cleaned
+Plug a cable: the fabric self-joins within 30 s. Unplug: the stub is cleaned
 within 30 s. Walk-away.
 
 ### Install (per node)
 
 ```bash
-echo "10.42.0.X" > ~/.fleet/tb-ip           # Mini=.1, Air=.3 (leak-guard-allow: convention example)
-sudo cp tools/fleet/com.ledatic.tb_autojoin.plist /Library/LaunchDaemons/
+echo "10.42.0.X" > ~/.fleet/tb-ip           # one address per node on the bridge subnet
+# the example names /Users/YOU/projects/rail: point it at this checkout first
+sed "s|/Users/YOU/projects/rail|$PWD|" tools/fleet/com.ledatic.tb_autojoin.plist.example \
+  | sudo tee /Library/LaunchDaemons/com.ledatic.tb_autojoin.plist >/dev/null
 sudo chown root:wheel /Library/LaunchDaemons/com.ledatic.tb_autojoin.plist
 sudo chmod 644        /Library/LaunchDaemons/com.ledatic.tb_autojoin.plist
 sudo launchctl bootstrap system /Library/LaunchDaemons/com.ledatic.tb_autojoin.plist
@@ -62,47 +64,8 @@ sudo rm /Library/LaunchDaemons/com.ledatic.tb_autojoin.plist
 
 ### Observe
 
-- `/var/log/tb_autojoin.log` — one line per interface classified +
+- `/var/log/tb_autojoin.log`: one line per interface classified +
   summary line per pass (rotated at 1 MiB to `.prev`)
-- `/var/log/tb_autojoin.launchd.out|.err` — launchd-captured stdio
+- `/var/log/tb_autojoin.launchd.out|.err`: launchd-captured stdio
   (should stay empty)
-- `sudo launchctl print system/com.ledatic.tb_autojoin` — launchd state
-
-## security_bootstrap — one-shot hardening
-
-`security_bootstrap.sh` + `pf_ledatic_fleet.conf`.
-
-Run once per node. Locks down the fleet control plane (`:9101`) and
-local TLS proxies (`:8443/:8444/:8445`) to loopback + Tailscale + the
-TB mesh only, and forces SSH into key-only mode.
-
-### Install (per node)
-
-```bash
-sudo bash tools/fleet/security_bootstrap.sh
-```
-
-Idempotent — re-run anytime to re-apply. The sshd step validates the
-config with `sshd -t` before restart so a typo can't lock you out.
-
-### Verify
-
-```bash
-sudo pfctl -s rules | grep 9101
-sudo pfctl -s info   | head -2                    # Status: Enabled
-# From a LAN IP that isn't on Tailscale:
-curl -m 3 http://<node-lan-ip>:9101/health        # should time out / be dropped
-# From the same node:
-curl -s http://127.0.0.1:9101/health              # should respond
-```
-
-### Rollback
-
-```bash
-sudo sed -i '' '/^# Fleet control-plane firewall/,/load anchor "ledatic_fleet"/d' /etc/pf.conf
-sudo rm /etc/pf.anchors/ledatic_fleet
-sudo pfctl -f /etc/pf.conf
-# sshd: revert via System Settings → General → Sharing → Remote Login options,
-# or edit /etc/ssh/sshd_config back and kickstart sshd.
-```
-
+- `sudo launchctl print system/com.ledatic.tb_autojoin`: launchd state

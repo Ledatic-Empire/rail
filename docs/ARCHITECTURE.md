@@ -48,7 +48,8 @@ Programs that sit beside the compiler and import down only: `tools/verify` (gate
 | Any change the compiler compiles into itself (its imports, `tools/v5`, `runtime/`) | the source | `./rail_native self` twice, `cmp`, regenerate `docs/STATUS.md` in the same commit |
 | A gate or check | `tools/verify/`, shared helpers in `tools/verify/lib.rail` | plant a defect and see it fail before trusting it |
 
-## Not decided here
+## Kept on purpose
 
-`tools/fleet` waits on an owner action; `dyld_macho.rail` is kept as the reference `link_lib.rail`
-cites. Both are listed in `docs/entropy/PROGRESS.md` under Pending confirmation.
+`tools/v5/dyld_macho.rail` stays (decided 2026-11-27) as the reference `link_lib.rail` cites.
+`tools/fleet` stays by the owner's decision of the same day, while a daemon still runs from it;
+its removal waits on that daemon moving.

@@ -1,4 +1,4 @@
-# Independent semantic differential testing, milestones 1 and 2
+# Independent semantic differential testing, milestones 1 to 3
 
 `semantic.py` complements `diff_fuzz.rail`. Its reference evaluator runs in
 CPython rather than in a binary built by Rail. It imports no Rail compiler code
@@ -23,13 +23,14 @@ output directory for each campaign; existing repros are never overwritten.
 selects the working directory for compiler resource lookup. This first milestone
 targets native macOS ARM64, using the existing `--out-prefix` compiler interface.
 
-Each campaign runs eight hand-written controls followed by `--cases` generated
+Each campaign runs 21 hand-written controls (`controls()` in
+`semantic.py`) followed by `--cases` generated
 expressions. Every expression is tested in four positions: a function's tail
 body, a `show` argument, a let-bound value, and a comparison operand. The
 comparison wrapper checks equality to the independently evaluated reference
 integer and must print 1. This checks the whole value, not just its sign.
 Thus 20 generated expressions plus
-8 controls result in 112 native comparisons. Reduction and replay preserve the
+21 controls result in 164 native comparisons. Reduction and replay preserve the
 failing position. Older saved cases without a position replay as arguments.
 Generation is seeded, depth-limited (default 3, maximum 5), and uses
 only in-scope variable names. Leaf literals are mostly in `[-10, 10]`, with one
@@ -38,8 +39,8 @@ in eight drawn from the 16-bit tagged-immediate boundary (32767, 32768, 65536,
 and regenerated, with a bounded rejection budget. Saved ASTs are the durable
 replay format; Python version and schema version are recorded.
 
-The `semantic` CI job runs the oracle tests and a fixed seed-42 campaign of 20
-generated cases plus the eight controls. Failure repros are uploaded as a CI
+The `examples` CI job runs the oracle tests and a fixed seed-42 campaign of 20
+generated cases plus the controls. Failure repros are uploaded as a CI
 artifact. Larger local campaigns can use different seeds and depths.
 
 ## Milestone 2 (2026-09-07): floats, functions, loops
@@ -52,8 +53,8 @@ artifact. Larger local campaigns can use different seeds and depths.
   operators (`+. -. *. /.`) require two floats; bare operators on two floats
   are IEEE binary64 as in Python; `%` on floats is out of domain; results must
   be finite, zero or normal, and at most 1e30 in magnitude.
-- **Mixed int/float arithmetic is excluded by default** (`--mixed` includes
-  it) because it is a known live defect (`known/mixed_int_from_fn`).
+- **Mixed int/float arithmetic is included by default** (`--no-mixed` excludes
+  it) since 2026-09-11, when `known/mixed_int_from_fn` was fixed.
 - **Hoisted user functions** (`fn2`): one to four parameters, body drawn from
   the same grammar in bare operators, applied to generated arguments. This is
   the thin-inference zone (float-ness known only from call sites).
@@ -94,8 +95,8 @@ to one program, `mul2c a b = a * b` returning 0.12500000000000006
 
 ## Specified subset
 
-Programs are pure expressions wrapped in `main`, print exactly one integer and
-a newline, then return 0. The JSON AST is independently evaluated and rendered
+Programs are pure expressions wrapped in `main`, print exactly one value and
+a newline (plus the lines milestone 3's printing callees write), then return 0. The JSON AST is independently evaluated and rendered
 as Rail source. This is **an AST interpreter, not a parser for arbitrary Rail**.
 
 - Integer literals and all evaluated arithmetic intermediates lie in
@@ -109,13 +110,15 @@ as Rail source. This is **an AST interpreter, not a parser for arbitrary Rail**.
 - Nonrecursive `let`, lexical variable lookup, single-argument functions,
   first-class closures and application. Closures capture the environment at
   definition; shadowing at the call site cannot replace a captured binding.
-  Call-by-value evaluation is left to right. The subset has no effects, so it
-  cannot establish observable ordering of side effects.
+  Call-by-value evaluation is left to right. Apart from milestone 3's printing
+  callees the subset has no effects, so it does not test the ordering of side effects.
 - Integer list literals, `length`, and `head`/`tail` on nonempty lists.
 - The reference interpreter has shared evaluation fuel (10,000 AST visits).
   Exhaustion is an out-of-domain condition, never a matching native timeout.
 
-Excluded for now: floating point, integer overflow, recursion, ADTs/pattern
+The grammar of milestones 2 and 3 above adds floats, hoisted functions, tail
+loops, folds and printing callees to this subset. Excluded for now: integer
+overflow, recursion other than those tail loops, ADTs/pattern
 matching, effects, arbitrary source parsing, FFI, GC stress and cross-backend
 execution. A disagreement is a **candidate** compiler, renderer, or oracle bug;
 it is not automatically a confirmed miscompilation.

@@ -1,4 +1,14 @@
 #!/usr/bin/env bash
+# RETIRED. Do not use: kept for its history only, and it exits at once.
+#
+# Its page list no longer matches the pages drift_audit.sh checks (it edits
+# aliens.html and not now.html), it writes a test count from the v3 era into the
+# banners, and it stashes in the site's working tree. drift_audit.sh no longer
+# calls it. The site's version banners are changed by hand in the site's own
+# repository at release time (docs/RELEASES.md, step 7).
+echo "site_bump_pr.sh is retired: change the site's version banners by hand in the site repository (docs/RELEASES.md)." >&2
+exit 1
+
 # site_bump_pr.sh — open a PR against Ledatic-Empire/ledatic-site that
 # bumps the public version banner across 8 HTML pages from the current
 # live value to a target version.
@@ -286,7 +296,7 @@ $bumped of ${#PAGES[@]} pages updated.
 
 - [ ] Review the diff (should only be 5–8 single-line replacements per page).
 - [ ] Add the \`$VERSION\` release card to \`changelog.html\` and \`rail.html\` from CHANGELOG.md.
-- [ ] Deploy: \`CF_TOKEN=\$(cat ~/Desktop/rings) ./deploy.sh\`
+- [ ] Deploy: \`CF_TOKEN=\$(cat <the Cloudflare token file>) ./deploy.sh\`
 
 ## Seeded from CHANGELOG.md
 

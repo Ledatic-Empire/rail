@@ -75,7 +75,6 @@ Output:
 - `map` applies a function to every element
 - `fold` reduces a list with an accumulator
 - `head`, `tail`, `reverse`, `length` are list builtins
-- Use named functions with `fold` and `filter` (not lambdas)
 
 ---
 
@@ -110,7 +109,7 @@ Hello, Rail!
 the-quick-brown-fox
 fox, brown, quick, the
 Rail was here
-2026-03-22
+2026-12-24
 ```
 
 - `cat` concatenates a list of strings
@@ -217,7 +216,7 @@ main =
 
   -- Lambdas with map
   let doubled = map (\x -> x * 2) [1, 2, 3, 4, 5]
-  let _ = print (join ", " (map show doubled))
+  let _ = print (join ", " (map (\x -> show x) doubled))
   0
 ```
 
@@ -232,8 +231,9 @@ Output:
 
 - `\x -> body` creates a lambda
 - `\a -> \b -> body` creates a multi-param closure (nested lambdas are flattened)
-- Closures capture up to 4 variables from the enclosing scope
-- Lambdas work with `map` but may segfault with `filter` (use named functions for `filter`)
+- Closures capture any number of variables from the enclosing scope
+- Lambdas work with `map`, `filter` and `fold`
+- A builtin such as `show` is not a value: pass it wrapped in a lambda (`map (\x -> show x) xs`)
 
 ---
 
@@ -248,10 +248,10 @@ main =
   let _ = print (show result)
 
   -- Equivalent to: inc (head (reverse [1, 2, 3]))
-  -- Reads much more naturally with pipes
 
+  -- The piped value becomes the last argument: fold (\a -> \b -> a + b) 0 (range 101)
   let total = range 101 |> fold (\a -> \b -> a + b) 0
-  -- Nope -- fold needs a named function for reliability
+  let _ = print (show total)
   0
 ```
 
@@ -259,9 +259,10 @@ Output:
 
 ```
 4
+5050
 ```
 
-- `x |> f` is equivalent to `f x`
+- `x |> f` is equivalent to `f x`, and `x |> f a` to `f a x`
 - Chains read left-to-right instead of inside-out
 
 ---
@@ -303,7 +304,7 @@ Output (HOME varies):
 - `foreign` declares a C function from the linked libraries
 - Default return type is tagged integer
 - `-> str` / `-> ptr` returns a raw pointer
-- `-> float` returns a boxed float
+- `-> float` returns a float
 - Integer args are automatically untagged; float args are unboxed
 
 ---
@@ -383,25 +384,25 @@ import "stdlib/list.rail"
 
 main =
   -- Parse JSON
-  let data = parse_json "{\"name\": \"Rail\", \"tests\": 70}"
+  let data = parse_json "{\"name\": \"Rail\", \"version\": 6}"
   let name = json_str (json_get data "name")
-  let tests = json_int (json_get data "tests")
+  let version = json_int (json_get data "version")
 
   -- Format output
-  let _ = print (name ++ " passes " ++ show tests ++ "/70 tests")
+  let _ = print (cat [name, " version ", show version])
 
   -- List operations
   let xs = range 10
   let _ = print (show (sum xs))
   let first5 = take 5 xs
-  let _ = print (join ", " (map show first5))
+  let _ = print (join ", " (map (\x -> show x) first5))
   0
 ```
 
 Output:
 
 ```
-Rail passes 70/70 tests
+Rail version 6
 45
 0, 1, 2, 3, 4
 ```

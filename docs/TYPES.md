@@ -91,7 +91,7 @@ handles and are checked as such; what travels through a channel or comes back fr
 A field declared `dyn` (`| Box dyn`) is dynamic because it says so.
 
 **What it found the day it was switched on** (2026-12-05, every tracked `.rail` file):
-`tools/lsp_server.rail` named a parameter `json_str` and then called it (a string, called);
+the LSP server (since removed from the tree) named a parameter `json_str` and then called it (a string, called);
 `tools/test/ftell_read_smoke.rail` read the string `read_file_bytes` returns as an array
 and had died by signal since 2026-11-18; three drivers handed the assembler a list where it
 takes its label table; and 60 places in the stdlib built a record in an array of mixed types.

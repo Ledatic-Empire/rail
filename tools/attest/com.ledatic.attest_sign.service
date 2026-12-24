@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-User=zemog
+User=<user>
 WorkingDirectory=<HOME>
 ExecStart=/usr/bin/python3 <HOME>/.ledatic/witness/pi_sign_server.py
 Restart=always

@@ -1,4 +1,4 @@
--- lists.rail — list operations
+-- lists.rail: list operations
 --
 -- Demonstrates: cons, head, tail, length, reverse, append, range,
 --               map, fold, filter, join

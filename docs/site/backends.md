@@ -19,15 +19,15 @@ This is the primary target. No flags, no setup.
 ```
 
 ```
-Compiling examples/hello.rail (244 chars)...
-wrote /tmp/rail_hello_5sNjR2/hello (66520 bytes); imports=10 rebases=11 main@0x1000005ac
+Compiling examples/hello.rail (<n> chars)...
+wrote /tmp/rail_hello_<random>/hello (<size> bytes); imports=<n> rebases=<n> main@<address>
   link: OK
 hello, rail
 3628800
 42
 ```
 
-`rail_native` uses the system's `as` and `ld` directly. No libc; the runtime (allocator, GC, string ops, list ops) is ARM64 assembly emitted inline.
+`rail_native` assembles, links and signs the binary in process: no `as`, `ld` or `codesign` runs. The runtime (allocator, GC, string ops, list ops) is ARM64 assembly emitted inline.
 
 ## Linux ARM64 (ELF)
 
@@ -37,14 +37,11 @@ hello, rail
 
 If you have `aarch64-elf-as` and `aarch64-elf-ld` on `PATH` (look for `aarch64-elf-binutils` via Homebrew or your distro), this produces `/tmp/rail_linux`. `scp` it to a Pi Zero 2 W and run.
 
-Without the cross-tools:
+Without the cross-tools the build is refused and nothing is written:
 
 ```
 Cross-compiling examples/hello.rail for Linux ARM64...
-  as: /bin/sh: /opt/homebrew/bin/aarch64-elf-as: No such file or directory
-  ld: /bin/sh: /opt/homebrew/bin/aarch64-elf-ld: No such file or directory
-  Binary: /tmp/rail_linux
-  /tmp/rail_linux: cannot open `/tmp/rail_linux' (No such file or directory)
+  as: /opt/homebrew/bin/aarch64-elf-as is not installed (aarch64-elf-binutils); nothing written
 ```
 
 To install on macOS:
@@ -63,8 +60,9 @@ runtime's C calls are `tools/linux_libc.s`):
   `show`) are the same as on macOS. Before 2026-11-19 an error inside `try` ended the program
   with status 1 and floats printed with six decimals.
 
-**Conformance:** no CI job executes this backend. `tools/test/linux_arm64_check.sh user@host`
-runs the programs in `tools/test/linux_arm64/` on macOS and on an aarch64 Linux host and
+**Conformance:** CI's `bounds-linux-arm64` job runs the bounds cases
+(`tools/verify/linux_arm64_bounds.sh`) on an arm64 Linux runner. The rest is checked by hand:
+`tools/test/linux_arm64_check.sh user@host` runs the programs in `tools/test/linux_arm64/` on macOS and on an aarch64 Linux host and
 requires the same output and exit status (16,378 float strings among them).
 
 ## Linux x86_64 (source-only)
@@ -74,22 +72,23 @@ requires the same output and exit status (16,378 float strings among them).
 ```
 
 ```
-Compiling examples/hello.rail (244 chars)...
-  Assembly: /tmp/rail_x86.s (1495 chars)
-  No local x86_64 assembler. scp to target and build with: gcc -o prog /tmp/rail_x86.s
-  Try: scp /tmp/rail_x86.s <user>@<host>:~ && ssh <user>@<host> 'gcc -o rail_x86 rail_x86.s && ./rail_x86'
+Compiling examples/hello.rail → x86_64 (<n> chars)...
+  Assembly: /tmp/rail_x86.s (<n> chars)
+  No local x86_64 assembler. Install x86_64-elf-as / x86_64-elf-ld, or copy /tmp/rail_x86.s to a Linux x86_64 host and assemble there.
 ```
 
-Rail emits the GAS assembly directly; assemble on the target with `gcc -o prog /tmp/rail_x86.s`. This is intentional — the x86_64 backend was bootstrapped for the Razer WSL test fleet rather than for cross-tools-on-mac. The x86 runtime asm lives at `tools/x86_rt.s`.
+With `x86_64-elf-as` on `PATH` the assembly is also assembled locally (`as: OK`); a Mac has no x86_64 libc, so the link is reported as not done and the assembly stays the product.
+
+Rail emits the GAS assembly directly; assemble on the target with `gcc -o prog /tmp/rail_x86.s`. The x86 runtime asm lives at `tools/x86_rt.s`.
 
 **Conformance:** CI's `numerics-x86` job (Linux x86_64) builds and runs the known-case corpus, `python3 tools/fuzz/x86_known.py run` over `tools/fuzz/known/x86_cases.json`; that is the only place this backend executes. `rail_native x86` itself reports an undefined name and a failed assemble with exit 1 (2026-11-19). The Docker script that once reported 71/79 here was removed on 2026-11-19: it copied a stub file that had left the tree, so it could not run.
 
 ## Adding a backend
 
-Look at `tools/compile.rail` around line 9630 (`main`): the `cmd` dispatch table. Each backend is roughly:
+Look at `main`, at the end of `tools/compile.rail`: the `cmd` dispatch table. Each backend is roughly:
 
 1. A new "emit" pass that walks the AST.
-2. A driver function (`compile_x86`, `dispatch_linux`, etc.) that calls the right assembler/linker via `shell`.
+2. A driver function (`compile_x86`, `compile_linux`) that assembles and links: in process for macOS, through `shell` and binutils for the Linux targets.
 3. A runtime or startup file under `tools/`.
 
 The Cortex-M4 and RISC-V backends (about 600 lines together) were removed on 2026-10-19: no board or emulator here could test them. They are in tag `archive/tier1-precut-2026-10-19`.

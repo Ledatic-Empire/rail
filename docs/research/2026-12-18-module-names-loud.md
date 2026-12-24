@@ -4,9 +4,9 @@ Research step, 2026-12-18. Nothing in the compiler changes here. The owner's dec
 2026-12-18: any name collision or ambiguity is a compile-time error, never a guess. Before a fix,
 every documented case is recorded so that one rule can be designed to answer them all.
 
-Open decisions this answers (`docs/handoff/2026-12-13.md` items 8 to 10,
-`docs/handoff/2026-12-13-module-names-pr.md` "Not in this slice", `docs/handoff/2026-12-17.md`
-item 1, `docs/NAMESPACES_DESIGN.md` sections 7 and 8):
+Open decisions this answers (the session notes of 2026-12-13, items 8 to 10, and of the
+module-names pull request, "Not in this slice"; the session notes of 2026-12-17, item 1;
+`docs/NAMESPACES_DESIGN.md` sections 7 and 8):
 
 - (a) a module's definition against a builtin of the same name
 - (b) visibility through a direct import only, or transitive
@@ -14,7 +14,7 @@ item 1, `docs/NAMESPACES_DESIGN.md` sections 7 and 8):
 
 ## Sources searched
 
-- `docs/handoff/2026-12-13.md`, `2026-12-13-module-names-pr.md`, `2026-12-14.md`, `2026-12-17.md`
+- the session notes of 2026-12-13 (two, one of them the module-names pull request's), 2026-12-14 and 2026-12-17 (not in this repository)
 - `docs/NAMESPACES_DESIGN.md` (sections 1, 7, 8), `docs/language-reference.md` (Import System)
 - the suite: t60, t72 (`as`), t237 (diamond), t270, t292 (builtin at top level), t467 (local
   called like a builtin), t475 and t481 (labels), t491 to t518 (module names, in
@@ -36,10 +36,10 @@ by a rule the program never states, where LOUD refuses), **loud** (refused today
 
 | # | case | source | today (actual) | kind | LOUD rule wants |
 |---|---|---|---|---|---|
-| c01 | `import "lib.rail" as M`; lib `helper x = x + 1`, `pub x = helper x`; program `helper x = x * 100`; prints `M_pub 5` | handoff 12-13 "Found and not fixed" | `500`, rc 0 | silent wrong | `6` (lib resolves in its own scope) |
+| c01 | `import "lib.rail" as M`; lib `helper x = x + 1`, `pub x = helper x`; program `helper x = x * 100`; prints `M_pub 5` | session notes 12-13 "Found and not fixed" | `500`, rc 0 | silent wrong | `6` (lib resolves in its own scope) |
 | c02 | same lib `as M`, no program `helper` | NAMESPACES 1, language-reference `as` example | `error: 'helper' is not defined; did you mean 'M_helper'?`, rc 1 | wrong refusal | `6` |
-| c03 | lib `_p x = 5`, `pub x = _p x`; program `_p x = 7`; prints `pub 1` | handoff 12-13 | `7`, rc 0 | silent wrong | `5` (`_p` is the lib's own, never exported) |
-| c04 | same lib, no program `_p` | handoff 12-13 | `error: '_p' is not defined`, rc 1 | wrong refusal | `5` |
+| c03 | lib `_p x = 5`, `pub x = _p x`; program `_p x = 7`; prints `pub 1` | session notes 12-13 | `7`, rc 0 | silent wrong | `5` (`_p` is the lib's own, never exported) |
+| c04 | same lib, no program `_p` | session notes 12-13 | `error: '_p' is not defined`, rc 1 | wrong refusal | `5` |
 | c05 | `import "lib.rail" as M`, program calls bare `pub 5` | constructed | `error: 'pub' is not defined; did you mean 'pow'?`, rc 1 | loud | refuse (better message: imported as `M_pub`) |
 | c06 | `import ... as M` and the program defines `M_pub` itself | constructed | `500` (program's), rc 0 | silent guess | refuse, naming both |
 | c07 | program `range a b = a + b` | t292 | `error: 'range' is a builtin; ...`, rc 1 | loud | refuse |
@@ -54,7 +54,7 @@ by a rule the program never states, where LOUD refuses), **loud** (refused today
 | c16 | two imports define `helper`, program uses it | t493 | `error: 'helper' could be the one in a.rail or the one in b.rail`, rc 1 | loud | refuse |
 | c17 | two imports define `helper`, each uses its own, program does not | t492 | `6 7`, rc 0 | ok | `6 7` |
 | c18 | main imports a (which imports c, defining `helper`) and b (defining `helper`); main uses `helper` | constructed from t506 | `error: 'helper' could be the one in c.rail or the one in b.rail`, rc 1 | wrong refusal | `7` (only b is a direct import) |
-| c19 | program `getenv x = 0` (a C name the runtime calls) | handoff 12-13, NAMESPACES 8 | links, `Segmentation fault: 11`, rc 139 | silent wrong | refuse (later: a label prefix makes it legal) |
+| c19 | program `getenv x = 0` (a C name the runtime calls) | session notes 12-13, NAMESPACES 8 | links, `Segmentation fault: 11`, rc 139 | silent wrong | refuse (later: a label prefix makes it legal) |
 | c20 | program and its import each define `str_unwrap` (a runtime label) | NAMESPACES 8 "escapes the runtime-label refusal" | `6 500`, rc 0 | silent guess | refuse, as c21 |
 | c21 | program `strlen s = 42` | NAMESPACES 1, t481 | `asm: '_strlen' is defined twice ...`, `link: refused`, rc 1 | loud | refuse |
 | c22 | two imports each define constructor `Box` | NAMESPACES 1, guard | `error: 'Box' is defined twice, differently`, rc 1 | loud | refuse while types stay flat |

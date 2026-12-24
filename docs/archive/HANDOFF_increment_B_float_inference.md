@@ -192,7 +192,7 @@ cmp /tmp/gen2 /tmp/rail_self  # MUST be byte-identical (gen2==gen3)
 ## 5. Gotchas (earned, don't relearn)
 - ASCII-only inside any string literal that flows to `.asciz` (no em-dash/curly quotes). Comments OK.
 - DATA SECTION BUG: new data-section labels may not propagate in 1 cycle — see `CLAUDE.md`.
-- The float param-handling trap memory: `~/.claude/projects/-Users-ledaticempire/memory/feedback_rail_float_user_fn_args.md` (now records A/A+ FIXED).
+- The float param-handling trap: recorded in a session memory note (now records A/A+ FIXED).
 - Diff fuzzer is int-only grammar — it guards against int-path regressions, not float correctness;
   the explicit float tests are your float guard.
 - Don't reintroduce float_arr/out-cell workarounds in the test — the point is that natural code works.

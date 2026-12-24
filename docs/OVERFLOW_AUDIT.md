@@ -21,7 +21,7 @@ line. Test numbers are the suite's (`./rail_native test`, `tools/compile.rail`, 
   batch of sites reverted in the source, a compiler built from it through the lock, and that
   compiler's whole suite run through the lock. Each batch's sites are held by tests that differ,
   where possible.
-- **After the reboot, 2026-12-19.** The Mini rebooted on 2026-12-18 before B6 ran, and the scratch
+- **After the reboot, 2026-12-19.** The machine rebooted on 2026-12-18 before B6 ran, and the scratch
   trees and logs of everything above went with `/tmp`: the switch plants and B1 to B5 are that
   day's record, on 02f64da, and were not run again. What was run on 2026-12-19, on the tree of the
   commit that added this file (`tools/compile.rail` sha256 `1256b21b...`, seed `f5fbb193...`,

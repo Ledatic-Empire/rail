@@ -31,15 +31,10 @@
     "configuration": {
       "title": "Rail",
       "properties": {
-        "rail.path": {
-          "type": "string",
-          "default": "rail",
-          "description": "Path to the rail_native binary (fallback if LSP server not found)"
-        },
         "rail.lspPath": {
           "type": "string",
           "default": "",
-          "description": "Explicit path to lsp_server.py (auto-detected if empty)"
+          "description": "Path to tools/lsp_server.py in a Rail checkout (auto-detected from the workspace if empty)"
         }
       }
     }

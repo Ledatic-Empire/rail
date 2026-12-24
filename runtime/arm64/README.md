@@ -15,7 +15,7 @@ files at lines 4546 to 5050 of master `470cde9`, 110 KB, 18% of the file; the da
 ## How it reaches a binary
 
 1. `./rail_native run tools/gen_runtime.rail` reads every file named in its `rt_units` list and
-   writes `tools/runtime_arm64.rail` (the 21 code files) and `tools/runtime_arm64_data.rail`
+   writes `tools/runtime_arm64.rail` (the 20 code files) and `tools/runtime_arm64_data.rail`
    (`data.s`): the same constants as Rail string literals. Both files are generated and
    committed; do not edit them.
 2. `tools/compile.rail` imports each where its constants used to be written, and `runtime_asm`

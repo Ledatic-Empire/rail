@@ -153,11 +153,9 @@ Not checked, or not yet:
 - **The turns of a self tail loop** each check `requires`, but only the call the loop's caller
   made checks `ensures` (above).
 - **Lambdas** cannot carry a contract. Only top-level definitions can.
-- **Qualified imports** (`import "x.rail" as M`): a function with an `ensures` clause calls
-  `f.contract`, which the prefix renames to `M_f.contract` while the call keeps the old name, so
-  the program is refused at link. This is a defect of qualified imports, not of contracts: on
-  master `cd15efd` any function of a qualified import that calls another of its file's functions
-  is refused the same way (`'isq' is not defined; did you mean 'L_isq'?`, measured 2026-12-18).
+- **Qualified imports** (`import "x.rail" as M`) carry contracts since `as M` was rebuilt on
+  2026-12-18 (t524), but no suite case holds a contracted function under `as M`; it rests on the
+  measurement in the table below.
 - **Linux ARM64** builds and links a contract program (`rail_native linux`), but no Linux
   ARM64 binary with a contract had been run as of 2026-12-18.
 
@@ -330,7 +328,7 @@ Claims no suite case holds, and what each rests on:
 | a lambda cannot carry a contract | scope, measured 2026-12-19: `\x requires x > 0 -> x` is refused by the lambda parser with the same message on master's seed; in `\x requires -> ...` the word is a parameter |
 | the x86-64 program runs and exits 1 | open: no x86-64 machine here. The same file built for arm64 prints `4500001500000`, `2` and exits 1 with the message on stderr (measured 2026-12-19), which is what `x86_cases.json` expects. Next step: CI's numerics-x86 job prints `ok x86_contract_violated` on the pull request |
 | Linux ARM64 | open, stated as not run: `rail_native linux` builds a static aarch64 ELF of a contract program (measured 2026-12-19), and nothing has run one. Next step: run it on the Pi, expect exit 1 and the message |
-| qualified imports | open, a defect of qualified imports stated under Not checked, measured 2026-12-19: through `import "lib.rail" as L` a function with an `ensures` clause is refused at link (`'nonneg.contract' is not defined`), one with `requires` clauses only runs and names `lib.rail`, and master's seed refuses a contract-free `root n = isq n 0` the same way (`'isq' is not defined; did you mean 'L_isq'?`). Whether `import ... as M` is rebuilt or removed is not decided (language reference, Known defects). Next step, if it is rebuilt: the prefix pass renames the calls inside the import's own functions, then a case with `L_pos_sqrt` |
+| qualified imports | measured 2026-12-24 on this tree's seed, no suite case: with `lib.rail` defining `isq`, `nonneg x requires x >= 0 ensures result >= 0 = isq x 0`, `pos_only x requires x > 0 = x * 2` and `big x ensures result > 100 = x + 1`, a program that does `import "lib.rail" as L` prints `4` for `L_nonneg 17`, `10` for `L_pos_only 5` and `201` for `L_big 200`, exit 0; `L_nonneg (-3)` stops with `lib.rail:2: contract violated: requires x >= 0 in nonneg`, `L_pos_only 0` with `lib.rail:3: contract violated: requires x > 0 in pos_only` and `L_big 5` with `lib.rail:4: contract violated: ensures result > 100 in big`, each exit 1. Until `as M` was rebuilt on 2026-12-18 (t524) the `ensures` case was refused at link (`'nonneg.contract' is not defined`). Next step: a suite case with these programs |
 
 ### Final verification, 2026-12-20
 
@@ -378,8 +376,7 @@ check is the first rung on that ladder, and the later rungs build on it:
    be refused by an independent checker of the record.
 3. **Then: loops.** Inferred or written invariants for self tail loops, so that `ensures` can be
    proved for every turn and not only checked for the outermost call.
-4. **Then: tie the proof to the bytes.** Translation validation (`docs/research/` ranks it
-   item 7) checks that the binary computes what the proved tree says. This is the property
+4. **Then: tie the proof to the bytes.** Translation validation checks that the binary computes what the proved tree says. This is the property
    Rattle claims: a proof that reaches the executable.
 
 Each rung keeps the run-time check as the fallback. A clause nothing proves is still checked, so

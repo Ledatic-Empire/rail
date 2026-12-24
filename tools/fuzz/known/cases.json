@@ -238,5 +238,10 @@
   "fixed",
   "3001\n4003",
   "a bare parameter argument read after an expression argument overwrote its register (f (a + b) a (n - 1)); was 3003 6006 (rail-lab fuzz A1)"
+ ],
+ "float_recursive_adt_walker": [
+  "fixed",
+  "6.28",
+  "a self-recursive ADT walker returning float (evalf l + evalf r): the result's float-ness was not inferred through the recursion and the sum printed garbage bits (diff_fuzz, 2026-05-12); passes on the seed of 2026-12-24, the fixing change not identified"
  ]
 }

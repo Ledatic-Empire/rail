@@ -9,9 +9,9 @@ sentence without a test is marked so.
 
 | Triple | Machine | How |
 |---|---|---|
-| `arm64-apple-darwin25.6` | the Mini and the Air (macOS 26.6.2, build 25G83) and GitHub's `macos-latest` runner | the suite (`./rail_native test`) |
-| `aarch64-linux` | Pi Zero 2 W (Debian 12, kernel 6.6.51); built on the Mini by `./rail_native linux`, assembled by GNU `aarch64-elf-as`, statically linked against `tools/linux_libc.s` (no glibc on the path) | `tools/verify/numerics_probe.rail` cross-compiled and run there, 2026-10-22 |
-| `x86_64-linux` | the `x86` backend | nothing below is claimed; nothing was measured |
+| `arm64-apple-darwin25.6` | two Apple silicon Macs (macOS 26.6.2, build 25G83) and GitHub's `macos-latest` runner | the suite (`./rail_native test`) |
+| `aarch64-linux` | Pi Zero 2 W (Debian 12, kernel 6.6.51); built on a Mac by `./rail_native linux`, assembled by GNU `aarch64-elf-as`, statically linked against `tools/linux_libc.s` (no glibc on the path) | `tools/verify/numerics_probe.rail` cross-compiled and run there, 2026-10-22 |
+| `x86_64-linux` | the `x86` backend, on CI's `ubuntu-latest` runner | CI's `numerics-x86` job (`tools/verify/numerics_vs_c`), for sentence 18 only; nothing else below is claimed for it |
 
 The Linux column is also an assembler cross-check: a different assembler encoded the same
 instructions and the bits agree.
@@ -108,7 +108,7 @@ is its output on macOS, and the Linux run differed only on the two lines sentenc
 15. A `float_arr` holds raw doubles; `f32_write`/`f32_read` round each double to the nearest
     float32 on the way to the file and back.
     Test t104. Measured `arm64-apple-darwin25.6`; `aarch64-linux` by the beacon's planes file,
-    byte-identical to the Mini's for the 38-frame record (2026-10-21).
+    byte-identical to the Mac's for the 38-frame record (2026-10-21).
 16. Float text is not a cross-platform judge. `show_float` (12 significant digits) and
     `show_float_exact` (`%.17g`, which round-trips the double) go through the platform's
     `snprintf`: on macOS `show_float_exact (0.1 + 0.2)` is `0.30000000000000004`; on the Linux
@@ -143,7 +143,7 @@ is its output on macOS, and the Linux run differed only on the two lines sentenc
     the same across libcs, not pinned here. A program on the replay path uses sentence 6 instead.
     No test pins libm's bits, by design; t258's last line is the only reference to it.
     Measured 2026-10-29 (crossvendor raillane R1, `probe64.rail` against `probe64.c`): libm `fma`
-    through `foreign fma a b c -> float` agrees with C's `fma` bit for bit on the Mini and the Air
+    through `foreign fma a b c -> float` agrees with C's `fma` bit for bit on two Apple silicon Macs
     (IEEE 754-2008 requires fma correctly rounded, so this is the one libm name that may be
     relied on; still not pinned by a test), and libm `exp` agreed between Apple's libm and glibc
     2.39 on the eight values probed, which proves nothing. A user-declared foreign float fn's
@@ -163,7 +163,7 @@ is its output on macOS, and the Linux run differed only on the two lines sentenc
 The integer sentences (1 to 6) and the float sentences 7 to 15 are the substrate the attestation
 claims rest on, on `arm64-apple-darwin25.6` by the suite and on `aarch64-linux` by the probe and
 the beacon's replay. The entropy beacon's record (rail-plasma) replays on both: the 38-frame
-record of 2026-10-21 reproduces the Mini's digest on the Pi, with no libm, no `atof` and no
+record of 2026-10-21 reproduces the Mac's digest on the Pi, with no libm, no `atof` and no
 `snprintf` on its path.
 
 Provenance, not correctness: a bit-identical result proves the same computation ran, not that

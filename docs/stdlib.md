@@ -1,6 +1,8 @@
 # Rail Standard Library
 
-81 modules in `stdlib/` (`ls stdlib/*.rail`). This page documents the core set; every module is import-able the same way:
+The module count is a row of [STATUS.md](STATUS.md), measured from the tree. This page
+documents a core set; [site/stdlib.md](site/stdlib.md), generated from the sources by
+`tools/docs/gen_stdlib_ref.rail`, covers every module. Every module is imported the same way:
 
 ```rail
 import "stdlib/<module>.rail"
@@ -16,7 +18,7 @@ import "stdlib/<module>.rail" as M
 
 ## base64
 
-**Pure Rail Base64 encode/decode.** Uses `shell` calls for character code conversion (ASCII only).
+**Pure Rail Base64 encode/decode.** Character codes go through the `char_to_int` and `char_from_int` builtins.
 
 ```rail
 import "stdlib/base64.rail"
@@ -84,22 +86,22 @@ import "stdlib/file.rail"
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `open_read` | `path -> ptr` | Open file for reading. Returns 0 on failure. |
-| `open_write` | `path -> ptr` | Open file for writing. |
-| `open_append` | `path -> ptr` | Open file for appending. |
-| `close` | `fp -> int` | Close a file pointer. |
+| `open_read` | `path -> int` | Open file for reading. Returns a file descriptor, 0 on failure. |
+| `open_write` | `path -> int` | Open file for writing. |
+| `open_append` | `path -> int` | Open file for appending. |
 | `slurp` | `path -> string` | Read entire file contents (wraps `read_file`). |
 | `spit` | `path content -> int` | Write string to file (wraps `write_file`). |
 
 ### Low-Level FFI
 
-Also exports: `fopen`, `fclose`, `fread`, `fwrite`, `fseek`, `ftell`.
+Also exports: `fopen`, `fclose`, `fread`, `fwrite`, `fseek`, `ftell`. Close a file with
+`fclose fp`; the module defines no `close` (that name is `stdlib/socket.rail`'s, for sockets).
 
 ---
 
 ## hash
 
-**Pure Rail hash functions.** FNV-1a 32-bit hash with a simple hash table implementation.
+**Pure Rail hash table and string set.** The DJB2 string hash, 8192 buckets.
 
 ```rail
 import "stdlib/hash.rail"
@@ -109,12 +111,15 @@ import "stdlib/hash.rail"
 
 | Function | Signature | Description |
 |----------|-----------|-------------|
-| `hash_string` | `string -> int` | FNV-1a 32-bit hash of a string. |
-| `hash_int` | `int -> int` | Hash an integer (converts to string first). |
-| `ht_new` | `_ -> hashtable` | Create a new hash table (64 buckets). |
+| `djb2` | `string -> int` | DJB2 hash of a string. |
+| `ht_new` | `_ -> hashtable` | Create a new hash table. |
 | `ht_put` | `ht key value -> hashtable` | Insert/update a key-value pair. |
 | `ht_get` | `ht key -> string` | Look up a value in a table of strings. Returns "" if not found. |
 | `ht_get_or` | `ht key default -> value` | Look up a value in a table of any type; the default answers for an absent key. |
+| `ht_has` | `ht key -> bool` | True if the key is present. |
+| `set_new` | `_ -> set` | Create a new string set. |
+| `set_add` | `set key -> set` | Add a string (no duplicate check). |
+| `set_contains` | `set key -> bool` | True if the string is in the set. |
 
 ### Example
 
@@ -322,7 +327,7 @@ Also exports: `socket`, `bind`, `listen`, `accept`, `connect`, `send`, `recv`, `
 
 ## sqlite
 
-**SQLite3 via FFI.** Requires `-lsqlite3` to be added to the linker command manually.
+**SQLite3 via FFI.** The system `libsqlite3` is linked automatically: no flag is needed.
 
 ```rail
 import "stdlib/sqlite.rail"
@@ -344,8 +349,6 @@ Also exports: `sqlite3_open`, `sqlite3_exec`, `sqlite3_close`.
 - `sqlite_ok` = 0
 - `sqlite_error` = 1
 - `sqlite_busy` = 5
-
-**Note**: Currently requires manually adding `-lsqlite3` to the linker flags.
 
 ---
 
@@ -401,7 +404,6 @@ import "stdlib/string.rail"
 | `repeat_str` | `s n -> string` | Repeat string n times. |
 | `pad_right` | `s width -> string` | Right-pad with spaces to width. |
 | `pad_left` | `s width -> string` | Left-pad with spaces to width. |
-| `cat` | `[string] -> string` | Concatenate list of strings (alias for `join ""`). |
 | `intercalate` | `sep xs -> string` | Join with separator (alias for `join`). |
 | `from_chars` | `[string] -> string` | Convert list of single-char strings back to a string. |
 

@@ -1,4 +1,4 @@
--- pipes.rail — the pipe operator
+-- pipes.rail: the pipe operator
 --
 -- Demonstrates: |> operator, chaining transformations, reverse, head, tail
 

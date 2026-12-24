@@ -2,7 +2,8 @@
 -- Each directory cNN_* holds main.rail (and the files it imports) and `expect`: line 1 is
 -- `refuse` (the build must stop with an error) or `print`, line 2 the text the program must
 -- print. A case that holds says HOLDS; one that does not says XFAIL with what happened.
--- Expected-fail today: not wired into `./rail_native test`. Run from the repository root:
+-- A record, not a gate: it always exits 0, and neither `./rail_native test` nor CI runs it.
+-- On 2026-12-24 26 of 30 cases held; c12, c13, c14 and c18 did not. Run from the repository root:
 --   ./rail_native run tests/modnames_loud/run.rail
 
 dir = "tests/modnames_loud"

@@ -2,7 +2,7 @@
 
 A record of the third review of the change "an `error` nobody handles stops the program"
 (branch commits d7696b5, 45b0b35, 5464a5b and the one that adds this file; base cd15efd), run
-2026-12-19 and 2026-12-20 on the Mac Mini. The question it answers: for every place the change
+2026-12-19 and 2026-12-20 on a Mac mini (M4 Pro). The question it answers: for every place the change
 touched and every claim it makes, which test fails when that place is put back or the claim is
 made false?
 
@@ -523,9 +523,11 @@ the owner word, the mark and main's own count.
 
 ## Linux ARM64
 
-Nothing in CI or in the suite executes a Linux ARM64 binary, so these three were planted in a
-scratch copy's `tools/linux_libc.s` and run with `tools/test/linux_arm64_check.sh` against a
-Pi Zero 2 W (aarch64). On the tree as committed, the script passes all five programs (bounds,
+CI executes Linux ARM64 binaries only for the bounds cases (the `bounds-linux-arm64` job on an
+`ubuntu-24.04-arm` runner, `tools/verify/linux_arm64_bounds.sh`); neither CI nor the suite runs
+the loud-error programs there, so these three were planted in a scratch copy's
+`tools/linux_libc.s` and run with `tools/test/linux_arm64_check.sh` against a Pi Zero 2 W
+(aarch64). On the tree as committed, the script passes all five programs (bounds,
 float_text, loud_error, thread_refused, try_mutex). `LX-STRIP` above (which routine
 `build_linux` strips) is held by t394 on a machine that has the cross binutils.
 
@@ -673,7 +675,7 @@ main =
   the in-process assembler does not encode yet; a test for it needs a race.
 - **`ec_inspects` asks again what it has asked.** A chain of lets that each forward two
   earlier names (`let c = if p then a else b`, forty deep) would take it a number of steps
-  that doubles with each. Nothing in the tree or the estate is written so; a memo per name
+  that doubles with each. Nothing in the tree is known to be written so; a memo per name
   would bound it.
 - **Not planted:** `_rail_shell`'s way out when `_malloc` fails, and the message of an error
   whose value is not a string (it prints empty, as before the change).
@@ -686,4 +688,5 @@ main =
   judged joins them.
 - **A local named like a function of no parameters** is taken for the function: one capture
   more than needed, never one fewer.
-- **The Linux check is by hand.** There is no aarch64 Linux runner in CI.
+- **The Linux check of the loud-error programs is by hand.** CI's arm64 Linux runner
+  (`bounds-linux-arm64`) runs the bounds cases only.

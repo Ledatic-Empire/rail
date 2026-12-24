@@ -182,18 +182,7 @@ RAIL_ARENA_TRACE=1 RAIL_ARENA_MB=2048 ./rail_native run ... 2>&1 | tail
 
 ## Critical files for the model session
 
-**Read first:**
-- This document
-- `~/.claude/projects/-Users-user/memory/float_tco_fixed.md`
-- `~/.claude/projects/-Users-user/memory/spur_model.md`
-- `~/.claude/projects/-Users-user/memory/compile_zero_wall.md`
-- `~/projects/rail/docs/plans/COMPILE_LOSS_DESIGN.md`
-
-**Reference (don't read cover-to-cover):**
-- `~/projects/rail/docs/plans/SESSION_HANDOFF_2026-04-29.md`
-- `~/.claude/projects/-Users-user/memory/min_checkpoint_lever.md`
-- `~/.claude/projects/-Users-user/memory/sampling_was_the_lever.md`
-- `~/projects/rail/docs/SPUR_HANDOFF_2026-04-30.md` (engineering-side companion)
+**Read first:** this document. The session's private notes and plan files it listed then are not part of this repository.
 
 **Current strongest checkpoints on disk:**
 - `training/checkpoints_published/d256_half_step3000.tar.gz` — Spur-0.1 (VALID, no re-bench needed unless you want a sanity confirm)

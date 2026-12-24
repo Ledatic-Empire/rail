@@ -4,6 +4,128 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+## v6.0.0 (2026-12-24): A type gate, loud failures, one meaning per name, and a second toolchain that agrees
+
+v6 makes Rail refuse what v5.6.0 let through. A clash between two types is a compile error, an error nobody handles stops the program where it was raised, array indexes are checked on every target, and a name means one thing in each file. A translator written apart from the compiler rebuilds the released compiler byte for byte. It is a major version because programs and commands that ran under v5.6.0 are now refused or give different results; each such change is below, with what to do.
+
+### Breaking
+
+- **The type checker now gates the build.** Under v5.6.0 inferred types chose representations and gave advice; now a clash between two concrete types is a compile error at `file:line:col` on every back end (a string in arithmetic, a non-bool condition, branches of different types, a list of mixed types, a closure given the wrong count). Declared types are parametric, and a field that holds its own type must name it (`| Node Tree v Tree`). A `foreign` call refuses a list, a tuple, a closure or a constructed value. To fix: correct the type the message names, or mark a value that is meant to be dynamic with the new builtin `dyn x`.
+- **An error nobody handles stops the program where it is raised.** Under v5.6.0, `error "boom"` outside a `try` returned a value and the program went on printing and writing files. Now stderr gets `rail: unhandled error: boom` and the file, line and column it was raised at, and the program exits 1. A value you bind with `let` and then test with `is_error` or `err_msg` still works; a raise inside such a call ends that call, so what the callee would have done after it does not run. An error passed through a closure call or kept in a list, tuple or closure stops the program. To fix: put a `try` where the value is computed, or bind it and test it directly. The x86-64 back end keeps the old behaviour.
+- **Each file's names mean one thing.** Under v5.6.0 a second definition of a name, in the same file or an import, replaced the first everywhere (the import's own callers included) with only a warning. Now a file that defines a name differently from a file it imports directly is refused at its definition; a file that defines one name twice, differently, is refused; types and constructors defined differently in two files are refused; and a use that two imports could mean, in a file that defines neither, is refused. A name only a deeper import defines is no longer replaced: each file keeps its own. To fix: rename one definition, or import the library `as M`.
+- **Some names can no longer be defined.** A top-level function named like a builtin (including the float builtins `pow`, `sqrt`, `log`, `floor` and the rest) is a compile error, and the common `cat parts = join "" parts` line is now refused too (delete it; where `cat` is passed as a value, write `\xs -> cat xs`). A function named like a C function the runtime calls (`getenv`, `write`, `exit`, `memcpy`) or like a runtime label (`str_unwrap`, a `d64_` name) is refused. `requires` and `ensures` are reserved in a definition's head. To fix: rename the function.
+- **Array indexes are checked on every target.** `arr_get`, `arr_set`, `arr_new`, the float array calls and the f32 file transfers now print `rail: array index out of bounds` (or `rail: arr_new: negative length`) and exit 1 on ARM64 and x86-64, where v5.6.0 read or wrote past the array in silence. To fix: correct the index or the count.
+- **The command line is strict.** An unknown option is refused with the usage; `--out-prefix` must come first, must have a path and cannot be written `--out-prefix=P`; a word after the source file is refused. A source that cannot be read is `error: cannot read <path>` and exit 1 (it compiled as an empty program). A bare import found nowhere is a compile error (it printed a line and went on). `rail types` prints parse errors and exits 1; `linux` refuses a program with a parse error or a missing import (it wrote an ELF); `test` outside the repository root exits 1; `x86` refuses a call to a name nothing defines. To fix: put `--out-prefix` first, drop stray words, and fix the import paths.
+- **`rail_native run` keeps no binary, and builds share no output path.** Without `--out-prefix`, `run` builds in a private temporary directory that is removed when the program exits (v5.6.0 left it at `/tmp/rail_out`, shared by every caller). A refused program leaves no files, and `self`, `x86`, `asm` and `linux` now honor `--out-prefix`. `run` also exits with the program's own code when its output has no final newline (it exited 0). To fix: pass `--out-prefix P` to keep the binary.
+- **`&&` and `||` short-circuit.** The right side runs only when the left does not decide the answer; v5.6.0 evaluated both sides. To fix: nothing, unless a side effect on the right was relied on.
+- **A call through a local named like something else is refused.** Calling a parameter, `let`, lambda parameter or pattern variable that has the name of a builtin, a constructor, a declared `foreign` function, or a function its own file can see is a compile error (v5.6.0 called the other one in some cases and the local in others). A local of that name used as a value is still accepted. To fix: rename the local.
+- **`import ... as M` and names starting with `_` are the file's own.** Under v5.6.0 a library imported `as M` kept bare names for its own calls, so they could reach the program's function of that name, and a library's `_p` was dropped from the library. Now the library's calls reach its own functions, and a program that names another file's `_p` is told it is not defined. To fix: a program that reached another file's `_` name defines its own.
+- **Several standard library functions return different shapes.** Records that were mixed-type arrays are tuples (`stdlib/tuple.rail` has `tN_K` accessors), a JSON value is the type `Json` (`JObj`, `JArr`, `JStr`, `JNum`, `JBool`, `JNull`), `json_get` answers `JNull` for a value that is not an object, and `ht_get` is for tables of strings (`ht_get_or` reads any table). To fix: replace `arr_get r 0` with `t2_0 r` or `let (a, b) = r`; the compiler points at each line.
+- **Eight standard library modules are removed**: `llm`, `oracle`, `parallel`, `anthropic_client`, `slack_client`, `tokenizer`, `bpe` and `https_session` (none had a test or an importer). `codebuf.rail` moved from `tools/v5/` to `stdlib/`, and its unused `make_codebuf`, `cb_size` and `cb_patch` are gone. To fix: copy a removed module into your project if you need it, and import `stdlib/codebuf.rail`.
+- **The `generate` and `deploy` commands and the `#generate` directive are removed.** Each now answers with an error saying what to do instead.
+- **The strict HTTPS aliases are removed and TLS checks more.** `https_get_strict`, `https_get_url_strict`, `https_post_strict` and `https_post_url_strict` are gone; use `https_get`, `https_get_url`, `https_post` and `https_post_url`, which verify the chain. An expired intermediate certificate or trust anchor no longer carries a chain, the ServerHello is checked field by field (a supported version of TLS 1.3 and one x25519 key share are required), and the client refuses a cipher suite it did not offer. A server that relied on any of these is now refused.
+- **`rail_native pkg` and `get` check package names and report failure.** A package name is judged before any shell command sees it (a `rail.toml` dependency name could run a shell command before), and both exit 1 when git or an install fails, where `pkg` exited 0. To fix: use plain package names, and read the exit code.
+- **More programs are refused at compile time.** A builtin called with the wrong number of arguments, a call to a let-bound lambda with the wrong count, a function of more than 18 parameters or a lambda or closure call of more than 15 (ARM64), an integer literal that does not fit 63 bits, a character the lexer has no token for (`1 ^ 2`, `!x`, which were dropped), and a source or import file containing a NUL byte (the rest of the file was ignored) are now errors. To fix: what each message names.
+- **`split` with a literal delimiter longer than one byte is refused.** `split` reads only the first byte of its delimiter, so `split "::" s` gave wrong pieces; the compiler now refuses it and names `str_split` (or `chars` for an empty delimiter).
+- **`arr_set` on a name with no parameters, and a `#grad` call with no rule, are refused.** A name with no parameters is evaluated again at every use, so the write was lost; `#grad` answered 0 for a call it could not differentiate. To fix: make the array once with `let` and pass it; give `#grad` a function it has a rule for.
+- **String and JSON builtins behave at their edges.** `str_sub` clamps its start and length (a start past the end gives the empty string, where it returned bytes from after the string); `str_replace` with an empty needle and `str_split` with an empty separator return the input; `parse_json` refuses a value that starts with no JSON opener; `encode` escapes quotes, backslashes and control characters and keeps fractions, so its output changes.
+- **File writes report what happened.** `fwrite` and `fread` return whole items, as C's do, not bytes (a caller with a size of 1 sees no change), and a write is repeated until every byte is out; `write_file` names the path on stderr and returns 1 when it cannot open the file, where it returned 0.
+- **Programs that met a miscompile now print the right answer.** The bottom-test loop rewrite, the closed-form rewrite of `fold` over a range and memoization of functions that call others gave wrong answers and are gone or narrowed (a function that calls any other function is no longer memoized, which can make such a program slower). A self tail call no longer reads a parameter it has just overwritten, a self loop wraps at 63 bits as the numerics contract says, a closure that captures a parameter kept in a register holds the right number, and a float function given three int arguments receives them whole.
+
+### New
+
+- **Independent checks.** A translator from Rail to C written in Python, with its own runtime and collector and none of the compiler's code, builds the compiler, which then compiles itself to the committed seed byte for byte; CI runs this gate first. An executable model of the ARM64 instructions Rail emits, written from the architecture manual, is held to clang, objdump and the CPU. Per-compile translation validation checks each function in a subset against its source, by samples and symbolically for all inputs.
+- **Loud failures.** An unhandled error names the place it was raised. A recursion too deep names its function and exits 1 on the main stack, in a thread, in a fiber and on Linux ARM64. An import cycle is refused with the chain (the compiler hung). `rail_native --trap-overflow <command>`, or `trap-overflow = true` under `[build]` in `rail.toml`, ends the program when an int result leaves 63 bits; it is off by default, and off it emits no check.
+- **Contracts.** `requires` and `ensures` clauses in a function's head (`safe_div a b requires b != 0 = a / b`; `ensures` sees `result`) are checked at run time on ARM64 and x86-64, and a self tail loop with a contract stays a loop. A program with no contract compiles as before.
+- **Types.** The type gate, `dyn x`, parametric declared types (`type Opt = | Some v | None` is `Opt a`), and a standard library typed throughout, with `Json` and tuple accessors.
+- **Modules.** A file is a module for its function names: a program may define a helper an import also defines deep in its tree, two imports may each keep a helper of one name, and messages print the name as the source spells it.
+- **Toolchain.** `rail_native version` prints the compiler's sha256; `pin` writes it and the hash of every imported and linked file to `rail.toml`, and a pinned project refuses a file whose bytes differ. Every compiler a pin names is kept in a store (`~/.rail/toolchains`, `rail_native toolchain list | add | verify`), and a build under a pin runs the pinned compiler, whichever one was started. `rail_native fmt` and `fmt --check` give Rail source one form and check their own work. `self` needs no arena setting, the compiler finds its own files from any directory, and `--help` prints the usage.
+- **Numerics and runtime.** `-2^62 / -1` is defined in the numerics contract. The collector marks only block starts, so a stale or interior pointer can no longer damage a live value; the arena grows by half, not double, so a program is given less memory it does not need; a `try` keeps no memory; each thread has its own error state; a closure only a fiber holds stays alive; `shell` output past 64 KB is read whole.
+- **Crypto and attestation.** ML-DSA (FIPS 204) verification and signing at levels 44, 65 and 87, and Keccak, SHAKE128 and SHAKE256 (FIPS 202), in pure Rail and held to published and OpenSSL vectors. The witness block carries an ML-DSA signature beside the Ed25519 one, `RAIL_ATTEST_REQUIRE_PQ=1` refuses a block without it, and the public keys the project's site pins are in `tools/attest/keys/`. The gaps in the release record are measured and signed as errata.
+- **Back ends.** Linux ARM64 gains a working `try`, exact float text, the loud errors and stack check, and a CI job for its bounds checks. On x86-64 a `foreign` call takes seven or more arguments, float arrays share ARM64's layout, the arena is 4 GB and contracts are checked. The in-process assembler refuses forms it cannot encode, encodes the NEON and scalar forms numeric kernels need, and `link "path.s"` carries hand-written assembly into a program.
+- **Documentation.** The README is rebuilt around five claims, each with the command that checks it and what the command does not show; `VERIFY.md` gains checks for the second toolchain, translation validation and the loud failures.
+
+The entries below are the record of each change as it landed, newest first; where a later entry reversed an earlier one, the later one is the behaviour of v6.
+
+### Removed and fixed for v6
+
+- **A package name is judged in Rail, before any shell sees it** (2026-12-24, found by the audit
+  below). `is_safe_pkg_name` pasted the name between single quotes into the shell command that
+  judged it, so a `rail.toml` dependency of `x'; cmd; echo '` ran `cmd` when its owner typed
+  `rail_native pkg`. Measured on the seed before this one: the planted file was created while
+  the command printed "invalid package name". Now the name is checked character by character
+  (letters, digits, `_ . / -`, no `..`, no leading `-` or `/`) and the planted line creates
+  nothing and exits 1. A bare import's name is judged the same way, which also saves a shell
+  call per import. `get` and `pkg` exit 1 when git fails or a dependency is not installed
+  (`get` of a repository that does not exist printed "Installed" and exited 0). t65 holds the
+  names.
+- **`generate`, `deploy` and `#generate` are removed.** `generate` judged a compile by whether
+  `/tmp/rail_out` existed, so a refused program ran the one before it and printed SUCCESS.
+  `deploy` ran the host's old binary when the upload failed and always exited 0. `#generate`
+  compiled whatever `/tmp/rail_gen_code.rail` held, whatever its description said, and the suite
+  left a factorial there. Each word now answers with an error that says what to do instead
+  (t65 holds `#generate`'s). The suite names no fixed `/tmp` file at all now (t397's one
+  exception is gone).
+- **Eight stdlib modules are removed**: `llm`, `oracle`, `parallel`, `anthropic_client`,
+  `slack_client`, `tokenizer`, `bpe`, `https_session`. None had a test or an importer in this
+  tree, `oracle` named a path on one machine, and several carried notes about machines a reader
+  does not have. 57 modules remain, each compiling alone. The `_strict` HTTPS aliases, promised
+  for removal in v3.7.0, are removed: `https_get`, `https_get_url`, `https_post` and
+  `https_post_url` are the chain-verifying calls.
+- As run on this seed (`af78e3c5...`): the suite 597/597; the fixed point; the double-compile
+  (Python and clang rebuild the seed byte for byte); the ARM64 model; translation validation;
+  the self-compile in 21 s at a 9.8 GB peak.
+
+### The front page
+
+- **The README is rebuilt around five claims, each with its command and with what the command
+  does not show** (2026-12-24): anyone can rebuild it, a second toolchain agrees, a mistake stops
+  the program, its numbers are under a contract, a record made today can be checked later. The
+  December work the page did not mention is on it (the double-compile, the ARM64 model,
+  translation validation, the loud failures, contracts, the toolchain store, one meaning per
+  name), the outputs shown are as run on master `786e75d5`, and the release section says
+  plainly that master is ahead of v5.6.0. Method: two readers given only the page, before and
+  after; the words they quoted as confusing are the words that changed.
+- `VERIFY.md` gains checks 3d to 3f (the second toolchain, translation validation, loud
+  failures) and no longer calls the double-compile open work; `docs/THREAT_MODEL.md` likewise.
+  `STRUCTURE.md` describes `tools/independence/`, `tests/` and `docs/` as they are.
+  `docs/README.md` is new: an index of the documents by purpose. Six closed plans moved to
+  `docs/archive/` (`rail-gc-plan`, `rail-effects-plan`, `precise-gc-ultraplan`, `TLS_DESIGN`,
+  `backend-adaptation`, `rail-tier3-record-plan`). No code, no seed and no test changed.
+
+### The audit before v6
+
+- **The whole tree was read against itself before the release** (2026-12-24): nine reviewers, one
+  per area, each followed by a verifier told to refute it. 129 findings stood. What they changed
+  in the documents and scripts (the compiler's share is under Fixed and Removed):
+  - **A tagged checkout passes its own check.** `tools/verify/check.sh` section 4 and `VERIFY.md`
+    section 5 compared the title and Release row of `docs/STATUS.md`, which at a tag name the
+    release before it; they now leave out the lines CI leaves out (`check_selftest.sh` cases F
+    and G; a planted Stdlib count still makes section 4 say NO).
+  - **The release runbook can be followed.** `tools/attest/attest_release.sh` signs
+    `index.json` (the last three releases had it signed by hand, and `publish.sh` refuses an
+    unsigned one) and refuses to run unless the tag exists, points at HEAD and the seed and
+    source are the tag's. `docs/RELEASES.md` is rewritten as the steps in order, each with who
+    runs it. `check.sh` and `verify.sh` read the witness keys committed in `tools/attest/keys/`
+    before the home directory (case H). `site_bump_pr.sh` is retired.
+  - **Claims the tree did not hold are gone.** The README and `SECURITY.md` said the suite holds
+    RSA, ECDSA P-384 and SHA-384 to published vectors; it holds SHA-256, HMAC, HKDF, ChaCha20,
+    Poly1305, X25519, Ed25519 and ECDSA P-256, and the pages now say so. `docs/examples.md`:
+    every sample was run, two did not compile (`++`, and `map show`), both corrected.
+    `docs/language-reference.md` documented an `llm` builtin, a C collector and a 512 MB arena.
+    `docs/builtins.md` listed `trim` as callable and `str_contains` as returning 1 or 0.
+    `docs/stdlib.md` listed functions that do not exist. `grammar/rail.ebnf` had no `link`.
+    `CONTRIBUTING.md`, `SECURITY.md`, `STRUCTURE.md`, `SHIMS.md`, `docs/INDEPENDENCE.md`,
+    `docs/NAMESPACES_DESIGN.md`, `docs/THREAT_MODEL.md`, the pages under `docs/site/` and the
+    READMEs under `tools/` are brought to the tree.
+  - **Left the public tree:** the session notes (`docs/handoff/`, `docs/sessions/`), a copy of
+    an outside pull request, two notes that were never about Rail, `SITE_CHANGELOG.md`,
+    `tools/independence/ddc_int.py` (replaced by `tools/fuzz/semantic.py`), `tools/fuzz/ladder/`,
+    two language-server files that could not serve (`tools/lsp_server.py` is the server), one
+    bench record and two unused stylesheets. An account name in two archived notes is redacted.
+  - The language server compiles a file from its own directory, so a quoted import beside the
+    file is found. The saved fuzz repro is a known case (`float_recursive_adt_walker`, fixed).
+
 ### Public keys
 
 - **`tools/attest/keys/` holds the public keys ledatic.org pins** (2026-12-23): the site deploy key, the witness's Ed25519

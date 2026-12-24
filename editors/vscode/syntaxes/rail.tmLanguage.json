@@ -31,14 +31,6 @@
             {
               "name": "constant.character.escape.rail",
               "match": "\\\\."
-            },
-            {
-              "name": "meta.embedded.line.rail",
-              "begin": "\\{",
-              "end": "\\}",
-              "patterns": [
-                { "include": "$self" }
-              ]
             }
           ]
         }
@@ -46,6 +38,19 @@
     },
     "keywords": {
       "patterns": [
+        {
+          "match": "\\b(import)\\s+(?:(\"[^\"]*\")|([A-Za-z_][A-Za-z0-9_./]*))\\s+(as)\\b",
+          "captures": {
+            "1": { "name": "keyword.control.rail" },
+            "2": { "name": "string.quoted.double.rail" },
+            "3": { "name": "entity.name.namespace.rail" },
+            "4": { "name": "keyword.control.rail" }
+          }
+        },
+        {
+          "name": "keyword.control.contract.rail",
+          "match": "\\b(requires|ensures)\\b"
+        },
         {
           "name": "keyword.control.rail",
           "match": "\\b(let|in|if|then|else|match|type|import|module|export|effect|perform|handle|with|resume|foreign|link)\\b"

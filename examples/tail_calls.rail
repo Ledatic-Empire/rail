@@ -1,4 +1,4 @@
--- tail_calls.rail — tail call optimization
+-- tail_calls.rail: tail call optimization
 --
 -- Demonstrates: TCO enables constant-stack recursion on deep call chains.
 -- Without TCO these would stack overflow.
@@ -17,7 +17,7 @@ gcd a b =
   else gcd b (a - ((a / b) * b))
 
 main =
-  -- Deep recursion (1 million calls — would overflow without TCO)
+  -- Deep recursion (1 million calls: would overflow without TCO)
   let _ = print (show (countDown 1000000))
 
   -- Sum of 1..1000000 = 500000500000

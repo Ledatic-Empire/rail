@@ -13,8 +13,8 @@ function activate(context) {
 
     // Try to find the LSP server. Priority:
     // 1. Explicit rail.lspPath setting
-    // 2. Python LSP server relative to extension (tools/lsp_server.py)
-    // 3. Fall back to `rail lsp` command
+    // 2. Python LSP server relative to the workspace or the extension (tools/lsp_server.py)
+    // Otherwise no server is started and the user is asked to set rail.lspPath.
     let serverOptions;
 
     const explicitLspPath = config.get('lspPath', '');
@@ -56,13 +56,12 @@ function activate(context) {
                 transport: TransportKind.stdio
             };
         } else {
-            // Fall back to rail binary with lsp subcommand
-            const railPath = config.get('path', 'rail');
-            serverOptions = {
-                command: railPath,
-                args: ['lsp'],
-                transport: TransportKind.stdio
-            };
+            vscode.window.showErrorMessage(
+                'Rail: no language server found. Set "rail.lspPath" to the path of ' +
+                'tools/lsp_server.py in a Rail checkout (it runs the rail_native beside it). ' +
+                'Syntax highlighting works without it.'
+            );
+            return;
         }
     }
 

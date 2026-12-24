@@ -18,15 +18,16 @@
 # tools/attest/publish.sh (idempotent — the JSON is already signed,
 # this is delivery only).
 #
-# Alert (no auto-fix): site banner drift opens a PR against
-# Ledatic-Empire/ledatic-site so a human eye lands on the changelog
-# text before it goes public. Stale build/selfhost/beacon/witness
-# emit a Slack punch list to the configured ops channel.
+# Alert (no auto-fix): site banner drift is reported; the banners are
+# changed by hand in the site's own repository (site_bump_pr.sh, which
+# opened a PR for it, is retired: its page list and banner text were
+# stale). Stale build/selfhost/beacon/witness emit a Slack punch list
+# to the configured ops channel.
 #
 # Wiring: ~/Library/LaunchAgents/com.ledatic.drift_audit.plist runs
 # this Sundays 09:00 local. Idempotent — safe to invoke ad-hoc:
 #   ./tools/attest/drift_audit.sh           # full audit
-#   ./tools/attest/drift_audit.sh --dry     # no Slack, no PR, no publish
+#   ./tools/attest/drift_audit.sh --dry     # no Slack, no publish
 #   ./tools/attest/drift_audit.sh --json    # machine-readable output
 
 # NOT set -e: we want every check to run even if one fails. Each check
@@ -120,19 +121,9 @@ check_tag_vs_site() {
     ok "site banner up to date ($latest_tag across all 8 pages)"
     return
   fi
-  # Drift detected — open an auto-PR (or report the existing one).
-  if [ "$DRY" = "1" ]; then
-    alert "site banner stale: ${stale_pages[*]} (latest tag is $latest_tag) — would open PR via site_bump_pr.sh"
-    return
-  fi
-  log "site banner drift detected — opening PR for $latest_tag"
-  local pr_url
-  pr_url=$("$REPO/tools/attest/site_bump_pr.sh" "$latest_tag" 2>&1 | tail -1)
-  if [[ "$pr_url" =~ ^https://github.com/.*pull/[0-9]+$ ]]; then
-    fix "site banner bumped via PR: $pr_url"
-  else
-    alert "site banner stale (${#stale_pages[@]} pages); auto-PR FAILED — last line: $pr_url"
-  fi
+  # Drift detected: report it. The banners are changed by hand in the
+  # site's repository; nothing here edits the site.
+  alert "site banner stale: ${stale_pages[*]} (latest tag is $latest_tag); update the banners by hand in the site repository"
 }
 
 # ── check 2: every git tag has /releases/<tag>/ published ──────────
@@ -175,7 +166,7 @@ check_release_coverage() {
       log "auto-publishing missing release attests: ${missing[*]}"
       for tag in "${missing[@]}"; do
         if (cd "$REPO" && ./tools/attest/publish.sh "releases/$tag" >/dev/null 2>&1); then
-          fix "auto-published releases/$tag (5 files)"
+          fix "auto-published releases/$tag"
         else
           alert "publish FAILED for releases/$tag — check beacon token + CF auth"
         fi

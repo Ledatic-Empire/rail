@@ -15,9 +15,11 @@
 # openssl at all. The fields are an addition, so a block with them removed
 # passes as Ed25519 alone unless RAIL_ATTEST_REQUIRE_PQ=1 (then exit 7).
 #
-# The Ed25519 pubkey defaults to ~/.ledatic/witness/fleet0.pub.pem, fetched
-# from ledatic.org on first run; the ML-DSA pubkey defaults to
-# ~/.ledatic/witness/fleet0.mldsa.pub.pem and is never fetched.
+# The pubkeys default to the copies committed beside this script, in
+# tools/attest/keys/ (fleet0.pub.pem, Ed25519, and fleet0.mldsa.pub.pem, ML-DSA-87;
+# fingerprints in keys/README.md). Where those files are absent the Ed25519 key is
+# ~/.ledatic/witness/fleet0.pub.pem, fetched from ledatic.org on first run, and the
+# ML-DSA key ~/.ledatic/witness/fleet0.mldsa.pub.pem, which is never fetched.
 #
 # Exits: 2 usage, 3 no file, 4 no key or wrong key, 5 digest, 6 bad signature
 # or malformed witness, 7 no post-quantum signature where one is required.
@@ -30,8 +32,12 @@ set -euo pipefail
 
 input=$1
 att=$2
-pub=${3:-$HOME/.ledatic/witness/fleet0.pub.pem}
-pq_pub=${4:-$HOME/.ledatic/witness/fleet0.mldsa.pub.pem}
+keys=$(cd "$(dirname "$0")" && pwd)/keys
+default_key() {  # <file name>: the committed copy if present, else the home directory's
+  if [ -f "$keys/$1" ]; then printf '%s\n' "$keys/$1"; else printf '%s\n' "$HOME/.ledatic/witness/$1"; fi
+}
+pub=${3:-$(default_key fleet0.pub.pem)}
+pq_pub=${4:-$(default_key fleet0.mldsa.pub.pem)}
 
 [ -f "$input" ] || { echo "no input: $input" >&2; exit 3; }
 [ -f "$att" ]   || { echo "no attestation: $att" >&2; exit 3; }

@@ -1,4 +1,4 @@
-# Operator artifacts (must NOT land in the public tree — see v4.0.1 scrub)
+# Operator artifacts (must NOT land in the public tree, see v4.0.1 scrub)
 .mcp.json
 .ledatic/
 .fleet/
@@ -11,7 +11,7 @@ target/
 .wrangler/
 .vscode/
 node_modules/
-# runtime/ holds build objects (llm.o); runtime/arm64/ is the ARM64 runtime's source.
+# runtime/ holds build objects; runtime/arm64/ is the ARM64 runtime's source.
 **/runtime/*
 !/runtime/arm64/
 archive/
@@ -30,37 +30,36 @@ __pycache__/
 *.pyo
 
 # Rail local artifacts
-rail_native_llm
 rail_native.new
 *.o
 *.log
 doubled.txt
 numbers.txt
 
-# Models + weights live in Ledatic-Empire/rail-training or on disk —
+# Models + weights live in Ledatic-Empire/rail-training or on disk:
 # the compiler repo tracks none of them, cards included.
 models/
 best.weights
 *.safetensors
 *.jsonl
 
-# Private subtree — nested repo at Ledatic-Empire/zemog
+# Private subtree, a nested repository
 tools/uav/
 
-# Training data / pipeline working dirs — Ledatic-Empire/rail-training
+# Training data / pipeline working dirs: Ledatic-Empire/rail-training
 # owns all of it, published bundles included.
 training/
 *-resume.tar.gz
 flywheel/
 
 # Site publish output (Ledatic-Empire/ledatic-site is the source of truth)
-# (nothing at this level — site2030 extraction removed the local copy)
+# (nothing at this level: site2030 extraction removed the local copy)
 
 # Working dirs not part of the shipped tree
 tools/autoresearch_results/
 tools/rail_lora/
 
-# Attestation evidence — the tree keeps the *attestations*, not the
+# Attestation evidence: the tree keeps the *attestations*, not the
 # artifacts they sign.  selfhost binaries are byte-identical to the seed
 # `rail_native` when the fixed point holds; release binary + source are
 # recoverable from the git tag (`git show vX.Y.Z:tools/compile.rail`).
@@ -79,9 +78,6 @@ rail_native_*
 # But DO track release attestation JSONs under releases/.
 !releases/**/rail_native.attestation.json
 
-# .bak with version suffix (extends *.bak to catch .bak2, .bak3, etc.)
-*.bak[0-9]*
-
 
 # Transient run outputs and comparison scratch
 runs/
@@ -91,15 +87,13 @@ compare/
 docs/audits/
 
 
-# rail trace sidecars (emitted by tools/trace/rail_trace.rail)
+# rail trace sidecars
 *.trace.json
-
-# Garmin scratch — Python helpers + FIT/GPX/TCX exports (gen-1 Instinct dumps)
 
 # Bisect dump dirs (notes/bisect_*/ accumulate; tracked notes/ entries still fine)
 notes/bisect_*/
 
-# internal ops/strategy/client audits — keep private
+# internal ops/strategy/client audits: keep private
 /docs/plans/
 
 tools/fuzz/known/x86_emit/

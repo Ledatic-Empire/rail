@@ -1,4 +1,4 @@
--- calculator.rail — expression evaluator using algebraic data types
+-- calculator.rail: expression evaluator using algebraic data types
 --
 -- Demonstrates: ADTs (type), pattern matching (match), recursive evaluation,
 --               nested constructors

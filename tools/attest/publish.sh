@@ -9,8 +9,11 @@
 # inside the body and verify.sh will reject any modification — so this
 # is purely a delivery channel.
 #
-# Usage: publish.sh                     (publishes all under releases/, builds/, selfhost/)
-#        publish.sh releases/v3.6.0     (publishes a specific dir)
+# Usage: publish.sh                     (publishes all under releases/, builds/, selfhost/,
+#                                        skipping with a note each directory that holds a
+#                                        record with no signature beside it, or no record)
+#        publish.sh releases/v3.6.0     (publishes a specific dir; refuses it, exit 1, when
+#                                        a record there has no signature)
 
 set -euo pipefail
 
@@ -111,11 +114,37 @@ if [ "$#" -ge 1 ]; then
   exit "$rc"
 fi
 
-rc=0
+# The reason the walk below skips a directory, printed, or nothing when every record in it
+# is signed. The same rule publish_dir refuses by, so a skipped directory is one it would
+# have refused before any upload; naming the directory still shows that refusal.
+unsigned_reason() {
+  local dir=$1 kind=${1%%/*}
+  shopt -s nullglob
+  local files=("$dir"/*.json)
+  if [ "$kind" = "releases" ]; then
+    [ -f "$dir/rail_native"  ] && files+=("$dir/rail_native")
+    [ -f "$dir/compile.rail" ] && files+=("$dir/compile.rail")
+  fi
+  if [ ${#files[@]} -eq 0 ]; then echo "no records"; return 0; fi
+  for f in "${files[@]}"; do
+    case "$f" in *.attestation.json) continue ;; esac
+    [ -s "$f.attestation.json" ] || { echo "$(basename "$f") has no signature beside it"; return 0; }
+  done
+  return 1
+}
+
+rc=0 skipped=0
 for kind in releases builds selfhost; do
   [ -d "$kind" ] || continue
   for d in "$kind"/*/; do
-    publish_dir "${d%/}" || rc=$?
+    d=${d%/}
+    if why=$(unsigned_reason "$d"); then
+      echo "skip $d: $why (publish.sh $d shows the refusal)" >&2
+      skipped=$((skipped + 1))
+      continue
+    fi
+    publish_dir "$d" || rc=$?
   done
 done
+echo "skipped $skipped directories holding an unsigned record or none"
 exit "$rc"

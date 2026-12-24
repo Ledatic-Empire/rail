@@ -5,8 +5,7 @@
 # change). Measured 2026-12-20: 295 of 324 agree, these 29 do not (earlier that day 295 of 323;
 # 2026-12-18: 266 of 294).
 
-# The #grad and #rgrad code generators and #generate are refused at translation (README, Not covered).
-TRANSLATE generate_ct
+# The #grad and #rgrad code generators are refused at translation (README, Not covered).
 TRANSLATE grad_inactive_call_is_zero
 TRANSLATE invented_grad_parameter
 TRANSLATE invented_rgrad_parameter

@@ -97,8 +97,11 @@ accepted where a float is expected. A value whose type is only known at run time
 
 63-bit signed integers (-4611686018427387904 to 4611686018427387903). Internally stored as tagged
 values in a 64-bit word (shifted left by 1, low bit set), which is where the 64th bit goes.
-Overflow wraps silently: `4611686018427387903 + 1` is `-4611686018427387904`, and a literal
-outside the range wraps the same way.
+Overflow wraps silently: `4611686018427387903 + 1` is `-4611686018427387904`. A literal
+outside the range is a compile error (`integer literal ... does not fit in 63 bits`). Compiled
+with `--trap-overflow` (first on the command line, or `trap-overflow = true` under `[build]` in
+`rail.toml`; ARM64 only), an int result that leaves 63 bits ends the program with
+`rail: integer overflow in <fn>: ...` and exit 1 instead (`docs/NUMERICS.md`, sentence 1).
 
 ```rail
 42
@@ -111,7 +114,9 @@ Negative literals use the `-` prefix: `-42`. In expressions where this is ambigu
 
 ### Floats
 
-64-bit floating point (IEEE 754 double). Stored as heap-allocated tagged objects (tag 6).
+64-bit floating point (IEEE 754 double). A value the compiler has proved to be a float is kept
+raw in an ARM64 `d` register; it is boxed as a heap object (tag 6) only when it is stored in a
+list, tuple or constructed value, or passed where the type is generic (`docs/NUMERICS.md`).
 
 ```rail
 3.14
@@ -146,9 +151,9 @@ Null-terminated C strings (pointers into the data segment or heap).
 "braces: \{and\}"
 ```
 
-Escape sequences: `\n` (newline), `\t` (tab), `\\` (backslash), `\"` (double quote), `\{` and `\}` (literal braces).
+Escape sequences: `\n` (newline), `\t` (tab), `\r` (carriage return), `\\` (backslash), `\"` (double quote), `\{` and `\}` (literal braces).
 
-String length is measured by `length`, which counts characters.
+String length is measured by `length`, which counts bytes, not characters (`length "héllo"` is 6).
 
 ### Null
 
@@ -727,7 +732,7 @@ Syntax: `foreign <name> <params...> [-> <return_type>]`
 Return types:
 - Default (no `->` clause): returns a tagged integer
 - `-> str` or `-> ptr`: returns a raw pointer (no tagging)
-- `-> float`: returns a float (boxed into a Rail float object)
+- `-> float`: returns a float (raw bits, as any float the compiler has proved)
 
 Integer arguments are automatically untagged before the C call. Float arguments are unboxed from their heap objects.
 
@@ -777,14 +782,17 @@ Low-level fiber primitives:
 
 ### Garbage Collector
 
-Rail uses a conservative mark-sweep garbage collector (`runtime/gc.c`). The GC:
+Rail uses a conservative mark-sweep garbage collector written in ARM64 assembly
+(`runtime/arm64/gc_*.s`). The GC:
 
 1. Scans ARM64 stack frames via the x29 frame chain
 2. Identifies heap pointers (aligned, within heap bounds)
 3. Traces tagged objects (Cons, Tuple, Closure, ADT, Float)
 4. Sweeps unmarked objects into a free list
 
-The GC is triggered automatically when the 512MB bump allocator runs out of space. Programs can allocate well beyond 512MB total because the GC reclaims dead objects.
+The GC runs when the arena's bump allocation fails. The first collection comes at 1 GB by
+default (`RAIL_ARENA_MB` sets it), and the arena grows past it, so a program can allocate far more
+than that in total. `RAIL_GC_STRESS=N` forces a collection every Nth allocation.
 
 ### Arena Mark/Reset
 
@@ -801,35 +809,6 @@ main =
 `arena_mark` returns the current heap pointer position. `arena_reset` resets the heap pointer back to that position and clears the free list. This is useful for long-running loops where you want to avoid GC pressure.
 
 **Warning**: Any data allocated after the mark is invalidated by `arena_reset`. Do not use references to data allocated between mark and reset.
-
-## The `llm` Builtin
-
-Rail has a native LLM builtin that calls a local inference server:
-
-```rail
-main =
-  let response = llm 8080 "You are helpful." "What is 2+2?"
-  let _ = print response
-  0
-```
-
-Signature: `llm port system_prompt user_prompt` returns a string.
-
-The builtin (`runtime/llm.c`) sends an HTTP POST to `localhost:<port>/v1/chat/completions` with the system and user messages, parses the JSON response, and returns the content string. It supports both standard responses and thinking-mode responses (with `<think>` tags).
-
-## Compile-Time Code Generation
-
-The `#generate` directive invokes a local LLM at compile time:
-
-```rail
-#generate "factorial function"
-
-main =
-  let _ = print (show (fact 10))
-  0
-```
-
-The compiler calls the LLM to generate Rail code for the description, then splices the generated declarations into the program.
 
 ## Tagged Pointer Representation
 
@@ -864,7 +843,7 @@ constructor's field count and name, which `==` and `show` use to walk a construc
 |---------|---------|--------|
 | ARM64 native (macOS) | `./rail_native run file.rail` | Stable |
 | ARM64 native (Linux) | `./rail_native linux file.rail` | Cross-compile from macOS |
-| x86_64 | Sandboxed subset in `tools/x86_codegen.rail` | Experimental |
+| x86_64 (Linux) | `./rail_native x86 file.rail` (writes assembly text) | Experimental |
 
 ### Map Fusion
 
@@ -888,9 +867,9 @@ let result = map double (map triple [1, 2, 3])
    registers and none is spilled to the stack). Past either it is a compile error. Captures are
    unlimited.
 
-5. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
+4. **No type annotations**: types are inferred and checked (`docs/TYPES.md`), but a program cannot write one for a function. Annotations (like `i32 -> i32`) are parsed and ignored. Dynamic typing is spelled `dyn x`.
 
-6. **Modules for function names only, and no `export`**: a file is a module for its functions
+5. **Modules for function names only, and no `export`**: a file is a module for its functions
    (Import System, above), but everything a file defines is visible to every file that imports
    it, and types and constructors are one space for the whole program: a constructor or type
    two files define differently is a compile error that names both; two identical definitions
