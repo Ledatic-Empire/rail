@@ -4,6 +4,23 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### Changed
+
+- **Parse errors say what a reader can use** (2026-12-24, from the audit before v6). The messages
+  carried the parser's own words: the lexer's token classes, `decl`, and a count of tokens left.
+  `expected decl, got 'rp' ')' (9 toks left)` is now `expected a definition, got ')'`;
+  `expected decl, got kw 'let'` is `expected a definition, got the keyword 'let'`;
+  `unexpected 'rp' ')' in expression` is `unexpected ')' in an expression`. The file, line and
+  column in front of each are unchanged, and so is which programs are refused. Six suite
+  expectations move with the words (t362, t659 and the import and guard cases).
+- `docs/STATUS.md`, Known surprising behaviors: a `foreign` function no linked library defines
+  still links, and the loader stops the program at start. Stated, not changed.
+- `tools/fleet/`: machine nicknames in comments are now roles (23 comment lines, no code).
+- `tree-sitter-rail/src/` is regenerated from `grammar.js` (tree-sitter 0.22.6), so the committed
+  parser knows `link`, contracts and the dotted operators. Measured before and after: it reads 6
+  of the 75 files in `examples/` and `stdlib/` without an error node, because the layout rule is
+  not modelled. `grammar.js` says so at its head.
+
 ## v6.0.0 (2026-12-24): A type gate, loud failures, one meaning per name, and a second toolchain that agrees
 
 v6 makes Rail refuse what v5.6.0 let through. A clash between two types is a compile error, an error nobody handles stops the program where it was raised, array indexes are checked on every target, and a name means one thing in each file. A translator written apart from the compiler rebuilds the released compiler byte for byte. It is a major version because programs and commands that ran under v5.6.0 are now refused or give different results; each such change is below, with what to do.

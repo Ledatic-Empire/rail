@@ -10,7 +10,7 @@
 | Release | v6.0.0 | `git describe --tags` |
 | Compiler | 15106 lines of Rail | `wc -l tools/compile.rail` |
 | Seed binary | 1899208 bytes | `wc -c rail_native` |
-| Seed sha256 | `af78e3c50a18e1fa9c531fb76dd9c3a486e95aa6f2b50a340b7cdf6c8acf3b2b` | `shasum -a 256 rail_native` |
+| Seed sha256 | `9c0d1225d8f129670434a65f78eb95615c52e6a389d948c3805057bb4174aaeb` | `shasum -a 256 rail_native` |
 | Stdlib | 57 modules | `ls stdlib/*.rail \| wc -l` |
 | Non-Rail surface | 32 in-tree files | `SHIMS.md` |
 | Tests | runner self-reports N/N and exits 0 iff N == N | `./rail_native test; echo $?` |
@@ -49,6 +49,7 @@ Compilation proves a program is *accepted by the binary you run*, not that it is
 - Linux ARM64 has no threads and a fixed 1 GB heap; x86-64 is executed by CI only
 - `length` of a string counts bytes, not characters
 - `split` takes a single-character delimiter (use `str_split` for multi-char)
+- A `foreign` function that no linked library defines still links; the loader stops the program at start (`dyld: Symbol not found`), the compiler does not
 
 ## What this proves
 

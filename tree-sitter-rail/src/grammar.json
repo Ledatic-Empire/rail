@@ -1,5 +1,4 @@
 {
-  "$schema": "https://tree-sitter.github.io/tree-sitter/assets/schemas/grammar.schema.json",
   "name": "rail",
   "word": "identifier",
   "rules": {
@@ -24,6 +23,10 @@
         {
           "type": "SYMBOL",
           "name": "import_decl"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "link_decl"
         },
         {
           "type": "SYMBOL",
@@ -166,8 +169,17 @@
           "value": "import"
         },
         {
-          "type": "SYMBOL",
-          "name": "string"
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "string"
+            },
+            {
+              "type": "SYMBOL",
+              "name": "identifier"
+            }
+          ]
         },
         {
           "type": "CHOICE",
@@ -192,6 +204,19 @@
         }
       ]
     },
+    "link_decl": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "STRING",
+          "value": "link"
+        },
+        {
+          "type": "SYMBOL",
+          "name": "string"
+        }
+      ]
+    },
     "func_decl": {
       "type": "SEQ",
       "members": [
@@ -207,8 +232,37 @@
           }
         },
         {
+          "type": "REPEAT",
+          "content": {
+            "type": "SYMBOL",
+            "name": "contract"
+          }
+        },
+        {
           "type": "STRING",
           "value": "="
+        },
+        {
+          "type": "SYMBOL",
+          "name": "_expr"
+        }
+      ]
+    },
+    "contract": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "CHOICE",
+          "members": [
+            {
+              "type": "STRING",
+              "value": "requires"
+            },
+            {
+              "type": "STRING",
+              "value": "ensures"
+            }
+          ]
         },
         {
           "type": "SYMBOL",
@@ -301,6 +355,18 @@
           {
             "type": "SYMBOL",
             "name": "_expr"
+          },
+          {
+            "type": "CHOICE",
+            "members": [
+              {
+                "type": "STRING",
+                "value": "in"
+              },
+              {
+                "type": "BLANK"
+              }
+            ]
           },
           {
             "type": "SYMBOL",
@@ -566,6 +632,22 @@
                       {
                         "type": "STRING",
                         "value": ">="
+                      },
+                      {
+                        "type": "STRING",
+                        "value": "<."
+                      },
+                      {
+                        "type": "STRING",
+                        "value": ">."
+                      },
+                      {
+                        "type": "STRING",
+                        "value": "<=."
+                      },
+                      {
+                        "type": "STRING",
+                        "value": ">=."
                       }
                     ]
                   },
@@ -608,6 +690,14 @@
                     {
                       "type": "STRING",
                       "value": "-"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "+."
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "-."
                     }
                   ]
                 },
@@ -650,6 +740,14 @@
                     {
                       "type": "STRING",
                       "value": "%"
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "*."
+                    },
+                    {
+                      "type": "STRING",
+                      "value": "/."
                     }
                   ]
                 },

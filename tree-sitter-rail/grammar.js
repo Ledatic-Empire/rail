@@ -1,7 +1,8 @@
 /// tree-sitter grammar for Rail
 /// Derived from grammar/rail.ebnf and tools/compile.rail parser
-/// src/ was generated from an earlier version of this file (before link, bare imports, contracts,
-/// `in` and the dotted operators): run `tree-sitter generate` before building a parser from src/.
+/// src/ is generated from this file (`tree-sitter generate`, 0.22.6, 2026-12-24).
+/// Known limit, measured that day: Rail's layout rule is not modelled, so the parser reads 6 of the
+/// 75 files in examples/ and stdlib/ without an error node. It serves highlighting, not checking.
 
 module.exports = grammar({
   name: 'rail',

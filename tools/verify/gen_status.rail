@@ -78,7 +78,8 @@ main =
   let _ = w out "- Deep recursion that is not a tail call ends with `rail: stack overflow in NAME (recursion too deep)` and exit 1, on the main stack, a thread, a fiber and Linux ARM64 (the x86-64 back end has no check)\n"
   let _ = w out "- Linux ARM64 has no threads and a fixed 1 GB heap; x86-64 is executed by CI only\n"
   let _ = w out "- `length` of a string counts bytes, not characters\n"
-  let _ = w out "- `split` takes a single-character delimiter (use `str_split` for multi-char)\n\n"
+  let _ = w out "- `split` takes a single-character delimiter (use `str_split` for multi-char)\n"
+  let _ = w out "- A `foreign` function that no linked library defines still links; the loader stops the program at start (`dyld: Symbol not found`), the compiler does not\n\n"
 
   let _ = w out "## What this proves\n\n"
   let _ = w out "Signed, reproducible provenance: where the bytes came from and how to reproduce them.\n"

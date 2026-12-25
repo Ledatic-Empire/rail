@@ -1,6 +1,6 @@
 #!/bin/bash
 # security_status.sh — one-screen security posture check for the fleet.
-# Read-only.  Run from Mini.
+# Read-only.  Run from the primary Mac.
 #
 #   bash tools/fleet/security_status.sh
 
