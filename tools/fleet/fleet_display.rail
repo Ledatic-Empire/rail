@@ -20,7 +20,7 @@ kv_search key lines =
 
 trim_str s = head (split "\n" s)
 
--- ── Fetch metrics from Mini over Tailscale ───────────────
+-- ── Fetch metrics from the primary Mac over Tailscale ───────────────
 fetch _ =
   shell (cat [
     "ssh -o ConnectTimeout=8 -o StrictHostKeyChecking=no ",
@@ -96,7 +96,7 @@ render raw =
     -- Fleet nodes
     "d.text((12,170),'FLEET',fill=(82,82,90),font=fs)\n",
 
-    -- Mini
+    -- the primary Mac
     "mp='", mini_ping, "'\n",
     "mc=(0,255,65) if mp!='x' else (239,68,68)\n",
     "d.ellipse([12,186,20,194],fill=mc)\n",
@@ -104,7 +104,7 @@ render raw =
     "d.text((70,184),'M4 Pro',fill=(82,82,90),font=fs)\n",
     "d.text((228,184),mp+'ms' if mp!='x' else 'DOWN',fill=mc,font=fs,anchor='rt')\n",
 
-    -- M1 Air
+    -- the laptop
     "ap='", air_ping, "'\n",
     "ac=(0,255,65) if ap!='x' else (239,68,68)\n",
     "d.ellipse([12,200,20,208],fill=ac)\n",

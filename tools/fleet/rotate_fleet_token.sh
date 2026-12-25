@@ -1,13 +1,13 @@
 #!/bin/bash
 # rotate_fleet_token.sh — atomic-ish fleet token rotation across all nodes.
 #
-# Run from Mini only:
+# Run from the primary Mac only:
 #   bash tools/fleet/rotate_fleet_token.sh
 #
 # Flow:
 #   1. Generate new 64-hex token.
-#   2. Stamp Mini's ~/.fleet/token (backup prior).
-#   3. ssh-push to Air, Pi (one at a time).  After each push,
+#   2. Stamp the primary Mac's ~/.fleet/token (backup prior).
+#   3. ssh-push to the laptop, Pi (one at a time).  After each push,
 #      hit that node's /health with the new token.  On failure, roll
 #      back using the backup.
 #   4. Print before/after MD5 fingerprints so humans can sanity-check.
@@ -65,7 +65,7 @@ stamp_and_verify() {
     ROLLBACK=("ssh $ssh_target '$restore_cmd'" "${ROLLBACK[@]}")
   fi
 
-  # Health check with new token (from Mini, via TB or Tailscale)
+  # Health check with new token (from the primary Mac, via TB or Tailscale)
   local health
   health=$(curl -sm 5 -H "X-Fleet-Token: $NEW_TOKEN" "http://$ping_ip:9101/health" || echo FAIL)
   case "$health" in

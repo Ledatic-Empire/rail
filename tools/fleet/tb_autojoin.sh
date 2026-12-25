@@ -50,8 +50,8 @@ fi
 # CHANNEL_IO heuristic bridges ALL live TB virtual interfaces — including
 # parallel ghost channels of the same physical cable.  When both ends bridge
 # both channels, frames circulate (L2 loop), MAC learning corrupts, and
-# unicast silently blackholes (2026-06-10: Studio learned Air's MAC on the
-# Mini-facing port; Air↔Mini TCP died while ICMP mostly worked).  Rule:
+# unicast silently blackholes (2026-06-10: the third Mac learned the laptop's MAC on the
+# the primary Mac-facing port; the laptop↔the primary Mac TCP died while ICMP mostly worked).  Rule:
 # one bridged interface per physical link per node.
 TB_MEMBERS_FILE=""
 for f in /var/root/.fleet/tb-members /Users/*/.fleet/tb-members; do
@@ -118,8 +118,8 @@ fi
 real_peers=$(printf '%s' "$real_peers" | awk '{$1=$1};1')
 
 # ── Hardware-truth self-heal (2026-06-22) ───────────────────────────────────
-# A pin file can rot — a USB-C stub (Air's en4) or a moved cable's stale leg
-# (Studio's en19) — and TB silently goes dark for weeks. Independently derive
+# A pin file can rot (a USB-C stub, the laptop's en4, or a moved cable's stale leg,
+# the third Mac's en19) and TB silently goes dark for weeks. Independently derive
 # the REAL TB-IP port of every PHYSICALLY CONNECTED peer from IORegistry
 # (AppleThunderboltIPPort -> IOLocation = receptacle) crossed with the
 # connected receptacles (system_profiler). A non-empty result WINS over the

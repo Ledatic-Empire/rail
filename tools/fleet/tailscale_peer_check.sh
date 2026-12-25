@@ -1,7 +1,7 @@
 #!/bin/bash
 # tailscale_peer_check.sh — detect unexpected peers on the tailnet.
 #
-# Runs hourly on Mini via com.ledatic.tailscale_peer_check LaunchAgent.
+# Runs hourly on the primary Mac via com.ledatic.tailscale_peer_check LaunchAgent.
 # Compares `tailscale status` against ~/.fleet/allowed_tailnet_peers.
 # On drift: posts Slack DM + logs; does not modify anything.
 #

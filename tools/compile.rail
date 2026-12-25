@@ -435,8 +435,8 @@ pa ts =
         -- one atom, so `-f 3` applied the number `0 - f` to 3 and crashed.
         let (a, r2) = pap r
         (NOp "-" (NInt "0") a, r2)
-    else if v == "++" then (NErr (cat ["'++' is not a Rail operator: strings concatenate with + or join \"\" [..] (", show (length ts), " toks left)"]) (show (length ts)), ts)
-    else (NErr (cat ["unexpected operator '", v, "' in expression - did you forget a left operand? (", show (length ts), " toks left)"]) (show (length ts)), ts)
+    else if v == "++" then (NErr (cat ["'++' is not a Rail operator: strings concatenate with + or join \"\" [..]"]) (show (length ts)), ts)
+    else (NErr (cat ["unexpected operator '", v, "' in expression - did you forget a left operand?"]) (show (length ts)), ts)
   else if tg == "id" then
     if v == "true" then (NBool "true", ad ts)
     else if v == "false" then (NBool "false", ad ts)
@@ -458,8 +458,8 @@ pa ts =
       (NList el, r2)
   else if tg == "la" then
     plam (ad ts)
-  else if tg == "bad" then (NErr (cat ["unexpected character '", v, "' (", show (length ts), " toks left)"]) (show (length ts)), ts)
-  else (NErr (cat ["unexpected '", tg, "' '", v, "' in expression (", show (length ts), " toks left)"]) (show (length ts)), ts)
+  else if tg == "bad" then (NErr (cat ["unexpected character '", v, "'"]) (show (length ts)), ts)
+  else (NErr (cat ["unexpected '", v, "' in an expression"]) (show (length ts)), ts)
 
 -- Parse lambda params after '\': one or more ids, then '->', then the body.
 -- Desugars  \a b c -> e  into nested  \a -> \b -> \c -> e  (["F" a ["F" b ...]]),
@@ -467,7 +467,7 @@ pa ts =
 plam ts =
   -- a lambda's `\` is followed by a name; anything else used to recurse here without consuming
   -- a token until the stack ran out (`\\x -> ..`, tools/fleet/poll_nodes.rail, 2026-12-05)
-  if ct ts != "id" then (NErr (cat ["expected a parameter name after '\\' in a lambda, got '", cv ts, "' (", show (length ts), " toks left)"]) (show (length ts)), ts)
+  if ct ts != "id" then (NErr (cat ["expected a parameter name after '\\' in a lambda, got '", cv ts, "'"]) (show (length ts)), ts)
   else
   let (p, r) = xp "id" ts
   if ct r == "ar" then
@@ -659,7 +659,7 @@ ct_kw_at ts = ct ts == "id" && (cv ts == "requires" || cv ts == "ensures")
 ct_parse n ps pos ts =
   let (cls, r, err) = ct_clauses n ts []
   if err != "" then (DErr err (show (length ts)), ts)
-  else if has "result" ps && ct_of "ensures" cls != [] then (DErr (cat ["'", n, "' has an ensures clause and a parameter named result: inside the clause `result` is the value the function returns; rename the parameter (", show (length ts), " toks left)"]) (show (length ts)), ts)
+  else if has "result" ps && ct_of "ensures" cls != [] then (DErr (cat ["'", n, "' has an ensures clause and a parameter named result: inside the clause `result` is the value the function returns; rename the parameter"]) (show (length ts)), ts)
   else
     let (b, r2) = pe r
     (DFn n ps (ct_desugar n ps pos cls b), r2)
@@ -671,15 +671,15 @@ ct_clauses n ts acc =
     let kind = cv t1
     let line = tp (cu t1) / 4096
     let (ctoks, stop) = ct_slice (ad t1) 0 0 []
-    if ctoks == [] then (acc, t1, cat ["'", kind, "' in the head of '", n, "' has no clause after it (", show (length t1), " toks left)"])
+    if ctoks == [] then (acc, t1, cat ["'", kind, "' in the head of '", n, "' has no clause after it"])
     else
       -- the clause is parsed with the token that ended it replaced by an end, so the parser
       -- stops there and an error inside still counts its distance to the end of the file
       let (e, left) = pe (append ctoks (cons ("eof", "", tp (cu stop)) (ad stop)))
-      if ct left != "eof" then (acc, t1, cat ["unexpected '", cv left, "' in the ", kind, " clause of '", n, "' (", show (length left), " toks left)"])
+      if ct left != "eof" then (acc, t1, cat ["unexpected '", cv left, "' in the ", kind, " clause of '", n, "'"])
       else ct_clauses n stop (cons (kind, line, ct_text ctoks, e) acc)
   else if ct t1 == "eq" then (rev acc, ad t1, "")
-  else (acc, t1, cat ["expected '=' after the contract of '", n, "', got '", cv t1, "' (", show (length t1), " toks left)"])
+  else (acc, t1, cat ["expected '=' after the contract of '", n, "', got '", cv t1, "'"])
 
 -- A clause's tokens: up to the next `requires`, `ensures` or `=` outside brackets (an `=` that
 -- belongs to a `let` in the clause is kept), or a line that starts in the first column (the
@@ -1118,7 +1118,7 @@ pdcl ts =
       else "int"
       let r4 = if ct r2 == "ar" then ad (ad r2) else r2
       (DForeign name arity ret_kind "", r4)
-    else (DErr (cat ["expected decl, got kw '", cv ts2, "' (", show (length ts2), " toks left)"]) (show (length ts2)), ts2)
+    else (DErr (cat ["expected a definition, got the keyword '", cv ts2, "'"]) (show (length ts2)), ts2)
   else if ct ts2 == "id" then
     let n = cv ts2
     let r = ad ts2
@@ -1129,8 +1129,8 @@ pdcl ts =
       else
       let (b, r3) = pe r2
       (DFn n ps b, r3)
-  else if ct ts2 == "op" && cv ts2 == "++" then (DErr (cat ["'++' is not a Rail operator: strings concatenate with + or join \"\" [..] (", show (length ts2), " toks left)"]) (show (length ts2)), ts2)
-  else (DErr (cat ["expected decl, got '", ct ts2, "' '", cv ts2, "' (", show (length ts2), " toks left)"]) (show (length ts2)), ts2)
+  else if ct ts2 == "op" && cv ts2 == "++" then (DErr (cat ["'++' is not a Rail operator: strings concatenate with + or join \"\" [..]"]) (show (length ts2)), ts2)
+  else (DErr (cat ["expected a definition, got '", cv ts2, "'"]) (show (length ts2)), ts2)
 
 -- A bare import's name: letters, digits, _ and -. Decided here, in Rail: until 2026-12-24 the
 -- name was pasted between single quotes into a shell command that then judged it.
@@ -9315,7 +9315,7 @@ driver_import_as_missing sd =
   let q = cat [sd, "/iasq.rail"]
   let _ = write_file p "import nosuch_t412 as M\nmain = 0\n"
   let _ = write_file q "import \"nosuch_t412.rail\" as M\nmain = 0\n"
-  let got = trim (shell (cat ["for f in ", p, " ", q, "; do ./rail_native --out-prefix ", sd, "/ias_bin $f > ", sd, "/ias.out 2>&1; rc=$?; echo \"$rc:$(grep -c 'error: cannot open import' ", sd, "/ias.out):$(grep -c 'expected decl' ", sd, "/ias.out):$(grep -cx '1 error(s) found' ", sd, "/ias.out)\"; ./rail_native types $f > ", sd, "/ias.out 2>&1; echo \"$(grep -cx '  main : () -> int' ", sd, "/ias.out):$(grep -c '^  as :' ", sd, "/ias.out)\"; done | tr '\\n' ' '; test -e ", sd, "/ias_bin && echo WRITTEN"]))
+  let got = trim (shell (cat ["for f in ", p, " ", q, "; do ./rail_native --out-prefix ", sd, "/ias_bin $f > ", sd, "/ias.out 2>&1; rc=$?; echo \"$rc:$(grep -c 'error: cannot open import' ", sd, "/ias.out):$(grep -c 'expected a definition' ", sd, "/ias.out):$(grep -cx '1 error(s) found' ", sd, "/ias.out)\"; ./rail_native types $f > ", sd, "/ias.out 2>&1; echo \"$(grep -cx '  main : () -> int' ", sd, "/ias.out):$(grep -c '^  as :' ", sd, "/ias.out)\"; done | tr '\\n' ' '; test -e ", sd, "/ias_bin && echo WRITTEN"]))
   let ok = got == "1:1:0:1 1:0 1:1:0:1 1:0 "
   let _ = print (if ok then "  PASS: one error each, types still lists main" else cat ["  FAIL: [", got, "]"])
   ok
@@ -10012,7 +10012,7 @@ driver_import_sentinel sd =
 driver_checks_subtrees sd =
   let a = driver_expect_error sd "nonexh_in_list" "asm" "type C = | R | G | B\nf c =\n  let xs = [match c\n    | R -> 1]\n  0\nmain = f R\n" "non-exhaustive match -- missing: G, B"
   let b = driver_expect_error sd "arity_in_expr_head" "asm" "f a b c = a\nmain = (if 1 > 0 then f 1 2 else f) 1 2\n" "'f' takes 3 argument(s), called with 2"
-  let c = driver_expect_error sd "parse_error_in_guard" "asm" "f x = match x\n  | _ if (x + ) -> 1\n  | _ -> 2\nmain = f 3\n" "unexpected 'rp'"
+  let c = driver_expect_error sd "parse_error_in_guard" "asm" "f x = match x\n  | _ if (x + ) -> 1\n  | _ -> 2\nmain = f 3\n" "unexpected ')'"
   let d = driver_expect_error sd "x86_refuses_guards" "x86" "f x = match x\n  | _ if x > 6 -> 1\n  | _ -> x\nmain = f 3\n" "match guards"
   -- a function named like a libm float builtin would be compiled as the builtin (fuzz A3)
   let e = driver_expect_error sd "float_builtin_name_refused" "asm" "pow a b = a * b\nmain =\n  let _ = print (pow 3 5)\n  0\n" "names a float builtin"
@@ -11070,7 +11070,7 @@ driver_import_error_names_its_file _ =
   let _ = write_file (cat [dir, "/top.rail"]) "import \"sub.rail\"\nmain =\n  let _ = print (show (good 1))\n  0\n"
   let out = shell (cat ["d=$(pwd); cd ", dir, " && \"$d/rail_native\" --out-prefix ", dir, "/top.bin top.rail 2>&1; echo rc=$?"])
   let _ = shell (cat ["rm -rf ", dir])
-  let a = str_contains "top.rail:1:" out && str_contains "in import sub.rail:2:1: expected decl" out
+  let a = str_contains "top.rail:1:" out && str_contains "in import sub.rail:2:1: expected a definition" out
   let b = str_contains "rc=1" out
   let _ = print (if a && b then "  PASS: the import's own file and line are named" else cat ["  FAIL: ", out])
   a && b
@@ -11086,8 +11086,8 @@ driver_import_body_error_names_its_file sd =
   let _ = write_file (cat [dir, "/bare.rail"]) "import sub\nmain =\n  let _ = print (show (good 1))\n  0\n"
   let out = shell (cat ["d=$(pwd); cd ", dir, " && \"$d/rail_native\" --out-prefix ", dir, "/top.bin top.rail 2>&1; echo rc=$?"])
   let out2 = shell (cat ["d=$(pwd); cd ", dir, " && \"$d/rail_native\" --out-prefix ", dir, "/bare.bin bare.rail 2>&1; echo rc=$?"])
-  let a = str_contains "top.rail:1:" out && str_contains "error: in import sub.rail:3:16: unexpected 'rp'" out && str_contains "rc=1" out
-  let b = str_contains "bare.rail:1:" out2 && str_contains "error: in import sub.rail:3:16: unexpected 'rp'" out2 && str_contains "rc=1" out2
+  let a = str_contains "top.rail:1:" out && str_contains "error: in import sub.rail:3:16: unexpected ')'" out && str_contains "rc=1" out
+  let b = str_contains "bare.rail:1:" out2 && str_contains "error: in import sub.rail:3:16: unexpected ')'" out2 && str_contains "rc=1" out2
   let _ = print (if a && b then "  PASS: the import's own file, line and column, through both imports" else cat ["  FAIL: ", out, "\n---\n", out2])
   a && b
 
@@ -12781,7 +12781,7 @@ run_tests _ =
   -- t361: a string is not a list
   let t361 = driver_expect_error sd "ty_string_not_a_list" "asm" "main = length (reverse \"abc\")\n" ":1:16: error: in main: argument 1 of `reverse \"abc\"` is str but [a] is expected"
   -- t362: a second backslash where a lambda's parameter belongs (the parser recursed until the stack ran out)
-  let t362 = driver_expect_error sd "ty_lambda_needs_a_name" "asm" "main = fold (\\\\a x -> a + x) 0 [1, 2]\n" ":1:15: error: expected a parameter name after '\\' in a lambda, got '\\' (16 toks left)"
+  let t362 = driver_expect_error sd "ty_lambda_needs_a_name" "asm" "main = fold (\\\\a x -> a + x) 0 [1, 2]\n" ":1:15: error: expected a parameter name after '\\' in a lambda, got '\\'"
   -- t363: an int is accepted where a float is expected, in arguments, fields, merges and tuples
   let t363 = run_test "ty_numbers_promote" "type P = | P float str\nhalf x = x /. 2.0\nscale xs k = map (\\x -> x *. k) xs\nget p = match p\n  | P f s -> f *. 2.0\npick c = if c then 1.5 else 2\nmain =\n  let _ = print (show_float (get (P 3 \"a\")))\n  let _ = print (show_float (half 3))\n  let _ = print (show_float (head (scale [1.5, 2.5] 2)))\n  let _ = print (show_float (pick false +. 1))\n  let _ = print (show_float (pick true +. 1))\n  let t = (3, 1.5)\n  let (a, b) = t\n  let _ = print (show_float (a +. b))\n  0\n" "6\n1.5\n3\n3\n2.5\n4.5"
   -- t364: three arguments that are not statically float reach a float builtin and a foreign float fn whole (fma32 3 3 3 was 10: converting one destroyed the next)
@@ -13493,7 +13493,7 @@ run_tests _ =
   let t658 = driver_expect_error sd "contract_result_parameter_refused" "asm" "h result ensures result > 0 = result\nmain = h 1\n" "error: 'h' has an ensures clause and a parameter named result" && driver_expect_error sd "contract_short_self_call_not_renamed" "asm" "f x y ensures true = if x == 0 then (\\z -> z + y) else f (x - 1)\nmain = 0\n" "error: in f.contract: 'f' takes 2 argument(s), called with 1" && driver_contract_head_line sd
   -- t659: a clause keyword with no clause, a head with no `=`, and a clause that does not parse
   -- are refused where they are; an error inside a clause's expression is placed where it is
-  let t659 = driver_expect_error sd "contract_empty_clause_refused" "asm" "k x requires = x\nmain = k 1\n" ":1:5: error: 'requires' in the head of 'k' has no clause after it" && driver_expect_error sd "contract_head_without_eq_refused" "asm" "m x requires x > 0\nmain = m 1\n" ":1:5: error: expected '=' after the contract of 'm', got 'main'" && driver_expect_error sd "contract_clause_parse_error_refused" "asm" "f x requires x > 0 ) = x\nmain = f 1\n" ":1:5: error: unexpected ')' in the requires clause of 'f'" && driver_expect_error sd "contract_error_inside_a_clause" "asm" "g y = y\nf x requires x > 0 && g (if x then 1) = x\nmain = f 1\n" ":2:37: error: unexpected 'rp' ')' in expression"
+  let t659 = driver_expect_error sd "contract_empty_clause_refused" "asm" "k x requires = x\nmain = k 1\n" ":1:5: error: 'requires' in the head of 'k' has no clause after it" && driver_expect_error sd "contract_head_without_eq_refused" "asm" "m x requires x > 0\nmain = m 1\n" ":1:5: error: expected '=' after the contract of 'm', got 'main'" && driver_expect_error sd "contract_clause_parse_error_refused" "asm" "f x requires x > 0 ) = x\nmain = f 1\n" ":1:5: error: unexpected ')' in the requires clause of 'f'" && driver_expect_error sd "contract_error_inside_a_clause" "asm" "g y = y\nf x requires x > 0 && g (if x then 1) = x\nmain = f 1\n" ":2:37: error: unexpected ')' in an expression"
   -- t660: float functions: the result keeps its representation through the check
   let t660 = run_test "contract_float" "half x requires x >=. 0.0 ensures result *. 2.0 == x = x /. 2.0\nmain =\n  let _ = print (show_float (half 3.0))\n  let _ = print (show_float (half 7.5 +. 1.0))\n  0" "1.5\n4.75"
   -- t661: clauses are checked in the order written and the first that fails is the one named;

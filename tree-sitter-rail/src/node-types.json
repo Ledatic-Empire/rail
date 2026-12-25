@@ -111,6 +111,33 @@
     }
   },
   {
+    "type": "contract",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "if_expr",
+          "named": true
+        },
+        {
+          "type": "let_expr",
+          "named": true
+        },
+        {
+          "type": "match_expr",
+          "named": true
+        },
+        {
+          "type": "pipe_expr",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "foreign_decl",
     "named": true,
     "fields": {},
@@ -137,6 +164,10 @@
       "multiple": true,
       "required": true,
       "types": [
+        {
+          "type": "contract",
+          "named": true
+        },
         {
           "type": "identifier",
           "named": true
@@ -263,6 +294,21 @@
         },
         {
           "type": "pipe_expr",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "link_decl",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": false,
+      "required": true,
+      "types": [
+        {
+          "type": "string",
           "named": true
         }
       ]
@@ -459,7 +505,6 @@
   {
     "type": "program",
     "named": true,
-    "root": true,
     "fields": {},
     "children": {
       "multiple": true,
@@ -475,6 +520,10 @@
         },
         {
           "type": "import_decl",
+          "named": true
+        },
+        {
+          "type": "link_decl",
           "named": true
         },
         {
@@ -598,7 +647,15 @@
     "named": false
   },
   {
+    "type": "*.",
+    "named": false
+  },
+  {
     "type": "+",
+    "named": false
+  },
+  {
+    "type": "+.",
     "named": false
   },
   {
@@ -610,6 +667,10 @@
     "named": false
   },
   {
+    "type": "-.",
+    "named": false
+  },
+  {
     "type": "->",
     "named": false
   },
@@ -618,11 +679,23 @@
     "named": false
   },
   {
+    "type": "/.",
+    "named": false
+  },
+  {
     "type": "<",
     "named": false
   },
   {
+    "type": "<.",
+    "named": false
+  },
+  {
     "type": "<=",
+    "named": false
+  },
+  {
+    "type": "<=.",
     "named": false
   },
   {
@@ -638,7 +711,15 @@
     "named": false
   },
   {
+    "type": ">.",
+    "named": false
+  },
+  {
     "type": ">=",
+    "named": false
+  },
+  {
+    "type": ">=.",
     "named": false
   },
   {
@@ -670,6 +751,10 @@
     "named": false
   },
   {
+    "type": "ensures",
+    "named": false
+  },
+  {
     "type": "escape_sequence",
     "named": true
   },
@@ -679,11 +764,11 @@
   },
   {
     "type": "float",
-    "named": true
+    "named": false
   },
   {
     "type": "float",
-    "named": false
+    "named": true
   },
   {
     "type": "foreign",
@@ -702,6 +787,10 @@
     "named": false
   },
   {
+    "type": "in",
+    "named": false
+  },
+  {
     "type": "int",
     "named": false
   },
@@ -714,6 +803,10 @@
     "named": false
   },
   {
+    "type": "link",
+    "named": false
+  },
+  {
     "type": "match",
     "named": false
   },
@@ -723,6 +816,10 @@
   },
   {
     "type": "ptr",
+    "named": false
+  },
+  {
+    "type": "requires",
     "named": false
   },
   {

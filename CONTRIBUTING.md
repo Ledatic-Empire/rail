@@ -67,7 +67,7 @@ Adding or modifying `stdlib/*.rail`:
 The full list lives in `CLAUDE.md`. The top four:
 
 1. **Leading `+` on a continuation line is a parse error.** Keep multi-line arithmetic on one physical line or parenthesise: `(a + b)\n(+ c)` fails, `(a + b) + c` on one line works.
-2. **Deeply-nested `if / else` with side-effecting `let`s** between them can trigger an "expected decl" parse error or a multi-minute compile hang. Factor the deep arms into separate helper functions.
+2. **Deeply-nested `if / else` with side-effecting `let`s** between them can trigger an "expected a definition" parse error or a multi-minute compile hang. Factor the deep arms into separate helper functions.
 3. **`split` reads only the first byte of its delimiter.** A string literal that is not one byte (`split "abc" s`, `split "" s`) is a compile error naming the fix; a delimiter computed at run time still splits at its first byte. Use `str_split` for multi-char delimiters, `chars` for the characters.
 4. **`to_int` is float-only.** For string → int use `parse_int` (walks `chars` via `char_to_int`).
 

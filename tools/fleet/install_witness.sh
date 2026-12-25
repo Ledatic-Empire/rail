@@ -24,7 +24,7 @@
 #   ./install_witness.sh                     # uses current $USER, hostname as node
 #   WITNESS_NAME=fleet0 ./install_witness.sh # override node name
 #   TOKEN_SRC=mini:.ledatic/entropy/beacon_token ./install_witness.sh
-#                                            # scp the token from the Mini first
+#                                            # scp the token from the primary Mac first
 
 set -euo pipefail
 

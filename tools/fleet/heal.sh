@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fleet self-healer — Mini node
+# Fleet self-healer: the primary Mac node
 # Detects & repairs the class of failures we hit on 2026-04-18:
 #   - bridge0 alias 10.42.0.1 vanishes when Internet Sharing toggles  # leak-guard-allow (fabric convention, private range)
 #   - new TB peer interfaces appear but don't auto-join bridge0
@@ -51,7 +51,7 @@ BREAKER_MAX_FAILURES=10
 
 # TB-degraded state machine (added 2026-06-22). A node reachable ONLY via
 # Tailscale is PRESENT but its Thunderbolt fabric is dark — the failure that
-# hid the Air's broken TB pin (en4 stub) for weeks. Alert on sustained
+# hid the the laptop's broken TB pin (en4 stub) for weeks. Alert on sustained
 # degradation + on recovery, rate-limited.
 TB_DEGRADED_DIR="${STATE_DIR}/tbstate"
 TB_DEGRADED_THRESHOLD=2      # consecutive TS-only ticks before alerting (~3 min @90s)
@@ -204,7 +204,7 @@ check_bridge_members() {
   local bridge_members=$(ifconfig bridge0 2>/dev/null | awk '/member:/{print $2}')
   local orphans=()
   local real=" $(hw_real_ports) "   # space-padded set of real TB-IP ports
-  # M4 Pro Mini: TB interfaces are en2-en12ish. We skip en0/en1 (ethernet/wifi).
+  # the primary Mac: TB interfaces are en2-en12ish. We skip en0/en1 (ethernet/wifi).
   for n in 2 3 4 5 6 7 8 9 10 11 12; do
     local iface="en$n"
     ifconfig "$iface" 2>/dev/null | grep -q "RUNNING" || continue
@@ -255,7 +255,7 @@ check_token_health() {
     log ALERT "token file missing: $TOKEN_FILE"
     event token missing
     record_failure
-    slack_scream "fleet token file missing on Mini — fleet will start failing requests"
+    slack_scream "fleet token file missing on the primary Mac: fleet will start failing requests"
     return 1
   fi
   local size=$(stat -f "%z" "$TOKEN_FILE" 2>/dev/null || echo 0)
@@ -263,7 +263,7 @@ check_token_health() {
     log ALERT "token file suspiciously small ($size bytes) — possible empty-token bypass"
     event token too_small "$size"
     record_failure
-    slack_scream "fleet token on Mini is $size bytes — auth bypass risk, rotate immediately"
+    slack_scream "fleet token on the primary Mac is $size bytes: auth bypass risk, rotate immediately"
     return 1
   fi
   local perms=$(stat -f "%Lp" "$TOKEN_FILE" 2>/dev/null || echo "???")
@@ -386,7 +386,7 @@ check_wan() {
     if [ "$consecutive" -ge 3 ]; then
       log ALERT "WAN down for 3+ consecutive checks"
       record_failure
-      slack_scream "fleet self-healer: Mini WAN down for 3+ min. Check WiFi / service order / router."
+      slack_scream "fleet self-healer: the primary Mac WAN down for 3+ min. Check WiFi / service order / router."
     fi
   else
     event wan ok "$code"
@@ -402,7 +402,7 @@ check_fleet_agent() {
     log ALERT "com.ledatic.fleet LaunchAgent not found"
     event fleet_agent missing
     record_failure
-    slack_scream "fleet agent LaunchAgent missing on Mini"
+    slack_scream "fleet agent LaunchAgent missing on the primary Mac"
   fi
 }
 
@@ -410,7 +410,7 @@ check_fleet_agent() {
 # Catches the failure mode where a service is "active" per systemd /
 # launchd but is producing no output (the bash glob crashloop that
 # silenced fleet0 for 80 h is the canonical example). Three surfaces:
-#   - /entropy/pulse  — beacon advancing every ~2 s? (Mini com.ledatic.mhd)
+#   - /entropy/pulse: beacon advancing every ~2 s? (the primary Mac com.ledatic.mhd)
 #   - /witness/fleet0/latest  — Pi witness signing within 5 min?
 #   - /builds/latest  — daily attest cron landed in the last 36 h?
 #
@@ -504,7 +504,7 @@ check_launch_daemons() {
   for plist in \
     "/Library/LaunchDaemons/com.ledatic.tb-alias.plist" \
     "/Library/LaunchDaemons/com.ledatic.fleet.plist"; do
-    # Only alias daemon is mandatory on Mini; fleet plist is a LaunchAgent
+    # Only alias daemon is mandatory on the primary Mac; fleet plist is a LaunchAgent
     [ "$plist" = "/Library/LaunchDaemons/com.ledatic.fleet.plist" ] && continue
     if [ ! -f "$plist" ]; then
       missing+=("$plist")
