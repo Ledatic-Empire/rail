@@ -6454,6 +6454,478 @@ inject_grad_fns decls =
   else append (strip_grad_marks decls) (synth_grad_decls (collect_grad_marks decls) decls)
 
 -- ===========================================================================
+-- WHOLE-NUMBER KERNELS: int and int-array functions as register code
+-- ===========================================================================
+-- A function whose parameters the types prove to be ints or arrays of ints, whose result is
+-- an int, and whose body is whole-number work only (arithmetic, comparisons, the bit builtins,
+-- arr_get, arr_set, arr_len, let, if, a tail call to itself, and calls to other such functions
+-- that do not recurse) is compiled here in place of compile_func. Every value lives untagged in
+-- a register, a tail self-call is a branch, the helpers it calls are written into it, and a
+-- constant is a number. kn_compile answers "" for any function it does not take, which then goes
+-- through compile_func unchanged. Such a function makes no call (but the one to _rail_arr_oob,
+-- which does not return), so it allocates nothing and no collection can run beneath it.
+--
+-- A value is (asm, loc, canon, own, st): loc is a register name or "#<n>" for a constant, canon
+-- says the register holds a 63-bit value sign-extended to 64 (docs/NUMERICS.md sentence 1: + - *
+-- and shl leave the 64th bit unsettled, and what reads all 64 bits, a comparison, shr, / and %,
+-- an index, a loop parameter, settles it first with sbfx), own that the register is a
+-- temporary this value may overwrite and must hand back. st is (free registers, callee-saved
+-- registers touched, next label number, 1 while the function is still a kernel).
+-- The environment maps a name to (loc, canon, kind): kind 1 an int, 2 an array of ints.
+-- kc is (the function's name, every declaration, the arity map, the helpers being written in,
+-- the function's first label number).
+
+kn_rn n = cat ["x", show n]
+kn_rnum reg = str_to_int (str_sub reg 1 (length reg - 1))
+kn_is_const loc = str_sub loc 0 1 == "#"
+kn_cval loc = str_to_int (str_sub loc 1 (length loc - 1))
+kn_small loc = if kn_is_const loc then kn_in_range (kn_cval loc) 0 4095 else false
+kn_in_range v lo hi = v >= lo && v <= hi
+
+kn_has x xs = if xs == [] then false else if head xs == x then true else kn_has x (tail xs)
+kn_fail st = let (free, hi, lc, ok) = st in (free, hi, lc, 0)
+kn_ok st = let (free, hi, lc, ok) = st in ok == 1
+kn_alloc st =
+  let (free, hi, lc, ok) = st
+  if free == [] then ("x16", (free, hi, lc, 0))
+  else
+    let r = head free
+    (kn_rn r, (tail free, (if r >= 19 && kn_has r hi == false then cons r hi else hi), lc, ok))
+kn_release reg st = let (free, hi, lc, ok) = st in (cons (kn_rnum reg) free, hi, lc, ok)
+kn_rel own loc st = if own then kn_release loc st else st
+kn_label st = let (free, hi, lc, ok) = st in (show lc, (free, hi, lc + 1, ok))
+-- the sibling branch of a tail `if` starts from the registers the `if` had and carries on the
+-- labels and the callee-saved set the first branch reached
+kn_rejoin st0 st1 =
+  let (free0, hi0, lc0, ok0) = st0
+  let (free1, hi1, lc1, ok1) = st1
+  (free0, hi1, lc1, ok1)
+kn_bad st = ("", "#0", true, false, kn_fail st)
+
+kn_lookup name env =
+  if env == [] then ("", false, 0)
+  else
+    let (k, loc, canon, kind) = head env
+    if k == name then (loc, canon, kind) else kn_lookup name (tail env)
+
+-- the value in a register (a constant is loaded into a temporary)
+kn_reg asm loc canon own st =
+  if kn_is_const loc then
+    let (r, st1) = kn_alloc st
+    (cat [asm, emit_load_int_reg r (str_sub loc 1 (length loc - 1))], r, true, true, st1)
+  else (asm, loc, canon, own, st)
+-- settled to 63 bits, in a register
+kn_canon asm loc canon own st =
+  let (a1, l1, c1, o1, st1) = kn_reg asm loc canon own st
+  if c1 then (a1, l1, true, o1, st1)
+  else if o1 then (cat [a1, "    sbfx ", l1, ", ", l1, ", #0, #63\n"], l1, true, true, st1)
+  else
+    let (r, st2) = kn_alloc st1
+    (cat [a1, "    sbfx ", r, ", ", l1, ", #0, #63\n"], r, true, true, st2)
+-- loc into register d, settled when it must be
+kn_move d loc canon settle =
+  if kn_is_const loc then emit_load_int_reg d (str_sub loc 1 (length loc - 1))
+  else if settle && canon == false then cat ["    sbfx ", d, ", ", loc, ", #0, #63\n"]
+  else if d == loc then ""
+  else cat ["    mov ", d, ", ", loc, "\n"]
+-- where a two-operand result goes: a temporary one of the operands owns, or a new one; the
+-- other operand's temporary is handed back
+kn_dest ll lo rl ro st =
+  if lo then (ll, kn_rel ro rl st)
+  else if ro then (rl, st)
+  else kn_alloc st
+
+kn_cc op = if op == "<" then "lt" else if op == ">" then "gt" else if op == "<=" then "le" else if op == ">=" then "ge" else if op == "==" then "eq" else if op == "!=" then "ne" else ""
+kn_cc_not cc = if cc == "lt" then "ge" else if cc == "gt" then "le" else if cc == "le" then "gt" else if cc == "ge" then "lt" else if cc == "eq" then "ne" else "eq"
+kn_kind mk i = bit_and (shr mk (2 * i)) 3
+kn_decl name decls =
+  if decls == [] then DErr "" ""
+  else if decl_is_fn (head decls) && decl_fn_name (head decls) == name then head decls
+  else kn_decl name (tail decls)
+
+kn_eval node env kc st = if kn_ok st then kn_eval1 node env kc st else kn_bad st
+kn_eval1 node env kc st = match node
+  | NInt v -> ("", cat ["#", v], true, false, st)
+  | NBool v -> ("", (if v == "true" then "#1" else "#0"), true, false, st)
+  | NVar v -> kn_var v env kc st
+  | NOp op l r -> kn_op op l r env kc st
+  | NApp f a -> kn_app node env kc st
+  | NLet x v b -> kn_let x v b env kc st
+  | NIf c t e -> kn_if c t e env kc st
+  | _ -> kn_bad st
+
+-- a local, or a constant the program names (a function of no parameters that is a kernel)
+kn_var v env kc st =
+  let (loc, canon, kind) = kn_lookup v env
+  if loc != "" then ("", loc, canon, false, st)
+  else
+    let (kfn, decls, ar, stk, lc0) = kc
+    if efind (cat [".kern.", v]) ar != 1 || kn_has v stk then kn_bad st
+    else
+      let d = kn_decl v decls
+      if decl_is_fn d == false then kn_bad st
+      else kn_eval (decl_fn_body d) [] (kfn, decls, ar, cons v stk, lc0) st
+
+kn_op op l r env kc st =
+  if op == "&&" || op == "||" then kn_sc op l r env kc st
+  else if kn_cc op != "" then
+    let (ca, cc, st1) = kn_flags op l r env kc st
+    let (d, st2) = kn_alloc st1
+    (cat [ca, "    cset ", d, ", ", cc, "\n"], d, true, true, st2)
+  else if op == "+" || op == "-" || op == "*" || op == "/" || op == "%" then
+    let (la, ll, lcn, lo, st1) = kn_eval l env kc st
+    let (ra, rl, rcn, ro, st2) = kn_eval r env kc st1
+    if kn_is_const ll && kn_is_const rl && (op == "+" || op == "-" || op == "*") then
+      let a = kn_cval ll
+      let b = kn_cval rl
+      (cat [la, ra], cat ["#", show (if op == "+" then a + b else if op == "-" then a - b else a * b)], true, false, st2)
+    else if (op == "+" || op == "-") && kn_small rl then
+      let (la1, ll1, lcn1, lo1, st3) = kn_reg (cat [la, ra]) ll lcn lo st2
+      let (d, st4) = if lo1 then (ll1, st3) else kn_alloc st3
+      (cat [la1, "    ", (if op == "+" then "add " else "sub "), d, ", ", ll1, ", ", rl, "\n"], d, false, true, st4)
+    else if op == "+" && kn_small ll then
+      let (ra1, rl1, rcn1, ro1, st3) = kn_reg (cat [la, ra]) rl rcn ro st2
+      let (d, st4) = if ro1 then (rl1, st3) else kn_alloc st3
+      (cat [ra1, "    add ", d, ", ", rl1, ", ", ll, "\n"], d, false, true, st4)
+    else if op == "/" || op == "%" then
+      let (la1, ll1, lcn1, lo1, st3) = kn_canon (cat [la, ra]) ll lcn lo st2
+      let (ra1, rl1, rcn1, ro1, st4) = kn_canon la1 rl rcn ro st3
+      let (d, st5) = kn_dest ll1 lo1 rl1 ro1 st4
+      if op == "/" then (cat [ra1, "    sdiv ", d, ", ", ll1, ", ", rl1, "\n"], d, false, true, st5)
+      else (cat [ra1, "    sdiv x16, ", ll1, ", ", rl1, "\n    msub ", d, ", x16, ", rl1, ", ", ll1, "\n"], d, true, true, st5)
+    else
+      let (la1, ll1, lcn1, lo1, st3) = kn_reg (cat [la, ra]) ll lcn lo st2
+      let (ra1, rl1, rcn1, ro1, st4) = kn_reg la1 rl rcn ro st3
+      let (d, st5) = kn_dest ll1 lo1 rl1 ro1 st4
+      (cat [ra1, "    ", (if op == "+" then "add " else if op == "-" then "sub " else "mul "), d, ", ", ll1, ", ", rl1, "\n"], d, false, true, st5)
+  else kn_bad st
+
+-- the flags of a comparison, its condition code, and nothing kept
+kn_flags op l r env kc st =
+  let (bf, bargs) = ast_flat l
+  let is_tst = (op == "==" || op == "!=") && bf == "bit_and" && length bargs == 2 && nd_tag r == "I" && nd_s1 r == "0"
+  if is_tst then
+    let (la, ll, lcn, lo, st1) = kn_eval (head bargs) env kc st
+    let (la1, ll1, lcn1, lo1, st2) = kn_canon la ll lcn lo st1
+    let (ra, rl, rcn, ro, st3) = kn_eval (head (tail bargs)) env kc st2
+    let (ra1, rl1, rcn1, ro1, st4) = kn_canon ra rl rcn ro st3
+    (cat [la1, ra1, "    tst ", ll1, ", ", rl1, "\n"], kn_cc op, kn_rel ro1 rl1 (kn_rel lo1 ll1 st4))
+  else
+    let (la, ll, lcn, lo, st1) = kn_eval l env kc st
+    let (la1, ll1, lcn1, lo1, st2) = kn_canon la ll lcn lo st1
+    let (ra, rl, rcn, ro, st3) = kn_eval r env kc st2
+    if kn_small rl then (cat [la1, ra, "    cmp ", ll1, ", ", rl, "\n"], kn_cc op, kn_rel lo1 ll1 st3)
+    else
+      let (ra1, rl1, rcn1, ro1, st4) = kn_canon ra rl rcn ro st3
+      (cat [la1, ra1, "    cmp ", ll1, ", ", rl1, "\n"], kn_cc op, kn_rel ro1 rl1 (kn_rel lo1 ll1 st4))
+
+-- a condition: a comparison's flags, or any other value against 0 (false is 0)
+kn_cond c env kc st = match c
+  | NOp op l r -> if kn_cc op != "" then kn_flags op l r env kc st else kn_cond_val c env kc st
+  | _ -> kn_cond_val c env kc st
+kn_cond_val c env kc st =
+  let (a, l, cn, o, st1) = kn_eval c env kc st
+  let (a1, l1, cn1, o1, st2) = kn_canon a l cn o st1
+  (cat [a1, "    cmp ", l1, ", #0\n"], "ne", kn_rel o1 l1 st2)
+
+-- `a && b` is a where a is 0 and b otherwise; `a || b` is a where a is not 0 and b otherwise.
+-- The right side runs only when the left has not decided.
+kn_sc op l r env kc st =
+  let (la, ll, lcn, lo, st1) = kn_eval l env kc st
+  let (d, st2) = if lo then (ll, st1) else kn_alloc st1
+  let lmv = if lo then (if lcn then "" else cat ["    sbfx ", d, ", ", d, ", #0, #63\n"]) else kn_move d ll lcn true
+  let (lbl, st3) = kn_label st2
+  let (ra, rl, rcn, ro, st4) = kn_eval r env kc st3
+  let rmv = kn_move d rl rcn true
+  (cat [la, lmv, "    ", (if op == "&&" then "cbz " else "cbnz "), d, ", .Lkn_", lbl, "\n", ra, rmv, ".Lkn_", lbl, ":\n"], d, true, true, kn_rel ro rl st4)
+
+kn_let x v b env kc st =
+  let (va, vl, vcn, vo, st1) = kn_eval v env kc st
+  let (ba, bl, bcn, bo, st2) = kn_eval b (cons (x, vl, vcn, 1) env) kc st1
+  if vo == false then (cat [va, ba], bl, bcn, bo, st2)
+  else if bl == vl then (cat [va, ba], bl, bcn, true, st2)
+  else (cat [va, ba], bl, bcn, bo, kn_release vl st2)
+
+-- no effect, no trap, small: both sides of an `if` may then be computed and one chosen
+kn_pure node n = match node
+  | NInt v -> n - 1
+  | NBool v -> n - 1
+  | NVar v -> n - 1
+  | NOp op l r -> if op == "+" || op == "-" || op == "*" || kn_cc op != "" then kn_pure r (kn_pure l (n - 1)) else 0 - 1
+  | NIf c t e -> kn_pure e (kn_pure t (kn_pure c (n - 1)))
+  | NApp f a -> kn_pure_app node n
+  | _ -> 0 - 1
+kn_pure_app node n =
+  let (fnm, args) = ast_flat node
+  if (fnm == "bit_and" || fnm == "bit_or" || fnm == "bit_xor" || fnm == "shl" || fnm == "shr") && length args == 2 then kn_pure (head (tail args)) (kn_pure (head args) (n - 1))
+  else 0 - 1
+
+kn_if c t e env kc st =
+  if kn_pure e (kn_pure t (kn_pure c 24)) >= 0 then
+    let (ta, tl, tcn, to, st1) = kn_eval t env kc st
+    let (ta1, tl1, tcn1, to1, st2) = if tl == "#0" then (ta, "xzr", true, false, st1) else kn_reg ta tl tcn to st1
+    let (ea, el, ecn, eo, st3) = kn_eval e env kc st2
+    let (ea1, el1, ecn1, eo1, st4) = if el == "#0" then (ea, "xzr", true, false, st3) else kn_reg ea el ecn eo st3
+    let (ca, cc, st5) = kn_cond c env kc st4
+    let (d, st6) = kn_dest tl1 to1 el1 eo1 st5
+    (cat [ta1, ea1, ca, "    csel ", d, ", ", tl1, ", ", el1, ", ", cc, "\n"], d, tcn1 && ecn1, true, st6)
+  else
+    let (ca, cc, st1) = kn_cond c env kc st
+    let (d, st2) = kn_alloc st1
+    let (l_else, st3) = kn_label st2
+    let (l_end, st4) = kn_label st3
+    let (ta, tl, tcn, to, st5) = kn_eval t env kc st4
+    let st6 = kn_rel to tl st5
+    let (ea, el, ecn, eo, st7) = kn_eval e env kc st6
+    let st8 = kn_rel eo el st7
+    (cat [ca, "    b.", kn_cc_not cc, " .Lkn_", l_else, "\n", ta, kn_move d tl tcn true, "    b .Lkn_", l_end, "\n.Lkn_", l_else, ":\n", ea, kn_move d el ecn true, ".Lkn_", l_end, ":\n"], d, true, true, st8)
+
+kn_app node env kc st =
+  let (fnm, args) = ast_flat node
+  let (shadow, sc, sk) = kn_lookup fnm env
+  let n = length args
+  if shadow != "" then kn_bad st
+  else if (fnm == "bit_and" || fnm == "bit_or" || fnm == "bit_xor") && n == 2 then
+    let (la, ll, lcn, lo, st1) = kn_eval (head args) env kc st
+    let (ra, rl, rcn, ro, st2) = kn_eval (head (tail args)) env kc st1
+    if kn_is_const ll && kn_is_const rl then
+      let a = kn_cval ll
+      let b = kn_cval rl
+      (cat [la, ra], cat ["#", show (if fnm == "bit_and" then bit_and a b else if fnm == "bit_or" then bit_or a b else bit_xor a b)], true, false, st2)
+    else
+      -- and with a constant that is not negative settles the result whatever the other side holds
+      let pos = fnm == "bit_and" && ((kn_is_const ll && kn_cval ll >= 0) || (kn_is_const rl && kn_cval rl >= 0))
+      let (la1, ll1, lcn1, lo1, st3) = kn_reg (cat [la, ra]) ll lcn lo st2
+      let (ra1, rl1, rcn1, ro1, st4) = kn_reg la1 rl rcn ro st3
+      let (d, st5) = kn_dest ll1 lo1 rl1 ro1 st4
+      (cat [ra1, "    ", (if fnm == "bit_and" then "and " else if fnm == "bit_or" then "orr " else "eor "), d, ", ", ll1, ", ", rl1, "\n"], d, pos || (lcn1 && rcn1), true, st5)
+  else if (fnm == "shl" || fnm == "shr") && n == 2 && kn_const_shift args env then
+    let a = str_to_int (nd_s1 (head args))
+    let b = kn_shift_amount (head (tail args)) env
+    ("", cat ["#", show (if fnm == "shl" then shl a b else shr a b)], true, false, st)
+  else if (fnm == "shl" || fnm == "shr") && n == 2 then
+    let (la, ll, lcn, lo, st1) = kn_eval (head args) env kc st
+    let (la1, ll1, lcn1, lo1, st2) = if fnm == "shr" then kn_canon la ll lcn lo st1 else kn_reg la ll lcn lo st1
+    let (ra, rl, rcn, ro, st3) = kn_eval (head (tail args)) env kc st2
+    let ins = if fnm == "shl" then "lsl " else "lsr "
+    if kn_is_const rl && kn_cval rl >= 0 && kn_cval rl <= 63 then
+      let (d, st4) = if lo1 then (ll1, st3) else kn_alloc st3
+      (cat [la1, ra, "    ", ins, d, ", ", ll1, ", ", rl, "\n"], d, fnm == "shr" && kn_cval rl >= 2, true, st4)
+    else
+      let (ra1, rl1, rcn1, ro1, st4) = kn_reg ra rl rcn ro st3
+      let (d, st5) = kn_dest ll1 lo1 rl1 ro1 st4
+      (cat [la1, ra1, "    ", ins, d, ", ", ll1, ", ", rl1, "\n"], d, false, true, st5)
+  else if fnm == "arr_len" && n == 1 then
+    let (al, ac, ak) = kn_arr (head args) env
+    if ak != 2 then kn_bad st
+    else
+      let (d, st1) = kn_alloc st
+      (cat ["    ldr ", d, ", [", al, ", #8]\n"], d, true, true, st1)
+  else if fnm == "arr_get" && n == 2 then
+    let (al, ac, ak) = kn_arr (head args) env
+    if ak != 2 then kn_bad st
+    else
+      let (ia, il, icn, io, st1) = kn_eval (head (tail args)) env kc st
+      let (ia1, il1, icn1, io1, st2) = kn_canon ia il icn io st1
+      let (d, st3) = if io1 then (il1, st2) else kn_alloc st2
+      (cat [ia1, kn_bounds al il1 kc, "    add x16, ", il1, ", #2\n    ldr ", d, ", [", al, ", x16, lsl #3]\n    asr ", d, ", ", d, ", #1\n"], d, true, true, st3)
+  else if fnm == "arr_set" && n == 3 then
+    let (al, ac, ak) = kn_arr (head args) env
+    if ak != 2 then kn_bad st
+    else
+      let (ia, il, icn, io, st1) = kn_eval (head (tail args)) env kc st
+      let (ia1, il1, icn1, io1, st2) = kn_canon ia il icn io st1
+      let (va, vl, vcn, vo, st3) = kn_eval (head (tail (tail args))) env kc st2
+      let tagv = if kn_is_const vl then emit_load_tagged_reg "x17" (str_sub vl 1 (length vl - 1)) else cat ["    lsl x17, ", vl, ", #1\n    orr x17, x17, #1\n"]
+      (cat [ia1, va, kn_bounds al il1 kc, "    add x16, ", il1, ", #2\n", tagv, "    str x17, [", al, ", x16, lsl #3]\n"], "#0", true, false, kn_rel vo vl (kn_rel io1 il1 st3))
+  else kn_call fnm args env kc st
+
+-- a shift of a literal by a literal, or by a name bound to a constant: computed here
+kn_shift_amount node env = match node
+  | NInt v -> str_to_int v
+  | NVar v -> kn_shift_var (kn_lookup v env)
+  | _ -> 0 - 1
+kn_shift_var e =
+  let (loc, cn, kd) = e
+  if loc != "" && kn_is_const loc then kn_cval loc else 0 - 1
+kn_const_shift args env = nd_tag (head args) == "I" && kn_in_range (kn_shift_amount (head (tail args)) env) 0 62
+
+kn_arr node env = match node
+  | NVar v -> kn_lookup v env
+  | _ -> ("", false, 0)
+kn_bounds al il kc =
+  let (kfn, decls, ar, stk, lc0) = kc
+  cat ["    ldr x17, [", al, ", #8]\n    cmp ", il, ", x17\n    b.hs .Lkn_oob_", show lc0, "\n"]
+
+-- another kernel, written in: its arguments are evaluated once, its parameters name them
+kn_call fnm args env kc st =
+  let (kfn, decls, ar, stk, lc0) = kc
+  let mk = efind (cat [".kern.", fnm]) ar
+  if mk < 4 || fnm == kfn || kn_has fnm stk || length stk >= 12 then kn_bad st
+  else
+    let d = kn_decl fnm decls
+    if decl_is_fn d == false then kn_bad st
+    else if length (decl_fn_params d) != length args then kn_bad st
+    else
+      let (aa, env2, temps, st1) = kn_args args (decl_fn_params d) mk 0 env kc st "" [] []
+      let (ba, bl, bcn, bo, st2) = kn_eval (decl_fn_body d) env2 (kfn, decls, ar, cons fnm stk, lc0) st1
+      let mine = kn_has bl temps
+      (cat [aa, ba], bl, bcn, bo || mine, kn_rel_all temps bl st2)
+kn_args args ps mk i env kc st asm env2 temps =
+  if args == [] then (asm, env2, temps, st)
+  else if kn_kind mk i == 2 then
+    let (al, ac, ak) = kn_arr (head args) env
+    if ak != 2 then (asm, env2, temps, kn_fail st)
+    else kn_args (tail args) (tail ps) mk (i + 1) env kc st asm (cons (head ps, al, true, 2) env2) temps
+  else
+    let (a, l, cn, o, st1) = kn_eval (head args) env kc st
+    kn_args (tail args) (tail ps) mk (i + 1) env kc st1 (cat [asm, a]) (cons (head ps, l, cn, 1) env2) (if o then cons l temps else temps)
+kn_rel_all temps keep st =
+  if temps == [] then st
+  else if head temps == keep then kn_rel_all (tail temps) keep st
+  else kn_rel_all (tail temps) keep (kn_release (head temps) st)
+
+-- the registers an expression reads, by the names in scope where a self-call is written
+kn_reads node env acc = match node
+  | NVar v -> kn_reads_var (kn_lookup v env) acc
+  | NOp op l r -> kn_reads r env (kn_reads l env acc)
+  | NApp f a -> kn_reads a env (kn_reads f env acc)
+  | NLet x v b -> kn_reads b env (kn_reads v env acc)
+  | NIf c t e -> kn_reads e env (kn_reads t env (kn_reads c env acc))
+  | _ -> acc
+kn_reads_var e acc =
+  let (loc, cn, kd) = e
+  if loc == "" || kn_is_const loc then acc else cons loc acc
+kn_any xs ys = if xs == [] then false else if kn_has (head xs) ys then true else kn_any (tail xs) ys
+kn_without x xs = if xs == [] then [] else if head xs == x then kn_without x (tail xs) else cons (head xs) (kn_without x (tail xs))
+
+-- which parameters a self-call changes: (home register, argument, kind) for each one whose
+-- argument is not the parameter itself
+kn_changed args mk i env =
+  if args == [] then []
+  else
+    let home = kn_rn i
+    let rest = kn_changed (tail args) mk (i + 1) env
+    let (al, ac, ak) = kn_arr (head args) env
+    if al == home then rest else cons (home, head args, kn_kind mk i) rest
+kn_homes ch =
+  if ch == [] then []
+  else
+    let (h, a, k) = head ch
+    cons h (kn_homes (tail ch))
+
+-- A tail call to the function itself. An argument that reads no other changing parameter is
+-- computed last and written straight to its register; the others are computed first, each into
+-- a temporary, and written after everything has been read.
+kn_selfcall args env kc st =
+  let (kfn, decls, ar, stk, lc0) = kc
+  let mk = efind (cat [".kern.", kfn]) ar
+  let ch = kn_changed args mk 0 env
+  let homes = kn_homes ch
+  let (a1, moves, temps, st1) = kn_sc_first ch homes env kc st "" "" []
+  let (a2, st2) = kn_sc_second ch homes env kc st1 ""
+  (cat [a1, a2, moves, "    b .Lkn_loop_", show lc0, "\n"], kn_rel_all temps "" st2)
+kn_sc_first ch homes env kc st asm moves temps =
+  if ch == [] then (asm, moves, temps, st)
+  else
+    let (home, arg, kind) = head ch
+    if kn_any (kn_reads arg env []) (kn_without home homes) == false then kn_sc_first (tail ch) homes env kc st asm moves temps
+    else if kind == 2 then
+      let (al, ac, ak) = kn_arr arg env
+      let (t, st1) = kn_alloc (if ak != 2 then kn_fail st else st)
+      kn_sc_first (tail ch) homes env kc st1 (cat [asm, "    mov ", t, ", ", al, "\n"]) (cat [moves, "    mov ", home, ", ", t, "\n"]) (cons t temps)
+    else
+      let (a, l, cn, o, st1) = kn_eval arg env kc st
+      let (t, st2) = if o then (l, st1) else kn_alloc st1
+      let mv = if o then (if cn then "" else cat ["    sbfx ", t, ", ", t, ", #0, #63\n"]) else kn_move t l cn true
+      kn_sc_first (tail ch) homes env kc st2 (cat [asm, a, mv]) (cat [moves, "    mov ", home, ", ", t, "\n"]) (cons t temps)
+kn_sc_second ch homes env kc st asm =
+  if ch == [] then (asm, st)
+  else
+    let (home, arg, kind) = head ch
+    if kn_any (kn_reads arg env []) (kn_without home homes) then kn_sc_second (tail ch) homes env kc st asm
+    else if kind == 2 then
+      let (al, ac, ak) = kn_arr arg env
+      if ak != 2 then (asm, kn_fail st)
+      else kn_sc_second (tail ch) homes env kc st (cat [asm, "    mov ", home, ", ", al, "\n"])
+    else
+      let (a, l, cn, o, st1) = kn_eval arg env kc st
+      kn_sc_second (tail ch) homes env kc (kn_rel o l st1) (cat [asm, a, kn_move home l cn true])
+
+-- the body in tail position: every path ends in a branch to the loop or to the return
+kn_tail node env kc st = if kn_ok st then kn_tail1 node env kc st else ("", st)
+kn_tail1 node env kc st = match node
+  | NIf c t e -> kn_tail_if c t e env kc st
+  | NLet x v b -> kn_tail_let x v b env kc st
+  | NApp f a -> kn_tail_app node env kc st
+  | _ -> kn_ret node env kc st
+kn_tail_if c t e env kc st =
+  let (ca, cc, st1) = kn_cond c env kc st
+  let (lbl, st2) = kn_label st1
+  let (ta, st3) = kn_tail t env kc st2
+  let (ea, st4) = kn_tail e env kc (kn_rejoin st2 st3)
+  (cat [ca, "    b.", kn_cc_not cc, " .Lkn_", lbl, "\n", ta, ".Lkn_", lbl, ":\n", ea], st4)
+kn_tail_let x v b env kc st =
+  let (va, vl, vcn, vo, st1) = kn_eval v env kc st
+  let (ba, st2) = kn_tail b (cons (x, vl, vcn, 1) env) kc st1
+  (cat [va, ba], st2)
+kn_tail_app node env kc st =
+  let (kfn, decls, ar, stk, lc0) = kc
+  let (fnm, args) = ast_flat node
+  let (shadow, sc, sk) = kn_lookup fnm env
+  if fnm == kfn && shadow == "" && stk == [] then
+    (if length args == length (decl_fn_params (kn_decl kfn decls)) then kn_selfcall args env kc st else ("", kn_fail st))
+  else kn_ret node env kc st
+kn_ret node env kc st =
+  let (kfn, decls, ar, stk, lc0) = kc
+  let (a, l, cn, o, st1) = kn_eval node env kc st
+  let tag = if kn_is_const l then emit_load_tagged_reg "x0" (str_sub l 1 (length l - 1)) else cat ["    lsl x0, ", l, ", #1\n    orr x0, x0, #1\n"]
+  (cat [a, tag, "    b .Lkn_ret_", show lc0, "\n"], kn_rel o l st1)
+
+-- no call in the body but the function's own
+kn_only_self nm node = match node
+  | NApp f a -> kn_only_self_app nm node
+  | NOp op l r -> kn_only_self nm l && kn_only_self nm r
+  | NLet x v b -> kn_only_self nm v && kn_only_self nm b
+  | NIf c t e -> kn_only_self nm c && kn_only_self nm t && kn_only_self nm e
+  | NInt v -> true
+  | NBool v -> true
+  | NVar v -> true
+  | _ -> false
+kn_only_self_app nm node =
+  let (fnm, args) = ast_flat node
+  if fnm != nm then false else kn_only_self_all nm args
+kn_only_self_all nm args = if args == [] then true else if kn_only_self nm (head args) then kn_only_self_all nm (tail args) else false
+
+kn_env ps mk i = if ps == [] then [] else cons (head ps, kn_rn i, true, kn_kind mk i) (kn_env (tail ps) mk (i + 1))
+kn_untag ps mk i = if ps == [] then "" else cat [(if kn_kind mk i == 1 then cat ["    asr ", kn_rn i, ", ", kn_rn i, ", #1\n"] else ""), kn_untag (tail ps) mk (i + 1)]
+kn_range a b = if a > b then [] else cons a (kn_range (a + 1) b)
+kn_saves ins hi off = if hi == [] then "" else cat ["    ", ins, " ", kn_rn (head hi), ", [x29, #", show off, "]\n", kn_saves ins (tail hi) (off + 8)]
+
+-- (asm, gc descriptor, next label number); asm is "" when the function is not a kernel
+kn_compile d ar decls lc =
+  let nm = decl_fn_name d
+  let ps = decl_fn_params d
+  let mk = efind (cat [".kern.", nm]) ar
+  let np = length ps
+  if mk < 4 || nm == "main" || np > 12 || trap_on ar then ("", "", lc)
+  -- a loop of operators alone over one to three ints is compile_func's own register loop, which
+  -- is shorter there (a bottom test, six instructions a turn: t689, t690); it keeps those
+  else if np <= 3 && is_self_rec nm (decl_fn_body d) && kn_only_self nm (decl_fn_body d) && all_params_int ps (decl_fn_body d) then ("", "", lc)
+  else
+    let kc = (nm, decls, ar, [], lc)
+    let st0 = (append (kn_range np 15) (kn_range 19 27), [], lc + 1, 1)
+    let (body, st1) = kn_tail (decl_fn_body d) (kn_env ps mk 0) kc st0
+    let (free, hi, lc1, ok) = st1
+    if ok != 1 then ("", "", lc)
+    else
+      let frame = ((16 + 8 * length hi + 15) / 16) * 16
+      let pro = cat [".Lfn_", nm, "_start:\n_", nm, ":\n", sp_adjust "sub" frame, "    stp x29, x30, [sp]\n    mov x29, sp\n", kn_saves "str" hi 16, kn_untag ps mk 0, ".Lkn_loop_", show lc, ":\n"]
+      let epi = cat [".Lkn_ret_", show lc, ":\n", kn_saves "ldr" hi 16, "    ldp x29, x30, [sp]\n", sp_adjust "add" frame, "    ret\n.Lkn_oob_", show lc, ":\n    bl _rail_arr_oob\n.Lfn_", nm, "_end:\n\n"]
+      let desc = cat ["    .quad .Lfn_", nm, "_start\n    .quad .Lfn_", nm, "_end\n    .long ", show (frame / 8), "\n    .long 0\n    .quad 0\n"]
+      (cat [pro, body, epi], desc, lc1)
+
+-- ===========================================================================
 -- FUNCTION CODEGEN: prologue, early return, GC slot bits, compile_func
 -- ===========================================================================
 -- okps: the params whose kind allows an int reading (slots_int_params).
@@ -6785,14 +7257,16 @@ norm_float_params ps nm ar env i =
 -- O(N²) in total asm length (each cat copies the growing prefix) and
 -- costs one stack frame per decl. Rewritten tail-recursive: cons each
 -- produced chunk onto accumulators, single `join ""` at the end.
-compile_funcs decls ar lc = compile_funcs_loop decls ar lc [] []
+compile_funcs decls ar lc = compile_funcs_loop decls ar lc [] [] decls
 
-compile_funcs_loop decls ar lc asm_acc desc_acc =
+compile_funcs_loop decls ar lc asm_acc desc_acc kd =
   if length decls == 0 then (join "" (reverse asm_acc), join "" (reverse desc_acc), lc)
-  else if decl_is_fn (head decls) == false then compile_funcs_loop (tail decls) ar lc asm_acc desc_acc
+  else if decl_is_fn (head decls) == false then compile_funcs_loop (tail decls) ar lc asm_acc desc_acc kd
   else
-    let (fasm, fdesc, lc1) = compile_func (head decls) ar lc
-    compile_funcs_loop (tail decls) ar lc1 (cons fasm asm_acc) (cons fdesc desc_acc)
+    -- a whole-number kernel is compiled by kn_compile; "" means it is not one
+    let (kasm, kdesc, klc) = kn_compile (head decls) ar kd lc
+    let (fasm, fdesc, lc1) = if kasm != "" then (kasm, kdesc, klc) else compile_func (head decls) ar lc
+    compile_funcs_loop (tail decls) ar lc1 (cons fasm asm_acc) (cons fdesc desc_acc) kd
 
 -- ===========================================================================
 -- RUNTIME IMPORT AND THE OPTIMIZER
@@ -11084,12 +11558,27 @@ driver_pattern_errors sd =
 selfloop_shape _ =
   let _ = print "  --- selfloop_wrap_shape ---"
   let mk = arena_mark 0
-  let asm = compile_program "sum n acc = if n <= 0 then acc else sum (n - 1) (acc + n)\nsumz n acc = if n == 0 then acc else sumz (n - 1) (acc + n)\nup i n acc = if i >= n then acc else up (i + 1) n (acc + i)\ngcd a b = if b == 0 then a else gcd b (a % b)\none n = n - n + 1\nfb1 n = if n <= 0 then 0 else fb1 (n - one n)\nmain =\n  let _ = print (show (sum 10 0 + sumz 10 0 + up 0 10 0 + gcd 1071 462 + fb1 5))\n  0\n"
+  let asm = compile_program "sum n acc = if n <= 0 then acc else sum (n - 1) (acc + n)\nsumz n acc = if n == 0 then acc else sumz (n - 1) (acc + n)\nup i n acc = if i >= n then acc else up (i + 1) n (acc + i)\ngcd a b = if b == 0 then a else gcd b (a % b)\none n = head [n - n + 1]\nfb1 n = if n <= 0 then 0 else fb1 (n - one n)\nmain =\n  let _ = print (show (sum 10 0 + sumz 10 0 + up 0 10 0 + gcd 1071 462 + fb1 5))\n  0\n"
   let want = [".Lself_0:\n    cmp x19, #0\n    b.le .Lbase_0\n    add x9, x20, x19\n    sbfx x20, x9, #0, #63\n    subs x19, x19, #1\n    b.gt .Lself_0\n.Lbase_0:\n", ".Lself_1:\n    cmp x19, #0\n    b.ne .Lelse_1\n", ".Lelse_1:\n    add x9, x20, x19\n    sbfx x20, x9, #0, #63\n    sub x19, x19, #1\n    sbfx x19, x19, #0, #63\n    b .Lself_1\n", ".Lself_2:\n    cmp x19, x20\n    b.lt .Lelse_2\n", ".Lelse_2:\n    add x8, x19, #1\n    add x10, x21, x19\n    sbfx x19, x8, #0, #63\n    sbfx x21, x10, #0, #63\n    b .Lself_2\n", ".Lelse_3:\n    sdiv x12, x19, x20\n    msub x9, x12, x20, x19\n    mov x8, x20\n    sbfx x20, x9, #0, #63\n    mov x19, x8\n    b .Lself_3\n", "    ldr x8, [sp], #16\n    asr x8, x8, #1\n    mov x19, x8\n    b .Lself_"]
   let miss = shape_missing ["sum", "sumz_test", "sumz_body", "up_test", "up_body", "gcd_body", "fb1_writes"] want asm
   let ok = length miss == 0
   let _ = arena_reset mk
   let _ = print (if ok then "  PASS: sum 6, sumz 7, up 7 instructions a pass, gcd's bare register and the one-argument fallback by mov" else cat ["  FAIL: loop pieces not found: ", join " " miss])
+  ok
+
+-- t733: the kernel shapes the docs quote. dot's loop body (two checked loads, mul, add, one sbfx
+-- for the sum and one for the index), a gate's helpers written into its loop (no call to pick,
+-- row or gate anywhere in the program) and a table row chosen by csel.
+kernel_shape src =
+  let _ = print "  --- kernel_shape ---"
+  let mk = arena_mark 0
+  let asm = compile_program src
+  let want = ["    mul x5, x5, x6\n    add x5, x4, x5\n    sbfx x5, x5, #0, #63\n    add x6, x2, #1\n    sbfx x2, x6, #0, #63\n    mov x4, x5\n    b .Lkn_loop_", "    ldr x17, [x0, #8]\n    cmp x2, x17\n    b.hs .Lkn_oob_", "    csel ", "_gates:\n"]
+  let miss = shape_missing ["dot_body", "dot_bounds", "csel", "gates"] want asm
+  let calls = append (if str_contains "bl _pick\n" asm then ["pick"] else []) (append (if str_contains "bl _row\n" asm then ["row"] else []) (if str_contains "bl _gate\n" asm then ["gate"] else []))
+  let ok = length miss == 0 && length calls == 0
+  let _ = arena_reset mk
+  let _ = print (if ok then "  PASS: dot's loop of 21 instructions, the gate's helpers written in, a row by csel" else cat ["  FAIL: not found: ", join " " miss, "; still called: ", join " " calls])
   ok
 
 shape_missing names ws asm =
@@ -12851,6 +13340,20 @@ run_tests _ =
   -- (16, 24, 36 ... MB), four when it doubled. Doubling gave the self-compile 16 GB where it
   -- needed a little over 8 (12.8 GB peak; 9.7 GB growing by half, the same bytes).
   let t727 = driver_arena_half sd
+  -- t730 to t733 (2026-12-24): the whole-number kernels (kn_compile). t730 is one program whose
+  -- every function is a kernel, and what it prints is what the v6.0.0 compiler, which had none,
+  -- printed for it: a dot product, a logic gate written into its loop, the 64th bit kept out of a
+  -- comparison, a shift right, a division and a remainder, arguments that read each other, a right
+  -- side of && and || that must not run (it would index past the array), division by zero, a
+  -- kernel called from a lambda and on a thread. t731 and t732: an index past the array and a
+  -- negative one are refused from inside a kernel, after what came before was printed. t733: the
+  -- shape (the loop the docs quote, helpers written in with no call, a choice by csel).
+  let kn_src = "lanes = 4294967295\nbig = 4611686018427387903\npick s x y = bit_or (bit_and s x) (bit_and (bit_xor s lanes) y)\nrow t m = if bit_and t (shl 1 m) == 0 then 0 else lanes\ngate t a b c = pick a (pick b (pick c (row t 7) (row t 6)) (pick c (row t 5) (row t 4))) (pick b (pick c (row t 3) (row t 2)) (pick c (row t 1) (row t 0)))\nfill xs i m = if i == arr_len xs then 0 else\n  let _ = arr_set xs i ((i * m + 3) % 7 - 3)\n  fill xs (i + 1) m\ndot a w i n acc = if i == n then acc else dot a w (i + 1) n (acc + arr_get a i * arr_get w i)\ngates act t g n = if g == n then arr_get act (n + 2) else\n  let v = gate (t + g) (arr_get act g) (arr_get act (g + 1)) (arr_get act (g + 2))\n  let _ = arr_set act (g + 3) v\n  gates act t (g + 1) n\nwrap a b k n = if n == 0 then (if a * b < 0 then 1 else 0) + shr (a + b) 60 + (a * b) / 3 + (a * 4 + k) % 5 else wrap (a * 3 + k) (b + a) (bit_xor k (shl a 61)) (n - 1)\nrot a b c n = if n == 0 then a * 100 + b * 10 + c + bit_and n 1 else rot b c a (n - 1)\nsafe xs i n acc = if i == n then acc else safe xs (i + 1) n (acc + (if i < 4 && arr_get xs i > 0 then 1 else 0) + (if i >= 4 || arr_get xs i < 0 then 10 else 0))\ndz a b c d = if d == 0 then a / b + a % b + c + shr (0 - a) 1 + shr (0 - a) 0 + shl a 62 else dz a b c (d - 1)\nedge a b c d = (if a + big > b then 1 else 0) + (if shl a 62 == shl c 62 then 2 else 0) + (if (a * big) % 7 < d then 4 else 0) + (if bit_and (a + big + big) 1 == 0 then 8 else 0) + (if (a + big + 1) / 2 < 0 then 16 else 0)\nmain =\n  let a = arr_new 64 0\n  let w = arr_new 64 0\n  let _ = fill a 0 3\n  let _ = fill w 0 5\n  let _ = print (show (dot a w 0 64 0))\n  let act = arr_new 40 0\n  let _ = fill act 0 2654435761\n  let _ = print (show (gates act 11 0 37))\n  let _ = print (show (wrap 3 5 7 0))\n  let _ = print (show (wrap 3 5 7 9))\n  let _ = print (show (wrap big (0 - big) 1 5))\n  let _ = print (show (rot 1 2 3 0 + rot 1 2 3 1 + rot 1 2 3 2 + rot 1 2 3 3))\n  let xs = arr_new 4 0\n  let _ = fill xs 0 3\n  let _ = print (show (safe xs 0 8 0))\n  let _ = print (show (dz 17 0 1 2))\n  let _ = print (show (dz (0 - 17) 5 1 0))\n  let _ = print (show (dz big (0 - 1) 0 1))\n  let _ = print (show (edge 1 2 3 4))\n  let _ = print (show (edge big (0 - big) 1 0))\n  let _ = print (show (map (\\x -> rot x 1 2 3) [1, 2, 3]))\n  let _ = print (show (join_thread (spawn_thread (\\x -> dot a w 0 64 x) 5)))\n  0\n"
+  let t730 = run_test "kernel_whole_number_forms" kn_src "-126\n4294967295\n9\n2726742624\n-1537228672809126770\n789\n52\n4611686018427387896\n-4611686018427387883\n2305843009213693954\n22\n3\n[112, 212, 312]\n-121"
+  let t731 = run_test "kernel_index_past_the_array" "get xs i j k = arr_get xs (i + j + k) + bit_and i 1\nmain =\n  let xs = arr_new 4 7\n  let _ = print (show (get xs 1 1 1))\n  let _ = print (show (get xs 2 1 1))\n  0\n" "8\nrail: array index out of bounds"
+  let t732 = run_test "kernel_negative_index_store" "put xs i j v = if i == 3 then arr_get xs 0 else\n  let _ = arr_set xs (i - j) v\n  put xs (i + 1) j (v + 1)\nmain =\n  let xs = arr_new 4 7\n  let _ = print (show (put xs 2 0 5))\n  let _ = print (show (put xs 0 1 5))\n  0\n" "7\nrail: array index out of bounds"
+  let t733 = kernel_shape kn_src
+  let s_kn = (if t730 then 1 else 0) + (if t731 then 1 else 0) + (if t732 then 1 else 0) + (if t733 then 1 else 0)
   let s_lw = (if t727 then 1 else 0) + (if t680 then 1 else 0) + (if t681 then 1 else 0) + (if t682 then 1 else 0) + (if t683 then 1 else 0) + (if t684 then 1 else 0) + (if t685 then 1 else 0) + (if t686 then 1 else 0) + (if t687 then 1 else 0) + (if t688 then 1 else 0) + (if t689 then 1 else 0) + (if t690 then 1 else 0)
   -- t640 to t647: integer overflow traps behind --trap-overflow (2026-12-18). Each program prints
   -- what fits, then makes the result that does not: under the flag it stops there with the message
@@ -13021,10 +13524,10 @@ run_tests _ =
   let s_priv = (if t386 then 1 else 0) + (if t387 then 1 else 0) + (if t388 then 1 else 0) + (if t389 then 1 else 0) + (if t390 then 1 else 0) + (if t391 then 1 else 0) + (if t392 then 1 else 0) + (if t393 then 1 else 0) + (if t394 then 1 else 0) + (if t395 then 1 else 0) + (if t396 then 1 else 0) + (if t397 then 1 else 0) + (if t398 then 1 else 0) + (if t399 then 1 else 0) + (if t400 then 1 else 0) + (if t401 then 1 else 0)
   let _ = shell (cat ["rm -rf ", sd])
   let s_pt = (if t370 then 1 else 0) + (if t371 then 1 else 0) + (if t372 then 1 else 0) + (if t373 then 1 else 0) + (if t374 then 1 else 0) + (if t375 then 1 else 0) + (if t376 then 1 else 0) + (if t377 then 1 else 0) + (if t378 then 1 else 0) + (if t379 then 1 else 0) + (if t380 then 1 else 0) + (if t381 then 1 else 0) + (if t382 then 1 else 0) + (if t383 then 1 else 0) + (if t384 then 1 else 0) + (if t385 then 1 else 0)
-  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_tc + s_ct + s_loud + s_names
+  let total = s1 + s2 + s3 + s4 + s5 + s6 + s7 + s8 + s9 + s10 + s11 + s12 + s_inf + s_bx + s_ed + s_tls + s_flt + s_drv + s_mhd + s_lnk + s_wl + s_ty + s_pt + s_priv + s_def + s_gcs + s_pin + s_inv + s_fmt + s_trap + s_rev + s_move + s_mod + s_mrv + s_mr2 + s_fix + s_so + s_bnd + s_lw + s_ovf + s_kn + s_tc + s_ct + s_loud + s_names
   -- one literal carries the count: the printed line and the exit check both read it (2026-11-05: the
   -- check said 262 while the line said 264, and `test` exited 1 on green)
-  let summary = cat [show total, "/597 tests passed"]
+  let summary = cat [show total, "/601 tests passed"]
   let _ = print summary
   if summary == cat [show total, "/", show total, " tests passed"] then 0 else 1
 

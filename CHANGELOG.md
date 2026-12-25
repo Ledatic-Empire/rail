@@ -4,6 +4,15 @@ All notable changes to Rail are documented here.
 
 ## Unreleased
 
+### New
+
+- **Whole-number kernels.** A function whose parameters are ints or arrays of ints, whose result is an int, and whose body is whole-number work only (arithmetic, comparisons, `bit_and`, `bit_or`, `bit_xor`, `shl`, `shr`, `arr_get`, `arr_set`, `arr_len`, `let`, `if`, a tail call to itself, and calls to other such functions that do not recurse) now compiles to register code: every value untagged in a register, the helpers it calls and the constants it names written into it, a tail self-call a branch, a small `if` chosen without a branch. Indexes are still checked on every access and results are the same 63-bit values as before. Measured on an M4 Pro, one core: a loop over 40,000 three-input logic gates runs 23 times faster than under v6.0.0 (3,744 to 161 microseconds a pass) and a dot product over two int arrays 15 times (45.2 to 2.98 microseconds for 4,096 elements). Nothing changes for any other function. To fix: nothing. A build with `--trap-overflow` keeps the old code for these functions.
+- **`tools/fuzz/kernel_diff.py OLD NEW`** writes random whole-number programs, compiles each with two compilers and compares everything they print; it fails when fewer than half the programs took the new path.
+
+### Changed
+
+- The suite is 601 tests (t730 to t733). t689's helper `one` is now `head [n - n + 1]`, so the function it pins stays on the fallback loop the test is about.
+
 ### Changed
 
 - **Parse errors say what a reader can use** (2026-12-24, from the audit before v6). The messages

@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <a href="#check-the-claims"><img src="https://img.shields.io/badge/tests-597%2F597-brightgreen" alt="tests 597/597"></a>
+  <a href="#check-the-claims"><img src="https://img.shields.io/badge/tests-601%2F601-brightgreen" alt="tests 601/601"></a>
   <a href="#1-anyone-can-rebuild-it"><img src="https://img.shields.io/badge/self--compile-byte--identical-blue" alt="byte-identical self-compile"></a>
   <a href="#2-a-second-toolchain-agrees"><img src="https://img.shields.io/badge/second%20toolchain-same%20bytes-blue" alt="a second toolchain builds the same bytes"></a>
   <a href="#releases"><img src="https://img.shields.io/badge/release-v6.0.0-ff5500" alt="release v6.0.0"></a>
@@ -206,7 +206,7 @@ Every row but the last runs in
 | That gate fails when it is attacked | `python3 tools/independence/ddc/ddc_selftest.py` | `examples` |
 | Rail's instruction words mean what the Arm manual says | `tools/independence/arm64/gate.sh` (arguments in its README) | `test` |
 | Each function's code does what its source means | `bash tools/independence/tv/gate.sh ./rail_native` | `test` |
-| The suite passes and the runner reports its own count | `./rail_native test` (597/597 tests passed, exit 0 only then) | `test` |
+| The suite passes and the runner reports its own count | `./rail_native test` (601/601 tests passed, exit 0 only then) | `test` |
 | The documents cite what exists and quote the suite's count | `./rail_native run tools/verify/tour_check.rail` | `test` |
 | The status page's numbers are the tree's | `./rail_native run tools/verify/gen_status.rail && git diff docs/STATUS.md` | `test` |
 | Rail's doubles are C's doubles, bit for bit, on arm64 and x86-64 | `bash tools/verify/numerics_vs_c/run_ci.sh arm64` | `numerics`, `numerics-x86` |
@@ -250,7 +250,7 @@ main =
 ```bash
 ./rail_native <file.rail>          # compile to /tmp/rail_out
 ./rail_native run <file.rail>      # compile and run
-./rail_native test                 # the suite; the last line is 597/597 tests passed
+./rail_native test                 # the suite; the last line is 601/601 tests passed
 ./rail_native types <file.rail>    # every function's type, and the type errors
 ./rail_native fmt <files>          # the canonical form
 ./rail_native linux <file.rail>    # cross-compile to a Linux ARM64 program
