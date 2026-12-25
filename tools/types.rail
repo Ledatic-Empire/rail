@@ -1657,7 +1657,38 @@ hm_marks st sa fi nf acc =
     let acc2 = if fr then cons (cat [".float_ret.", nm], 1) acc1 else acc1
     -- a float constant (no parameters): naming it IS the float, not a closure
     let acc3 = if fr && hm_fn_params d == [] then cons (cat [".float_const.", nm], 1) acc2 else acc2
-    hm_marks st sa (fi + 1) nf (hm_bool_marks st fi nm acc3)
+    hm_marks st sa (fi + 1) nf (hm_kern_mark st sa fi nm (hm_bool_marks st fi nm acc3))
+-- .kern.<fn> when every parameter is an int or an array of ints and the result is an int or a
+-- bool: 4^n for n parameters, plus 1 (int) or 2 (arr int) in the two bits of each parameter
+-- (parameter 0 lowest). The whole-number kernels (tools/compile.rail, kn_compile) read it. A
+-- polymorphic parameter counts as an int when every call site passes one (its kind in sa), and
+-- an array of a polymorphic element when that element is such a parameter's own variable
+-- (`dot a w i n acc`, where `+` and `*` leave the element as general as acc). A function with
+-- a parameter of any other type gets no mark.
+hm_kern_mark st sa fi nm acc =
+  let ft = hm_prune st (arr_get (hm_fntys st) fi)
+  let fnty = hm_head ft == "fn"
+  let ps = if fnty then hm_tys ft else []
+  let rk = if fnty then hm_result_kind st sa fi else hm_kind_h (hm_head ft)
+  if rk != 1 then acc
+  else if length ps > 18 then acc
+  else
+    let v = hm_kern_bits st sa fi ps 0 1 0
+    if v < 0 then acc else cons (cat [".kern.", nm], v + shl 1 (2 * length ps)) acc
+hm_kern_bits st sa fi ps i mult acc =
+  if ps == [] then acc
+  else
+    let p = hm_prune st (head ps)
+    let h = hm_head p
+    let k = if h == "int" then 1 else if h == "tv" then hm_kern_tv sa fi i else if h == "arr" then hm_kern_elem st sa fi (hm_prune st (hm_elem p)) else 0
+    if k == 0 then 0 - 1 else hm_kern_bits st sa fi (tail ps) (i + 1) (mult * 4) (acc + k * mult)
+hm_kern_tv sa fi i = if arr_get sa (fi * 32 + i) == 1 then 1 else 0
+hm_kern_elem st sa fi e =
+  if hm_head e == "int" then 2
+  else if hm_head e != "tv" then 0
+  else
+    let j = hm_param_index st fi e
+    if j < 0 then 0 else if j >= 32 then 0 else if arr_get sa (fi * 32 + j) == 1 then 2 else 0
 -- .bool_ret.<fn> when fn's result is a bool and .argbool.<fn>.<i> when parameter i is: a bool is
 -- an int at run time, so only these tell `show` to print true or false. A type forced to dyn
 -- is not bool, so a marker never claims more than every value reaching it.
