@@ -155,9 +155,9 @@ re-verify it. Regenerate and commit it whenever the compiler or the seed changes
 tools/attest/verify_selftest.sh        # positive control, a replacement artifact both verifiers must reject, and
                                        #   the Rail verifier refusing missing or malformed files with verify.sh's exits
 tools/verify/check_selftest.sh         # the umbrella itself must fail on a crashed test run or an ok-then-crash verifier
-git show v5.6.0:tools/compile.rail > /tmp/v560_compile.rail
-./rail_native run tools/attest/verify.rail /tmp/v560_compile.rail \
-    releases/v5.6.0/compile.rail.attestation.json tools/attest/keys/fleet0.pub.pem
+git show v6.0.0:tools/compile.rail > /tmp/v600_compile.rail
+./rail_native run tools/attest/verify.rail /tmp/v600_compile.rail \
+    releases/v6.0.0/compile.rail.attestation.json tools/attest/keys/fleet0.pub.pem
 # ok  artifact=compile.rail  pulse_id=9524640  pk_fp=cac5f21a70564aeb
 ```
 

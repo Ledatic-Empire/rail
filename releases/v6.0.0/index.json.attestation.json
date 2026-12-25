@@ -1,0 +1,17 @@
+{
+  "kind": "ledatic.attestation",
+  "version": 1,
+  "artifact": {
+    "name": "index.json",
+    "size_bytes": 606,
+    "sha256": "7a58d2f3083eae40248b139dc2741919a1d1c81d0eb64e72c05323420f0a181c"
+  },
+  "beacon": {
+    "url": "https://ledatic.org/entropy/pulse",
+    "pulse_id": 11933252,
+    "value_hex": "f4af1aa319301ce7b3d79410120ac2311cf343209666c6363a041b6ab4283d49",
+    "timestamp_utc": "2026-12-24T23:58:10Z"
+  },
+  "witness": {"kind":"attestation","version":1,"digest_sha256":"7a58d2f3083eae40248b139dc2741919a1d1c81d0eb64e72c05323420f0a181c","pulse_id":11933252,"value_hex":"f4af1aa319301ce7b3d79410120ac2311cf343209666c6363a041b6ab4283d49","witnessed_at":1798156691,"sig":"73lXA5s/gZjYY5DJSqLQB7cOw/6Yv7frEAMEuOBeACPmIGUePIYCzGPz301c0/GmMR/mmEakIr4j4AuQONoSAQ==","pk_fp":"cac5f21a70564aeb","witness":"fleet0"},
+  "created_at": 1798156691
+}

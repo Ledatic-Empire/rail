@@ -161,8 +161,8 @@ The record is honest only if its holes are written down. The holes are measured 
 None of these is repaired: repairing a past record means signing it today or rewriting it, and
 the decision taken on 2026-11-23 was errata, history untouched.
 
-- **48 of 51 `releases/*/index.json` have no attestation of their own.** Only v5.4.0, v5.5.0
-  and v5.6.0 carry `index.json.attestation.json`. The errata holds each unsigned index's
+- **48 of 52 `releases/*/index.json` have no attestation of their own.** Only v5.4.0, v5.5.0,
+  v5.6.0 and v6.0.0 carry `index.json.attestation.json`. The errata holds each unsigned index's
   sha256 as it stood, so a later edit is visible.
 - **47 of 51 indexes name a commit on no branch of the public repository.** The history was
   rewritten in 2026-10 (the sanitize pass before the move to `Ledatic-Empire/rail`); the indexes
