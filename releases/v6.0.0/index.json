@@ -1,0 +1,23 @@
+{
+  "kind": "ledatic.release",
+  "version": 1,
+  "tag": "v6.0.0",
+  "git": {
+    "commit": "48fc467b3d603ef526d734b72b458bbe2df06765",
+    "short": "48fc467b"
+  },
+  "artifacts": [
+    {
+      "path": "rail_native",
+      "sha256": "af78e3c50a18e1fa9c531fb76dd9c3a486e95aa6f2b50a340b7cdf6c8acf3b2b",
+      "pulse_id": 11933250,
+      "attestation": "rail_native.attestation.json"
+    },
+    {
+      "path": "tools/compile.rail",
+      "sha256": "8cdbdd8961c9aa33978e481333585f3a6957c8b1cff83c4c942a291b8e3c6637",
+      "pulse_id": 11933251,
+      "attestation": "compile.rail.attestation.json"
+    }
+  ]
+}
