@@ -1,5 +1,5 @@
 #!/bin/bash
-# Fleet self-healer — the primary Mac node
+# Fleet self-healer: the primary Mac node
 # Detects & repairs the class of failures we hit on 2026-04-18:
 #   - bridge0 alias 10.42.0.1 vanishes when Internet Sharing toggles  # leak-guard-allow (fabric convention, private range)
 #   - new TB peer interfaces appear but don't auto-join bridge0
@@ -255,7 +255,7 @@ check_token_health() {
     log ALERT "token file missing: $TOKEN_FILE"
     event token missing
     record_failure
-    slack_scream "fleet token file missing on the primary Mac — fleet will start failing requests"
+    slack_scream "fleet token file missing on the primary Mac: fleet will start failing requests"
     return 1
   fi
   local size=$(stat -f "%z" "$TOKEN_FILE" 2>/dev/null || echo 0)
@@ -263,7 +263,7 @@ check_token_health() {
     log ALERT "token file suspiciously small ($size bytes) — possible empty-token bypass"
     event token too_small "$size"
     record_failure
-    slack_scream "fleet token on the primary Mac is $size bytes — auth bypass risk, rotate immediately"
+    slack_scream "fleet token on the primary Mac is $size bytes: auth bypass risk, rotate immediately"
     return 1
   fi
   local perms=$(stat -f "%Lp" "$TOKEN_FILE" 2>/dev/null || echo "???")
@@ -410,7 +410,7 @@ check_fleet_agent() {
 # Catches the failure mode where a service is "active" per systemd /
 # launchd but is producing no output (the bash glob crashloop that
 # silenced fleet0 for 80 h is the canonical example). Three surfaces:
-#   - /entropy/pulse  — beacon advancing every ~2 s? (the primary Mac com.ledatic.mhd)
+#   - /entropy/pulse: beacon advancing every ~2 s? (the primary Mac com.ledatic.mhd)
 #   - /witness/fleet0/latest  — Pi witness signing within 5 min?
 #   - /builds/latest  — daily attest cron landed in the last 36 h?
 #

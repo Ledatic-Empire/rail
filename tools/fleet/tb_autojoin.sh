@@ -118,8 +118,8 @@ fi
 real_peers=$(printf '%s' "$real_peers" | awk '{$1=$1};1')
 
 # ── Hardware-truth self-heal (2026-06-22) ───────────────────────────────────
-# A pin file can rot — a USB-C stub (the laptop's en4) or a moved cable's stale leg
-# (the third Mac's en19) — and TB silently goes dark for weeks. Independently derive
+# A pin file can rot (a USB-C stub, the laptop's en4, or a moved cable's stale leg,
+# the third Mac's en19) and TB silently goes dark for weeks. Independently derive
 # the REAL TB-IP port of every PHYSICALLY CONNECTED peer from IORegistry
 # (AppleThunderboltIPPort -> IOLocation = receptacle) crossed with the
 # connected receptacles (system_profiler). A non-empty result WINS over the
